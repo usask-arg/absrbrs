@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::faddeeva::Tier;
-use crate::lines::{self, LineList};
+use crate::lines::{self, LineField, LineList};
 use crate::partition::PartitionFunction;
 use crate::state::{LineConstants, LineParameters, T_REF};
 use crate::{Error, Result};
@@ -200,8 +200,8 @@ fn resolve_species(
     };
     if !(value.q.is_finite() && value.q > 0.0) {
         return Err(Error::InvalidInput(format!(
-            "the partition function of molecule {molecule}, isotopologue {isotopologue} is \
-             {} at {T_REF} K; it must be finite and positive",
+            "the partition function of molecule {molecule}, isotopologue {isotopologue} gives \
+             Q = {} at {T_REF} K; Q must be finite and positive",
             value.q
         )));
     }
@@ -225,7 +225,7 @@ impl LineByLine {
     ///
     /// - [`Error::InvalidInput`] if the options are invalid (a cutoff that is not finite and
     ///   positive, a `cull_below` that is not finite and non-negative), if an isotopologue has
-    ///   no known mass (35 TIPS-2021 isotopologues are not in the isotopologue table), or if
+    ///   no known mass (some TIPS-2021 isotopologues are not in the isotopologue table), or if
     ///   its partition function does not cover 296 K or is not finite and positive there; the
     ///   message names the isotopologue (and the table's range, when known).
     /// - [`Error::MissingPartitionFunction`] if an isotopologue has no partition function.
@@ -242,10 +242,13 @@ impl LineByLine {
         let mut kept = Vec::new();
         let mut nu = Vec::new();
         for i in 0..lines.len() {
-            let params = LineParameters::from_list(lines, i);
-            if options.cull_below.is_some_and(|s| params.s_ref < s) {
+            if options
+                .cull_below
+                .is_some_and(|s| lines.value(LineField::SRef, i) < s)
+            {
                 continue;
             }
+            let params = LineParameters::from_list(lines, i);
             let key = (lines.molecule()[i], lines.isotopologue()[i]);
             let s = match index.get(&key) {
                 Some(&s) => s,

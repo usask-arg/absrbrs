@@ -164,3 +164,124 @@ fn line_by_line_is_send_sync_and_owns_its_data() {
     let lbl = LineByLine::new(&one_line(2, 1), table, Options::default()).unwrap();
     assert_eq!(lbl.len(), 1);
 }
+
+/// A two-line list: a strong (2, 1) line and a weak (1, 8) line, which has no mass.
+fn strong_and_massless() -> LineList {
+    LineList::from_columns(LineColumns {
+        molecule: vec![2, 1],
+        isotopologue: vec![1, 8],
+        nu: vec![1000.0, 1001.0],
+        s_ref: vec![1e-20, 1e-25],
+        e_lower: vec![100.0, 100.0],
+        gamma_air: vec![0.07, 0.07],
+        gamma_self: vec![0.09, 0.09],
+        n_air: vec![0.75, 0.75],
+        delta_air: vec![-0.002, -0.002],
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[test]
+fn only_lines_that_survive_culling_are_checked() {
+    let list = strong_and_massless();
+    let culled = Options::default().with_cull_below(Some(1e-22));
+    assert_eq!(LineByLine::new(&list, tips2021(), culled).unwrap().len(), 1);
+    invalid(
+        LineByLine::new(&list, tips2021(), Options::default()),
+        "has no known mass",
+    );
+    // The culled line's isotopologue needs no partition function either.
+    let mut table = TabulatedPartition::new();
+    table
+        .insert(2, 1, &[100.0, 400.0], &[100.0, 400.0])
+        .unwrap();
+    assert_eq!(LineByLine::new(&list, table, culled).unwrap().len(), 1);
+}
+
+#[test]
+fn culling_every_line_leaves_an_empty_calculator() {
+    let options = Options::default().with_cull_below(Some(1.0));
+    let lbl = LineByLine::new(&lines(), tips2021(), options).unwrap();
+    assert!(lbl.is_empty());
+    assert_eq!(lbl.len(), 0);
+}
+
+/// A partition function with a fixed answer at every temperature and no known range.
+struct Fixed(Result<f64, ()>);
+
+impl absrbrs::partition::PartitionFunction for Fixed {
+    fn evaluate(
+        &self,
+        _molecule: u16,
+        _isotopologue: u16,
+        temperature: f64,
+    ) -> absrbrs::Result<absrbrs::partition::PartitionValue> {
+        match self.0 {
+            Ok(q) => Ok(absrbrs::partition::PartitionValue { q, dlnq_dt: 0.0 }),
+            Err(()) => Err(Error::OutsideTable {
+                molecule: 2,
+                isotopologue: 1,
+                temperature,
+            }),
+        }
+    }
+}
+
+#[test]
+fn unknown_table_range_uses_the_short_message() {
+    invalid(
+        LineByLine::new(&one_line(2, 1), Fixed(Err(())), Options::default()),
+        "molecule 2, isotopologue 1 does not cover the reference temperature 296 K",
+    );
+}
+
+#[test]
+fn non_finite_or_non_positive_q_is_rejected() {
+    for q in [0.0, f64::NAN, -1.0, f64::INFINITY] {
+        invalid(
+            LineByLine::new(&one_line(2, 1), Fixed(Ok(q)), Options::default()),
+            "must be finite and positive",
+        );
+    }
+}
+
+#[test]
+fn table_starting_above_the_reference_temperature_is_rejected() {
+    let mut table = TabulatedPartition::new();
+    table
+        .insert(2, 1, &[300.0, 400.0], &[300.0, 400.0])
+        .unwrap();
+    invalid(
+        LineByLine::new(&one_line(2, 1), table, Options::default()),
+        "covers 300 K to 400 K, which does not include the reference temperature 296 K",
+    );
+}
+
+#[test]
+fn missing_mass_is_reported_before_a_missing_partition_function() {
+    invalid(
+        LineByLine::new(
+            &one_line(1, 8),
+            TabulatedPartition::new(),
+            Options::default(),
+        ),
+        "has no known mass",
+    );
+}
+
+#[test]
+fn shared_partition_tables_are_accepted() {
+    let mut table = TabulatedPartition::new();
+    table
+        .insert(2, 1, &[100.0, 400.0], &[100.0, 400.0])
+        .unwrap();
+    let shared = std::sync::Arc::new(table);
+    let lbl = LineByLine::new(
+        &one_line(2, 1),
+        std::sync::Arc::clone(&shared),
+        Options::default(),
+    )
+    .unwrap();
+    assert_eq!(lbl.len(), 1);
+}

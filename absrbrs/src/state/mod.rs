@@ -315,13 +315,13 @@ mod dual_checks {
                         };
                         // The dual run computes its constants from the dual line, so that the
                         // ν₀ derivative flows through them.
-                        let k = LineConstants::new(&l, mass);
+                        let consts = LineConstants::new(&l, mass);
                         let ld = dual_line(&l, false);
-                        let q = line_shape(&c, &l, &k, LOG_Q_RATIO);
+                        let q = line_shape(&c, &l, &consts, LOG_Q_RATIO);
                         let qd = line_shape(&cd, &ld, &LineConstants::new(&ld, mass), lq);
                         let (qs, js): (_, StateJacobian) =
-                            line_shape_state_jacobian(&c, &l, &k, pr);
-                        let (ql, jl) = line_shape_line_jacobian(&c, &l, &k, pr);
+                            line_shape_state_jacobian(&c, &l, &consts, pr);
+                        let (ql, jl) = line_shape_line_jacobian(&c, &l, &consts, pr);
                         let name = format!("ν₀ = {}, T = {t}, p = {p}, VMR = {vmr}", l.nu);
                         for ((what, v), ((_, vd), ((_, vs), (_, vl)))) in
                             components(&q).into_iter().zip(
@@ -462,8 +462,8 @@ mod reference {
                 deltap_air: get("deltap_air"),
                 delta_self: input("delta_self"),
             };
-            let k = LineConstants::new(&l, get("mass"));
-            let q = line_shape(&c, &l, &k, get("log_q_ratio"));
+            let consts = LineConstants::new(&l, get("mass"));
+            let q = line_shape(&c, &l, &consts, get("log_q_ratio"));
             let actual = [q.amplitude, q.centre, q.doppler_width, q.y];
             let names = ["amplitude", "centre", "doppler_width", "y"];
             for (k, (name, v)) in names.into_iter().zip(actual).enumerate() {
