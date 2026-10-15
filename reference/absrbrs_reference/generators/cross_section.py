@@ -38,8 +38,13 @@ MAX_BITS = 8192
 STEP = Fraction(1, 2**80)
 
 CUTOFF = 5.0
-#: 995, 995.05, …, 1005 cm⁻¹ (201 points, both edges exact).
-GRID = [995.0] + [995.0 + 0.05 * k for k in range(1, 200)] + [1005.0]
+#: 995, 995.05, …, 1005 cm⁻¹ (201 points, both edges exact), a dense cluster around line 0's
+#: centre (1000 ± 5e-4·j for j ≤ 12, then ± 0.006 to 0.035 in 12 steps: |x| from 0 to about 30
+#: at p = 0, where σ_D ≈ 1.1e-3 cm⁻¹) and one point beyond every window (above 1010.05 + 5).
+_UNIFORM = [995.0] + [995.0 + 0.05 * k for k in range(1, 200)] + [1005.0]
+_OFFSETS = [5e-4 * j for j in range(1, 13)] + [0.006 + 0.029 * k / 12 for k in range(1, 13)]
+_CLUSTER = [1000.0 + s * d for d in _OFFSETS for s in (-1.0, 1.0)]
+GRID = [*sorted({*_UNIFORM, *_CLUSTER}), 1020.0]
 
 #: Isotopologue masses (g/mol) as in absrbrs's isotopologue table, and the partition model
 #: Q(T) = Q(296 K)·(T/296 K)^n used to make up the partition values.
@@ -53,18 +58,22 @@ ISOTOPOLOGUES = {
 #: With W = 5 on the grid [995, 1005]: line 0 fills the grid but for its last point; lines 1
 #: and 2 straddle the upper and lower edges; line 3's window ends exactly at the first point
 #: (excluded) and line 4's starts exactly at the last point (included); line 5's starts just
-#: beyond the grid. Line 1 has no n_self or δ_self, and line 2 has a δ′_air.
+#: beyond the grid. Line 1 has no n_self or δ_self, and line 2 has a δ′_air. Lines 3 and 4 have
+#: δ_air = +0.005, so that a window wrongly centred on the shifted ν₀′ would include line 3's
+#: excluded edge point and exclude line 4's included one at every p > 0.
 LINES = [
     (2, 1, 1000.0, 1e-20, 100.0, 0.07, 0.09, 0.75, 0.7, -0.002, 0.0, -0.003),
     (2, 2, 1001.3, 3e-22, 500.0, 0.065, 0.085, 0.7, None, -0.003, 0.0, None),
     (1, 1, 997.55, 2e-21, 300.0, 0.09, 0.4, 0.68, 0.6, -0.01, 2e-5, -0.02),
-    (2, 1, 990.0, 5e-21, 50.0, 0.072, 0.093, 0.74, None, 0.0, 0.0, None),
-    (1, 1, 1010.0, 7e-21, 1200.0, 0.08, 0.35, 0.65, 0.55, -0.005, 0.0, None),
+    (2, 1, 990.0, 5e-21, 50.0, 0.072, 0.093, 0.74, None, 0.005, 0.0, None),
+    (1, 1, 1010.0, 7e-21, 1200.0, 0.08, 0.35, 0.65, 0.55, 0.005, 0.0, None),
     (2, 1, 1010.05, 4e-20, 0.0, 0.06, 0.08, 0.72, 0.7, -0.001, 0.0, -0.002),
 ]
 COLUMNS = ("molecule", "isotopologue", *line_state.FIELDS)
 
-#: (T K, p Pa, VMR): the reference temperature, p = 0, VMR = 0 and 1, low and high T.
+#: (T K, p Pa, VMR): the reference temperature, p = 0, VMR = 0 and 1, low and high T, and low
+#: pressures (y ≈ 0.006 and ≈ 0.2 for line 0) for the Gaussian shape and the Fast tier's
+#: small-y region.
 CONDITIONS = [
     (296.0, 101325.0, 0.01),
     (296.0, 0.0, 0.5),
@@ -72,6 +81,8 @@ CONDITIONS = [
     (250.0, 30000.0, 1.0),
     (150.0, 101325.0, 0.2),
     (1000.0, 50000.0, 0.05),
+    (296.0, 10.0, 0.01),
+    (260.0, 300.0, 0.1),
 ]
 STATES = ("temperature", "pressure", "vmr")
 

@@ -1,5 +1,5 @@
 //! Cross sections against brute-force Arb sums (reference/data/cross_section.jsonl): six
-//! synthetic lines of CO₂ and H₂O on a 201-point grid with W = 5 cm⁻¹, at six conditions.
+//! synthetic lines of CO₂ and H₂O on a 250-point grid with W = 5 cm⁻¹, at eight conditions.
 
 mod common;
 
@@ -34,7 +34,11 @@ impl PartitionFunction for RecordPartition {
         if temperature == self.temperature {
             Ok(PartitionValue { q, dlnq_dt })
         } else if temperature == 296.0 {
-            Ok(PartitionValue { q: q_ref, dlnq_dt })
+            // The model Q ∝ T^n has d ln Q/dT = n/T = (d ln Q/dT at T)·T/296 there.
+            Ok(PartitionValue {
+                q: q_ref,
+                dlnq_dt: dlnq_dt * self.temperature / 296.0,
+            })
         } else {
             Err(Error::OutsideTable {
                 molecule,
@@ -54,13 +58,11 @@ fn setup(r: &Record) -> (LineList, RecordPartition, Vec<f64>, Condition) {
     let lines = r.inputs["lines"].as_array().unwrap();
     let column = |name: &str| -> Vec<f64> { lines.iter().map(|l| number(&l[name])).collect() };
     // `null` is an absent optional field (NaN in a column).
-    let optional = |name: &str| -> Option<Vec<f64>> {
-        Some(
-            lines
-                .iter()
-                .map(|l| l[name].as_f64().unwrap_or(f64::NAN))
-                .collect(),
-        )
+    let optional = |name: &str| -> Vec<f64> {
+        lines
+            .iter()
+            .map(|l| l[name].as_f64().unwrap_or(f64::NAN))
+            .collect()
     };
     let ids = |name: &str| -> Vec<u16> {
         lines
@@ -86,8 +88,8 @@ fn setup(r: &Record) -> (LineList, RecordPartition, Vec<f64>, Condition) {
         gamma_self: column("gamma_self"),
         n_air: column("n_air"),
         delta_air: column("delta_air"),
-        n_self: optional("n_self"),
-        delta_self: optional("delta_self"),
+        n_self: Some(optional("n_self")),
+        delta_self: Some(optional("delta_self")),
         deltap_air: Some(column("deltap_air")),
     })
     .unwrap();
@@ -114,10 +116,11 @@ fn setup(r: &Record) -> (LineList, RecordPartition, Vec<f64>, Condition) {
 }
 
 /// The largest relative error of the values of `tier` over every record; points whose true σ
-/// is below the smallest normal double must be non-negative and below 1e-300.
+/// is below the smallest normal double must be non-negative and below 1e-300. The last grid
+/// point lies beyond every line's window, so σ there must be exactly 0.
 fn worst_value_error(tier: Tier) -> f64 {
     let records = load("cross_section.jsonl");
-    assert_eq!(records.len(), 6);
+    assert_eq!(records.len(), 8);
     let mut worst = 0.0f64;
     for r in &records {
         let (list, partition, grid, condition) = setup(r);
@@ -128,7 +131,14 @@ fn worst_value_error(tier: Tier) -> f64 {
         let mut sigma = vec![0.0; grid.len()];
         lbl.cross_section(&grid, &[condition], &mut sigma, None)
             .unwrap();
+        let mut case_worst = 0.0f64;
         let reference = r.output("values");
+        assert_eq!(
+            sigma[grid.len() - 1],
+            0.0,
+            "{}: outside every window",
+            r.case
+        );
         for (i, &v) in sigma.iter().enumerate() {
             let (hi, lo) = (reference.hi[i], reference.lo[i]);
             if hi < f64::MIN_POSITIVE {
@@ -136,8 +146,10 @@ fn worst_value_error(tier: Tier) -> f64 {
                 continue;
             }
             let err = ((v - hi) - lo).abs() / hi;
-            worst = worst.max(if err.is_nan() { f64::INFINITY } else { err });
+            case_worst = case_worst.max(if err.is_nan() { f64::INFINITY } else { err });
         }
+        eprintln!("  {tier:?} {}: worst relative error {case_worst:e}", r.case);
+        worst = worst.max(case_worst);
     }
     worst
 }

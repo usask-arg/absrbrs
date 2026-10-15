@@ -2524,7 +2524,7 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
   - Accurate tier, derivatives: |∂σ − ref| ≤ 1e-12 · max(|ref|, 10⁻³ · max over the row of |ref|): pointwise relative, with a floor of 10⁻³ of the row's largest magnitude for the zero crossings;
   - Fast tier, derivatives: |∂σ − ref| ≤ 1e-5 · Σ_lines (|a K| + |(b + c x) K_x| + |d K_y|) at the point (the `scale_*` outputs), as the design states;
   - where the scale is exactly zero (∂σ/∂VMR at p = 0), the derivative must be exactly zero.
-  Measured while writing this plan: Accurate 1.2e-13 (and 1.5e-14 against the scale), Fast 5.2e-7 against the scale.
+  Measured while writing this plan: Accurate 1.2e-13 (and 1.5e-14 against the scale), Fast 5.2e-7 against the scale. These were measured on the original six-condition, 201-point data; the data now has eight conditions (adding p = 10 Pa and 300 Pa) and 250 points (a dense cluster around line 0 and one point beyond every window), so re-measure and record the new worst errors. The bounds are unchanged.
 - **Finite differences** (Accurate tier): Richardson extrapolation of central differences, (4D(h/2) − D(h))/3, with h = 0.01 K, 10⁻³·p and 10⁻³ in VMR; the same max(|∂σ|, 10⁻³ of the row) metric at 1e-8 (measured 3.0e-9). The temperatures are not integers: TIPS-2021 is a cubic Hermite interpolant on a 1 K grid, only C¹ at the nodes, and at a node the central differences lose their order (measured: 3e-7 at T = 296.0 against 8e-11 at 296.3). Do not move the conditions onto nodes.
 
 - [ ] **Step 1: Write the failing tests**
@@ -3136,7 +3136,7 @@ Run:
 ```bash
 cargo test -p absrbrs --test engine --test cross_section_reference -- --nocapture
 ```
-Expected: PASS. The output includes `state Jacobian vs Richardson differences: worst 3e-9`, `Accurate derivatives vs Arb: worst 1.2e-13 (relative), 1.5e-14 (scaled)` and `Fast derivatives vs Arb: worst 2.9e-6 (relative), 5.2e-7 (scaled)` (or close).
+Expected: PASS. The output includes `state Jacobian vs Richardson differences: worst 3e-9`, `Accurate derivatives vs Arb: worst 1.2e-13 (relative), 1.5e-14 (scaled)` and `Fast derivatives vs Arb: worst 2.9e-6 (relative), 5.2e-7 (scaled)` (or close; measured on the original six-condition data, and the eight-condition data may differ, but the assertions' bounds are unchanged).
 
 - [ ] **Step 4: Run every check**
 
@@ -6086,8 +6086,8 @@ bitwise.
 ## Accuracy
 
 Against brute-force Arb sums (`reference/data/cross_section.jsonl`: six lines of CO₂ and H₂O
-with windows that straddle both grid edges, six conditions including p = 0, VMR = 0 and 1,
-150 K and 1000 K):
+with windows that straddle both grid edges, eight conditions including p = 0, VMR = 0 and 1,
+150 K, 1000 K and low pressures (10 Pa, 300 Pa)):
 
 | Tier | Values (relative) | Derivatives | Target |
 |---|---|---|---|

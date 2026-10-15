@@ -174,7 +174,7 @@ xs = lbl.cross_section(wavenumber=grid, temperature=T, pressure=p, vmr=x,
   (a few lines of two molecules, including an isotopologue with absent n_self and δ_self), several
   conditions (including p = 0, VMR = 0 and 1, low and high T), windows that straddle both grid
   edges, and lines just outside the window. Values and ∂σ/∂(T, p, VMR) are computed with
-  python-flint Arb at 256 bits, from the same partition-function values (Q and d ln Q/dT are
+  python-flint Arb at 512 bits, from the same partition-function values (Q and d ln Q/dT are
   inputs to the reference, not recomputed in Arb).
   - Accurate tier: relative error ≤ 1 × 10⁻¹² against the reference, for values and derivatives
     (relative to the largest |value| of that row where the true value is near zero).

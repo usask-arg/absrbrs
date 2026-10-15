@@ -1,5 +1,7 @@
 """The cross-section reference: tight balls, the windows, and identities of the derivatives."""
 
+from itertools import pairwise
+
 from flint import arb, ctx
 
 from absrbrs_reference.generators import cross_section as cs
@@ -8,30 +10,63 @@ from absrbrs_reference.generators import cross_section as cs
 def test_records_cover_the_conditions_and_are_tight():
     bits, records = cs.generate()
     assert bits == 512
-    assert len(records) == len(cs.CONDITIONS) == 6
+    assert len(records) == len(cs.CONDITIONS) == 8
+    n = len(cs.GRID)
     for r in records:
-        assert len(r["inputs"]["grid"]) == 201
+        assert len(r["inputs"]["grid"]) == n
         for name, out in r["outputs"].items():
-            assert len(out["hi"]) == 201, name
+            assert len(out["hi"]) == n, name
             for hi, err in zip(out["hi"], out["err"], strict=True):
                 assert err <= 2.0**-100 * abs(hi) or (hi == 0 and err < 1e-100), name
+
+
+def test_grid_is_increasing_and_covers_the_gaussian():
+    grid = cs.GRID
+    assert all(a < b for a, b in pairwise(grid))
+    assert len(grid) == 250
+    assert grid[0] == 995.0 and grid[-2] == 1005.0 and grid[-1] == 1020.0
+    # 49 points within 0.035 cm⁻¹ of line 0's centre, as close as 5e-4 apart.
+    cluster = [nu for nu in grid if abs(nu - 1000.0) <= 0.035]
+    assert len(cluster) == 49
 
 
 def test_windows_at_the_grid_edges():
     lines = cs.lines()
     partition = cs.partition_values(296.0)
     condition = cs.CONDITIONS[0]
+    grid = cs.GRID
+    last, beyond = grid.index(1005.0), len(grid) - 1
     # Line 3's window [985, 995) ends at the first grid point, which it excludes; line 5's
-    # starts beyond the grid.
+    # starts beyond 1005. Line 3 (δ_air = +0.005) would include the point if its window were
+    # centred on the shifted ν₀′.
     for k in (3, 5):
         values = cs.evaluate([lines[k]], condition, partition)["values"]
         assert all(v == 0 for v in values), k
-    # Line 4's window [1005, 1015) starts at the last grid point, which it includes.
+    # Line 4's window [1005, 1015) starts at 1005, which it includes (a window centred on the
+    # shifted ν₀′ = 1010.005 would exclude it); the point at 1020 is beyond every window.
     values = cs.evaluate([lines[4]], condition, partition)["values"]
-    assert all(v == 0 for v in values[:-1]) and values[-1] > 0
-    # Line 0's window [995, 1005) holds every grid point but the last.
+    assert all(v == 0 for v in values[:last]) and values[last] > 0 and values[beyond] == 0
+    # Line 0's window [995, 1005) holds every grid point up to but excluding 1005.
     values = cs.evaluate([lines[0]], condition, partition)["values"]
-    assert all(v > 0 for v in values[:-1]) and values[-1] == 0
+    assert all(v > 0 for v in values[:last]) and all(v == 0 for v in values[last:])
+    # No line contributes at 1020.
+    everything = cs.evaluate(lines, condition, partition)["values"]
+    assert everything[beyond] == 0
+
+
+def test_interior_window_edges():
+    lines = cs.lines()
+    partition = cs.partition_values(296.0)
+    condition = cs.CONDITIONS[0]
+    grid = cs.GRID
+    # Line 1's window [996.3, 1006.3) starts at a grid point, which it includes.
+    i = grid.index(1001.3 - 5.0)
+    values = cs.evaluate([lines[1]], condition, partition)["values"]
+    assert all(v == 0 for v in values[:i]) and values[i] > 0
+    # Line 2's window [992.55, 1002.55) ends at a grid point, which it excludes.
+    j = grid.index(997.55 + 5.0)
+    values = cs.evaluate([lines[2]], condition, partition)["values"]
+    assert values[j - 1] > 0 and all(v == 0 for v in values[j:])
 
 
 def test_derivative_scales_bound_the_derivatives_and_vanish_with_pressure():

@@ -5,8 +5,8 @@
       "generator": "cross_section",
       "precision_bits": 512,
       "python_flint": "0.9.0",
-      "records": 6,
-      "sha256": "4aa3b54e23ce468902a7b12a4645027f0f6e03eca4e7fee631255340967d8746"
+      "records": 8,
+      "sha256": "4e5dc856bbf693a475a327825c7df4653fcbbb4830ef0518b426acd09ae1f704"
     },
     "faddeeva.jsonl": {
       "flint": "3.6.0",
