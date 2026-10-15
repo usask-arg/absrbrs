@@ -498,7 +498,8 @@ fn a_combination_of_fields_is_the_weighted_sum_of_single_parameters() {
 /// The step of the central differences in `field`, absolute: ν₀ moves by 2e-6 cm⁻¹ (x by about
 /// 0.002 in the Doppler core at 300 Pa, and no grid point crosses a window edge: none lies
 /// within 1e-4 cm⁻¹ of one), the shifts by 1e-4 and 1e-6 cm⁻¹ atm⁻¹ (K⁻¹), the exponents by
-/// 1e-3, and the others by 1e-3 of their value (of 100 cm⁻¹ for E″ below 100 cm⁻¹).
+/// 1e-3, and the others by 1e-3 of their value (of 100 cm⁻¹ for E″ below 100 cm⁻¹). The
+/// differences divide by the realised step, (value + h) − (value − h).
 fn step(field: LineField, value: f64) -> f64 {
     match field {
         LineField::Nu => 2e-6,
@@ -548,7 +549,10 @@ fn every_field_matches_richardson_finite_differences() {
         };
         let central = |h: f64| -> Vec<f64> {
             let (p, m) = (at(h), at(-h));
-            p.iter().zip(&m).map(|(p, m)| (p - m) / (2.0 * h)).collect()
+            // The realised step: fl(value ± h) is not value ± h (for ν₀ ≈ 1000 and h = 2e-6 the
+            // step is off by about 2.5e-9 relative), and the difference of the two is exact.
+            let two_h = (value + h) - (value - h);
+            p.iter().zip(&m).map(|(p, m)| (p - m) / two_h).collect()
         };
         let (d1, d2) = (central(h), central(h / 2.0));
         for (c, condition) in CONDITIONS.iter().enumerate() {

@@ -78,16 +78,17 @@ _BAND_Z = _band("999.99545", "999.99685", "0.000025") + _band(
 _BAND_X = _band("999.99888", "999.99905", "0.000005") + _band(
     "1000.00095", "1000.00112", "0.000005"
 )
+#: Three points of the review's finer sweep just inside |z| = 6 (|z| → 6⁻ of line 0 at
+#: conditions 6 and 7), where the Accurate kernel's derivatives have their largest errors.
+_Z_EDGE = [999.993472, 999.993778, 1000.006216]
 #: Line 0 just inside |z| = 6 at small and moderate y (conditions 6 and 7: σ_D ≈ 1.116e-3 and
 #: 1.046e-3 cm⁻¹), |ν − 1000| from 0.0058 to 0.0068 on both sides every 1e-5 cm⁻¹ (|x| from
-#: about 5.2 to 6.1), and three points of the review's finer sweep: the Accurate kernel's
-#: identity w′ = −2zw + 2i/√π cancels most there, and ∂σ/∂p has its largest errors.
+#: about 5.2 to 6.1), and the three points of `_Z_EDGE`: the Accurate kernel's identity
+#: w′ = −2zw + 2i/√π cancels most there, and ∂σ/∂p has its largest errors.
 _BAND_EDGE = [
     *_band("999.99320", "999.99420", "0.00001"),
     *_band("1000.00580", "1000.00680", "0.00001"),
-    999.993472,
-    999.993778,
-    1000.006216,
+    *_Z_EDGE,
 ]
 GRID = [*sorted({*_UNIFORM, *_CLUSTER, *_BAND_Z, *_BAND_X, *_BAND_EDGE}), 1020.0]
 
@@ -132,9 +133,10 @@ CONDITIONS = [
 STATES = ("temperature", "pressure", "vmr")
 
 #: The grid of the line-field derivatives: 995 to 1005 cm⁻¹ every 0.1 (every other point of the
-#: uniform part), the cluster around line 0's centre and the point beyond every window (150
-#: points). It keeps the file small: 120 outputs per record.
-LINE_GRID = [*sorted({*_UNIFORM[::2], *_CLUSTER}), 1020.0]
+#: uniform part), the cluster around line 0's centre, the three points of `_Z_EDGE` (|z| → 6⁻,
+#: where the Accurate tier's derivative errors are largest) and the point beyond every window
+#: (153 points). It keeps the file small: 120 outputs per record.
+LINE_GRID = [*sorted({*_UNIFORM[::2], *_CLUSTER, *_Z_EDGE}), 1020.0]
 #: The conditions of the line-field derivatives (indices into `CONDITIONS`): p = 0 at 296 K, where
 #: only ν₀ and S_ref act (every width, shift and E″ derivative vanishes); 150 K at 1 atm with
 #: VMR 0.2 (pressure broadening, self terms); and 260 K at 300 Pa with VMR 0.1 (a Doppler core,

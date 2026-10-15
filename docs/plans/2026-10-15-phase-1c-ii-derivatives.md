@@ -90,7 +90,7 @@ Edits are given as "replace this text with that text": the text to replace occur
 **Design points resolved in this plan** (record them in the follow-ups, Task 9; the reviewer should confirm them):
 1. **The adjoint sums each line's window in one piece**, in (condition, chunk of lines) tasks, instead of per-tile partial sums combined in tile order (design §4). The design asks, in §6, for the adjoint to be bitwise identical "for different tile placements", as the forward is for grids that cut the tiles differently. With per-tile partial sums a line's G sums restart at every tile boundary, so the result would change wherever the tiles fall. Summing each window in one piece in grid order keeps every requirement of §4 (determinism for any thread count, sums in condition order, bounded memory) and meets §6 literally; Task 6 tests it.
 2. **Batches of conditions** (design §4, "a constant size"): a batch holds at most 64 conditions and at most 32 MiB of per-(condition, line) contributions, so its size depends on the number of lines, never on the thread count; and because the reductions run one term at a time in condition and line order, the batch size does not change any bit of the result.
-3. **The Arb line-field reference** is a second generator, `cross_section_lines`, in the same module as `cross_section`: every field of every line on a 150-point grid at 3 of the 8 conditions (2.9 MB). With all fields on the 631-point grid at 8 conditions the file would be about 80 MB.
+3. **The Arb line-field reference** is a second generator, `cross_section_lines`, in the same module as `cross_section`: every field of every line on a 153-point grid at 3 of the 8 conditions (2.9 MB). With all fields on the 631-point grid at 8 conditions the file would be about 80 MB.
 4. **The Python size limit** counts the line block as Σ nnz × max(1, n_cond), so that the index array of a call with no condition is bounded too.
 5. **API names** (design §9, §7.1): `LineByLine::cross_section_jacobian(grid, conditions, Derivatives { states, lines }, out, state_jac, line_jac, pool)`, `LineByLine::line_jacobian_layout(grid, params) -> LineJacobianLayout`, `LineByLine::cross_section_vjp(grid, conditions, grad, pool) -> LineGradient`, `LineByLine::list_len()`. The line block is row-major `[condition][parameter][value]` (per condition, the compressed-sparse-column form of the n_grid × n_params matrix).
 
@@ -3277,7 +3277,7 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
 
 The reference follows the state derivatives' (design §6): ∂q/∂p by central differences in Arb at 512 bits with a step of 2⁻⁸⁰ times the larger of |p| and a scale of the field, so the truncation error is about 2⁻¹⁶⁰ relative; the term scale S = Σ (|a K| + (|b + c x| + |d|)·|w′|) with the |w′| of the Arb kernel. An absent n_self or δ_self is perturbed from its default (the partial at the default), and perturbing n_air or δ_air leaves an absent n_self or δ_self following it. The components of q a field does not enter (spec §5.2, `ENTERS`) get an exact zero: a difference of two equal Arb balls is only bounded by their radii, which made the scale of ∂σ/∂S_ref a ball [0 ± 10⁻¹³²] where its true value is 10⁻²⁷⁰ (the far Gaussian tail at p = 0), and the record's 100-bit tightness check failed.
 
-The grid is coarser than the state reference's (decision 3 above): 995 to 1005 cm⁻¹ every 0.1, the 48-point cluster around line 0's centre (|x| up to about 30 at p = 0) and the point beyond every window, 150 points. The conditions: p = 0 at 296 K (only ν₀ and S_ref act; every width, shift, E″ and δ′_air derivative must be exactly zero), 150 K at 1 atm with VMR 0.2, and 260 K at 300 Pa with VMR 0.1 (a Doppler core, T ≠ 296 K). The file is 2.9 MB.
+The grid is coarser than the state reference's (decision 3 above): 995 to 1005 cm⁻¹ every 0.1, the 48-point cluster around line 0's centre (|x| up to about 30 at p = 0), the three points of the state grid just inside |z| = 6 where the Accurate tier's derivative errors are largest (999.993472, 999.993778 and 1000.006216, added in review) and the point beyond every window, 153 points. The conditions: p = 0 at 296 K (only ν₀ and S_ref act; every width, shift, E″ and δ′_air derivative must be exactly zero), 150 K at 1 atm with VMR 0.2, and 260 K at 300 Pa with VMR 0.1 (a Doppler core, T ≠ 296 K). The file is 2.9 MB.
 
 The finite differences (design §6) perturb one line at a time with `LineList::with_column`, on that line alone (the other lines do not depend on its fields; in planning their rounding swamped the differences of weak lines near strong ones, 2.3e-6 for δ′_air of line 2 next to line 1's peak), with steps that move no grid point across a window edge (no grid point lies within 1e-4 cm⁻¹ of one, and ν₀ moves by at most 2e-6 cm⁻¹).
 
@@ -3608,7 +3608,7 @@ uv run --directory reference python -m absrbrs_reference generate --only cross_s
 shasum -a 256 reference/data/cross_section_lines.jsonl
 git status --short reference/data
 ```
-Expected: `cross_section_lines.jsonl: 3 records`, about 2.9 MB; SHA-256 `ec34d7ff9318506a9b65f7f2acc91eb7df1d0bb1fca8b8b7f7f3fa7ef156b0ee` (the generator is portable: CI regenerates it on Linux and macOS and compares the bytes); the manifest gains the entry `cross_section_lines.jsonl` (generator `cross_section_lines`, 512 bits, 3 records, that SHA-256). Then regenerate everything and check that nothing else moves:
+Expected: `cross_section_lines.jsonl: 3 records`, about 2.9 MB; SHA-256 `0f40a0c30ae5f0cd87f146d86d95b3644a8e426c1a350b1fb0ce47e78f72b1df` (the generator is portable: CI regenerates it on Linux and macOS and compares the bytes); the manifest gains the entry `cross_section_lines.jsonl` (generator `cross_section_lines`, 512 bits, 3 records, that SHA-256). Then regenerate everything and check that nothing else moves:
 ```bash
 uv run --directory reference python -m absrbrs_reference generate
 git status --short reference/data
@@ -3639,7 +3639,7 @@ with
 //! Cross sections against brute-force Arb sums: six synthetic lines of CO₂ and H₂O with
 //! W = 5 cm⁻¹; the values and state derivatives on a 631-point grid at eight conditions
 //! (reference/data/cross_section.jsonl), and the derivatives with respect to every field of
-//! every line on a 150-point grid at three of them (reference/data/cross_section_lines.jsonl).
+//! every line on a 153-point grid at three of them (reference/data/cross_section_lines.jsonl).
 
 mod common;
 
@@ -3885,11 +3885,11 @@ ABSRBRS_REQUIRE_REFERENCE_DATA=1 cargo test -p absrbrs --test cross_section_refe
 ```
 Expected: PASS, with (planning values; yours should agree to about two digits)
 ```
-Accurate line derivatives vs Arb: worst 4.694911973184415e-13 at condition=7, ∂σ/∂n_air[0], ν = 1000.0055 (4.694911973184415e-13 without the floor)
-Fast line derivatives vs Arb: worst 4.778032598099119e-7 at condition=4, ∂σ/∂e_lower[2], ν = 999.7 (1e0 without the floor)
-line fields vs Richardson differences: worst 3.7009601051057074e-9 at line 4, GammaSelf, Condition { temperature: 296.0, pressure: 101325.0, vmr: 0.01 }, ν = 1003.57187
+Accurate line derivatives vs Arb: worst 9.150484186183936e-13 at condition=7, ∂σ/∂gamma_air[0], ν = 1000.006216 (9.150484186183936e-13 without the floor, at condition=7, ∂σ/∂gamma_air[0], ν = 1000.006216)
+Fast line derivatives vs Arb: worst 4.778032598099119e-7 at condition=4, ∂σ/∂e_lower[2], ν = 999.7 (1e0 without the floor, at condition=1, ∂σ/∂s_ref[0], ν = 999.9698333333333)
+line fields vs Richardson differences: worst 3.7011147776641847e-9 at line 4, GammaSelf, Condition { temperature: 296.0, pressure: 101325.0, vmr: 0.01 }, ν = 1003.57187
 ```
-and the state results unchanged (Accurate 8.9e-13, Fast 4.2e-7, values 7.8e-14 and 3.9e-7). The bounds are those of the state derivatives: 1e-12 (Accurate, a margin of about 2.1×), 1e-5 (Fast) and 1e-8 (finite differences, a margin of about 2.7×). The Fast tier's "1e0 without the floor" is a point of the far Gaussian tail at p = 0 where the reference is about 10⁻²⁷⁰ of the row's largest scale; the floor (10⁻³ of the row's largest scale) is the metric's.
+and the state results unchanged (Accurate 8.9e-13, Fast 4.2e-7, values 7.8e-14 and 3.9e-7). The bounds are those of the state derivatives: 1e-12 (Accurate, a margin of about 1.1×, as for the state derivatives; a finer 1e-7 cm⁻¹ sweep in review found 9.29e-13), 1e-5 (Fast) and 1e-8 (finite differences, a margin of about 2.7×). The Fast tier's "1e0 without the floor" is at p = 0, ∂σ/∂s_ref[0], ν = 999.96983 (x ≈ 27.05, just past X_GAUSS_MAX = 27), where the Fast tier's Lorentzian form returns exactly 0 against a subnormal reference (about 10⁻³¹⁸ of the row's largest scale); the floor (10⁻³ of the row's largest scale) is the metric's. (About 10⁻²⁷⁰ is the reference at the Accurate tier's unfloored worst at p = 0, ν = 999.97225.)
 
 If a bound fails, do not loosen it: find the cause (systematic-debugging), and report it.
 
@@ -3914,8 +3914,8 @@ git add reference/absrbrs_reference/generators/cross_section.py reference/absrbr
 git commit -m "test(engine): line-field derivatives against Arb and Richardson differences
 
 A cross_section_lines generator: d sigma/d(every field of every line) by
-512-bit central differences of q, with the |w'| term scale, on a 150-point grid
-at three conditions. Accurate 4.7e-13, Fast 4.8e-7 of the term scale;
+512-bit central differences of q, with the |w'| term scale, on a 153-point grid
+at three conditions. Accurate 9.2e-13, Fast 4.8e-7 of the term scale;
 Richardson differences of every field 3.7e-9.
 
 Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
@@ -7850,13 +7850,13 @@ Append to `docs/theory/cross-sections.md`:
 
 ````markdown
 The line-parameter derivatives are checked the same way. Against Arb
-(`reference/data/cross_section_lines.jsonl`: every field of the six lines on a 150-point grid at
+(`reference/data/cross_section_lines.jsonl`: every field of the six lines on a 153-point grid at
 three of the conditions, p = 0, 150 K at 1 atm and 260 K at 300 Pa), relative to the term
 scale of each line and field:
 
 | Tier | Line-field derivatives (of the term scale) | Target |
 |---|---|---|
-| Accurate | 4.7 × 10⁻¹³ (n_air of line 0, 260 K, 300 Pa) | 10⁻¹² |
+| Accurate | 9.2 × 10⁻¹³ (γ_air of line 0, 260 K, 300 Pa; a margin of about 1.1×, as for the state derivatives) | 10⁻¹² |
 | Fast | 4.8 × 10⁻⁷ (E″ of line 2, 150 K, 1 atm) | 10⁻⁵ |
 
 Richardson differences of every field of every line agree to 3.7 × 10⁻⁹ (target 10⁻⁸), each
@@ -7950,8 +7950,9 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 3. **The Arb reference of the line fields** (to confirm). The design asked the cross-section
    generator to gain ∂σ/∂(each field of each line). With all 60 (line, field) pairs on the
    631-point grid at 8 conditions the file would be about 80 MB; the second generator
-   `cross_section_lines` (in the same module) covers every field of every line on a 150-point
-   grid (the uniform part every 0.1 cm⁻¹, the cluster around line 0's centre and the point
+   `cross_section_lines` (in the same module) covers every field of every line on a 153-point
+   grid (the uniform part every 0.1 cm⁻¹, the cluster around line 0's centre, the three points
+   just inside |z| = 6 where the Accurate tier's derivative errors are largest, and the point
    beyond every window) at 3 conditions (p = 0 at 296 K; 150 K, 1 atm, VMR 0.2; 260 K, 300 Pa,
    VMR 0.1): 2.9 MB. The components of q a field does not enter are exact zeros (a difference
    of equal Arb balls is only bounded by their radii, which broke the 100-bit tightness of the
@@ -7993,8 +7994,9 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 `ABSRBRS_REQUIRE_REFERENCE_DATA=1 cargo test --workspace -- --nocapture`, 2026-10-15:
 
 - **Line-field derivatives against Arb** (`absrbrs/tests/cross_section_reference.rs`): Accurate
-  4.7 × 10⁻¹³ of the term scale (condition 7, 260 K and 300 Pa, ∂σ/∂n_air of line 0,
-  ν = 1000.0055; target 10⁻¹², a margin of about 2.1×), Fast 4.8 × 10⁻⁷ (condition 4, 150 K
+  9.2 × 10⁻¹³ of the term scale (condition 7, 260 K and 300 Pa, ∂σ/∂γ_air of line 0,
+  ν = 1000.006216, |z| → 6⁻; target 10⁻¹², a margin of about 1.1×, as for the state
+  derivatives; a finer 10⁻⁷ cm⁻¹ sweep in review found 9.3 × 10⁻¹³), Fast 4.8 × 10⁻⁷ (condition 4, 150 K
   and 1 atm, ∂σ/∂E″ of line 2, ν = 999.7; target 10⁻⁵). The state results are unchanged:
   Accurate values 7.8 × 10⁻¹⁴ and derivatives 8.9 × 10⁻¹³ (the margin of about 1.1×), Fast
   3.9 × 10⁻⁷ and 4.2 × 10⁻⁷.
@@ -8022,7 +8024,7 @@ Append to `docs/plans/phase-1c-ii-followups.md`:
 
 - Everything listed for phase 1d in `docs/plans/phase-1c-i-followups.md` still stands, in
   particular the Accurate kernel's derivative for 3 < |z| < 6 (the identity
-  w′ = −2zw + 2i/√π), which also limits the line-field derivatives' Accurate margin (2.1×),
+  w′ = −2zw + 2i/√π), which also limits the line-field derivatives' Accurate margin (about 1.1×, as for the state derivatives),
   and the derivative-cost goal against the value-only path, now also for the adjoint (3.45 ×
   the values on O₂) and the line block.
 - Re-measure this phase's benchmarks on an idle machine (all of them ran under load).

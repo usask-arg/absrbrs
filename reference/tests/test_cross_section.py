@@ -115,7 +115,7 @@ def test_line_records_cover_every_field_of_every_line_and_are_tight():
     assert bits == 512
     assert [r["case"] for r in records] == ["condition=1", "condition=4", "condition=7"]
     n = len(cs.LINE_GRID)
-    assert n == 150 and cs.LINE_GRID[-1] == 1020.0
+    assert n == 153 and cs.LINE_GRID[-1] == 1020.0
     names = {
         f"{kind}_{f}[{k}]"
         for kind in ("d", "scale")
