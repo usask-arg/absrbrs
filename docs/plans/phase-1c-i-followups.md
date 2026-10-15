@@ -172,6 +172,21 @@ baseline before it and kept only on the gain the plan requires.
     of the grid stay below them. The Accurate tier's code (`faddeeva/accurate/`, `faddeeva/cf.rs`)
     is untouched: value 1.8e-14, derivative 6.7e-13, as before. The validation suite
     (`uv run --locked --directory validation python -m pytest -q`) passes: 293 tests.
+  - The decision for B rests on the interleaved re-measurement above, not on the decision
+    procedure's own rerun clause (which covers the `line/fast*` rows). On the first run and
+    its rerun alone, `point/fast/weideman` had −7.5% and −10.0%, below and at the 10%
+    threshold.
+  - The Arb Faddeeva grid (`reference/data/faddeeva.jsonl`) undersamples the Weideman region
+    just above y = 0.01. The review's dense sampling against the Accurate tier found a Fast
+    value maximum of 2.4e-7 there, against 7.0e-8 on the grid's Weideman points. Both are
+    within the 1e-6 bound. Phase 1d should add grid points there.
+  - Refactor after review: one `#[inline]` `weideman::halves` returns (E, O, E′, O′), and `w`
+    ignores E′ and O′, so the E/O loop exists once. It is bitwise identical to the split as
+    first committed (2 × 10⁶ random points, a temporary test, as well as the bitwise
+    value-only tests). `--quick`, three interleaved runs each:
+    - `point/fast/weideman`: 36.80 → 36.76 ns (−0.1%);
+    - `point/fast_value/weideman`: 15.97 → 16.05 ns (+0.5%). This row is not in the bench;
+      it was added temporarily for the comparison.
 
 After Task 7 (`cargo bench -p absrbrs --bench engine`, run twice on 2026-10-15; each cell the
 lower of the two runs, criterion's estimate):
@@ -192,21 +207,48 @@ and 1.733 s.
 
 ### Targets after Task 7
 
-- **Derivative cost: missed against both denominators.** `jacobian/1t ÷ values/1t`:
-  - against the value-only values path: O₂ 8.397/2.228 = 3.77×, CO₂ 11.57/3.878 = 2.98×
-    (2.25× and 2.37× after Task 6; the phase 1d goal is ≤ 1.5×);
-  - against the values computed with the full kernel's K (the phase 1c-i target, ≤ 1.5×): O₂
-    8.397/2.791 = 3.01×, CO₂ 11.57/4.091 = 2.83× (1.49× and 1.51× after Task 6). The
-    denominators were measured as in Task 6, but on the Task 7 code: the value loop of
-    `profile::add_values` was changed to `fast::triplets_in_region` with `k.k` for one run of
-    `cargo bench -p absrbrs --bench engine -- --quick 'o2/values/1t'` (which also selects
-    `co2/values/1t`), then reverted.
+- **Derivative cost (phase 1c-i target, ≤ 1.5 × the values computed with the full kernel
+  triplet): met.** O₂ 1.27×, CO₂ 1.48× (the CO₂ margin is only about 1%). Against the
+  value-only values path (the phase 1d goal, ≤ 1.5×): O₂ 3.77×, CO₂ 2.97× (2.25× and 2.37×
+  after Task 6), missed. All six rows below come from one session on an idle machine
+  (2026-10-15, `--quick`, 1 thread). They are 3 to 4% faster than the table above, whose
+  runs shared the machine:
 
-  The region ranges sped the value path up much more than the derivative path (−67% against
-  −45% for O₂), and with the full kernel's triplet in the value loop the values take only
-  2.79 s against the Jacobian's 8.40 s (O₂), so most of the derivative path's cost is no
-  longer the kernel but the accumulation into the three Jacobian rows. Recorded as a miss for
-  the maintainer; the phase 1d engine work should start from the accumulation.
+  | Row | O₂ | CO₂ |
+  |---|---|---|
+  | Values, value-only kernel (`values/1t`) | 2.146 s | 3.760 s |
+  | Values with the full kernel triplet (the denominator) | 6.386 s | 7.516 s |
+  | Values + 3 derivatives (`jacobian/1t`) | 8.082 s | 11.15 s |
+
+  **How the denominator is measured.** In `profile::add_values`, the loop
+  `fast::values_in_region(region, y, xs, |i, k| out[i] += p.amplitude * k)` is temporarily
+  replaced by
+  `fast::triplets_in_region(region, y, xs, |i, _, k| out[i] += p.amplitude * std::hint::black_box(k).k)`.
+  Then `cargo bench -p absrbrs --bench engine -- --quick 'o2/values/1t'` is run once (the
+  filter is a regular expression matched anywhere, so it also selects `co2/values/1t`), and
+  the edit is reverted. The `black_box` is essential. Without it, only `k.k` is read: LLVM
+  inlines `triplets_in_region` and the region formulas, finds K_x and K_y unused, and deletes
+  the computation of w′. What gets measured is then close to the value-only kernel.
+  - A first Task 7 measurement made exactly that mistake. It gave 2.791 s and 4.091 s, and
+    from those the target was wrongly recorded as missed (3.01× and 2.83×). Code review
+    caught it.
+  - The review also measured the denominator a second way, folding the whole triplet into
+    `out` instead of using `black_box`. That gave 1.28× (O₂) and 1.38× (CO₂), against 1.26×
+    and 1.47× with `black_box` in the review's own session.
+  - Phase 1d must keep every output of the kernel alive in such a measurement.
+
+  Task 6's 1.49× and 1.51× stand as recorded. Their denominator was `faddeeva::kernel(..).k`,
+  point by point, before the region ranges, so it measured something slightly different. It
+  was not the value-only cost: 10.14 s against 6.72 s for O₂.
+
+  **Where the Jacobian's time goes** (O₂, 1 thread; from the review's probe,
+  `examples/jac_probe.rs`, scratch only):
+  - w′: about 45%, about 1.65 ns per point;
+  - the accumulation into the 3 Jacobian rows: about 22%, about 0.8 ns per point;
+  - the value kernel and the line state: about 33%, about 0.97 ns per point for the values.
+
+  The region ranges gained less on the derivative path (−45% for O₂) than on the values
+  (−67%) because the derivative path still evaluates w′ at every point.
 - **Parallel efficiency ≥ 80% at 8 threads, `1t ÷ (8 × 8t)`: met, with one background job
   present.** O₂ values 91.4%, O₂ Jacobian 89.3%, CO₂ values 82.0%, CO₂ Jacobian 83.8% (the
   table above). With the 8-thread rows of the region-ranges run instead (no other load): O₂
@@ -216,6 +258,22 @@ and 1.733 s.
 
 
 ## Later phases
+
+- **Phase 1d: the derivative path** (the review's recommendations, from the breakdown under
+  "Targets after Task 7"):
+  - per-region laned kernels for Humlíček region I and the Lorentzian (the far-wing regions).
+    A micro-kernel gave −23% on its own; expect about −15 to −20% on the O₂ Jacobian;
+  - a blocked structure-of-arrays layout for the triplets and rows: about −9% on CO₂;
+  - explicit lane code or `std::simd` for vectorisation, since LLVM vectorised neither the
+    value loop nor the triplet loop;
+  - small items:
+    - hoist the reflection sign per range (the sign of x is fixed on each side of the
+      centre): −1 to 2%;
+    - one fdiv instead of two in the Humlíček-1 derivative. This changes the K_x and K_y
+      bits, so the bitwise tests must be updated with it.
+  - Tried without gain (in the plan's scratch replay of Task 7, on the derivative path):
+    - pre-sliced Jacobian rows (reslicing the rows per range): 0%;
+    - stack blocks of triplets before the accumulation: +10%, i.e. slower.
 
 - **Phase 1d or 1c-ii: one implementation per formula.** The value-only forms
   (`laplace_cf_value`, `gauss_cf_value`, `fast::k` with `lorentzian_k` and `humlicek_1_k`,

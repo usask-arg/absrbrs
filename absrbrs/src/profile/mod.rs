@@ -47,6 +47,13 @@ impl LineProfile {
 /// change, with `f(region, range)` called for each. The region depends on |x| for the line's
 /// y only, and |x| falls, then rises, along the window, so each region is one range on each
 /// side of the centre, found by binary search with the kernel's own classification.
+///
+/// This assumes that the classification is monotone in |x| at fixed y: that `f64::hypot` is
+/// monotone (non-decreasing) in x for fixed y, so that each |z| threshold of `fast::region` is
+/// crossed once, and that x = `LineProfile::x(ν)` is non-decreasing in ν (it is: IEEE
+/// subtraction and multiplication by a positive 1/σ_D are monotone). `hypot` is a platform
+/// libm call; `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks the assumption
+/// at every threshold on each CI platform.
 fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
     let region_at = |nu: f64| {
         let x = p.x(nu);
@@ -234,5 +241,140 @@ mod tests {
             prop_assert_eq!(a1, a2);
             prop_assert_eq!(b1, b2);
         }
+    }
+
+    /// The next double `n` ulps above (n > 0) or below (n < 0) a positive v.
+    fn ulps(v: f64, n: i64) -> f64 {
+        f64::from_bits(v.to_bits().wrapping_add_signed(n))
+    }
+
+    /// The first x ≥ 0 with `x.hypot(y) >= r` (y < r), by bisection on the bit patterns.
+    fn crossing(r: f64, y: f64) -> f64 {
+        let (mut lo, mut hi) = (0u64, r.to_bits());
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if f64::from_bits(mid).hypot(y) >= r {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        f64::from_bits(hi)
+    }
+
+    /// The assumption of [`fast_ranges`], at every |z| threshold of the Fast tier and a spread
+    /// of y: `hypot` is non-decreasing in x over ±64 ulps of each crossing; and on grids placed
+    /// at each threshold (the |z| crossings under `hypot`, and the near-axis x edges) ± a few
+    /// ulps, on both sides of the centre, the region ranges equal point-by-point evaluation
+    /// bitwise, for the values and for the derivatives. Deterministic, and cheap enough to run
+    /// on every CI platform, where `hypot` comes from the platform's libm.
+    #[test]
+    fn thresholds_are_monotone_and_ranges_bitwise_exact() {
+        use crate::faddeeva::fast::{
+            R_CF2, R_CF3, R_CF4, R_HUMLICEK1, R_LORENTZIAN, X_GAUSS_MAX, X_TAYLOR_GAUSS,
+            Y_NEAR_AXIS,
+        };
+        let radii = [R_CF4, R_CF3, R_CF2, R_HUMLICEK1, R_LORENTZIAN];
+        let mut ys = vec![0.0, -0.0, 5e-324, 1e-300, 1e-8, 0.005];
+        for e in [Y_NEAR_AXIS, R_CF4, R_CF3, R_CF2, R_HUMLICEK1] {
+            ys.extend((-2..=2).map(|k| ulps(e, k)));
+        }
+        ys.extend((0..120).map(|i| 10f64.powf(-9.0 + 12.3 * f64::from(i) / 119.0)));
+        // x = ν exactly, so the grid places x where we want it.
+        let line = |y: f64| LineProfile {
+            nu0: 0.0,
+            shift: 0.0,
+            inv_width: 1.0,
+            amplitude: 1.0,
+            y,
+        };
+        let coefficients = [
+            Coefficients {
+                a: 0.3,
+                b: -1.7,
+                c: 0.9,
+                d: 2.2,
+            },
+            Coefficients {
+                a: -1.0,
+                b: 0.4,
+                c: -0.6,
+                d: 1.1,
+            },
+            Coefficients {
+                a: 0.0,
+                b: 1.0,
+                c: 0.0,
+                d: -0.5,
+            },
+        ];
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let mut points = 0;
+        for &y in &ys {
+            let mut xs = vec![0.0];
+            for e in [X_TAYLOR_GAUSS, X_GAUSS_MAX] {
+                xs.extend((-4..=4).map(|k| ulps(e, k)));
+            }
+            for r in radii.into_iter().filter(|&r| y.abs() < r) {
+                let x0 = crossing(r, y.abs());
+                let scan: Vec<f64> = (-64..=64).map(|k| ulps(x0, k)).collect();
+                for w in scan.windows(2) {
+                    assert!(
+                        w[0].hypot(y) <= w[1].hypot(y),
+                        "hypot not monotone at x = {:e}, y = {y:e}",
+                        w[0]
+                    );
+                }
+                xs.extend((-4..=4).map(|k| ulps(x0, k)));
+                let analytic = ((r - y) * (r + y)).sqrt();
+                xs.extend((-4..=4).map(|k| ulps(analytic, k)));
+            }
+            let mut grid: Vec<f64> = xs.iter().flat_map(|&x| [-x, x]).collect();
+            grid.sort_by(f64::total_cmp);
+            grid.dedup_by(|a, b| a.to_bits() == b.to_bits());
+            points += grid.len();
+            let (p, n) = (line(y), grid.len());
+            let (mut ranged, mut pointwise) = (vec![0.0; n], vec![0.0; n]);
+            add_values(&grid, &p, Tier::Fast, &mut ranged);
+            add_values_pointwise(&grid, &p, Tier::Fast, &mut pointwise);
+            assert_eq!(bits(&ranged), bits(&pointwise), "values, y = {y:e}");
+            let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
+            let (mut j1, mut j2) = (
+                [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
+                [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
+            );
+            {
+                let [a, b, c] = &mut j1;
+                add_values_and_derivatives(
+                    &grid,
+                    &p,
+                    &coefficients,
+                    Tier::Fast,
+                    &mut o1,
+                    &mut [a, b, c],
+                );
+            }
+            {
+                let [a, b, c] = &mut j2;
+                add_values_and_derivatives_pointwise(
+                    &grid,
+                    &p,
+                    &coefficients,
+                    Tier::Fast,
+                    &mut o2,
+                    &mut [a, b, c],
+                );
+            }
+            assert_eq!(bits(&o1), bits(&o2), "Jacobian path values, y = {y:e}");
+            assert_eq!(
+                bits(&o1),
+                bits(&ranged),
+                "values against the Jacobian path's K, y = {y:e}"
+            );
+            for k in 0..3 {
+                assert_eq!(bits(&j1[k]), bits(&j2[k]), "derivative {k}, y = {y:e}");
+            }
+        }
+        assert!(points > 10_000, "{points} points");
     }
 }
