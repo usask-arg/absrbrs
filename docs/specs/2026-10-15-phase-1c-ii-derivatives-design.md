@@ -68,10 +68,14 @@ Not in phase 1c-ii: sasktran2 integration and benchmarks, the Accurate-kernel de
   Jacobian of q.
 - `LineGradient` holds one length-n_lines array per field (in `LineList` order, summed over
   conditions in condition order) and an [n_cond × 3] array of state gradients.
-- **Determinism and memory.** Per-tile partial sums are combined in tile order, and per-condition
-  contributions to the line fields in condition order, so results are bitwise identical for any
-  thread count and tile placement. Conditions are processed in batches of a constant size
-  (independent of the thread count), so per-line accumulators stay bounded in memory.
+- **Determinism and memory (as planned; supersedes the tile-order wording of the first draft).**
+  Each line's window is summed in one piece, in grid order, in (condition, chunk of lines)
+  tasks, so the result does not depend on the thread count or on tile placement (per-tile
+  partial sums would restart at tile boundaries and could not be placement-independent). The
+  line state is computed once per (condition, line). Contributions to the line fields are summed
+  in condition order, then line order. Conditions run in batches bounded by a count and a memory
+  budget that depend on the number of lines, never on the thread count; because the sums run one
+  term at a time in that fixed order, the batch size changes no bit.
 
 ## 5. Python API
 
@@ -101,8 +105,8 @@ g.temperature                # condition-shaped
 
 ## 6. Validation
 
-- **Arb:** the cross-section generator gains ∂σ/∂(each field of each line) by 512-bit central
-  differences, as for the state derivatives, with the same |w′|-based term-scale metric and
+- **Arb:** a second generator (`cross_section_lines`, a smaller grid and fewer conditions, to keep
+  the data small) gives ∂σ/∂(each field of each line) by 512-bit central differences, as for the state derivatives, with the same |w′|-based term-scale metric and
   bounds (Accurate 1 × 10⁻¹², Fast 1 × 10⁻⁵).
 - **Finite differences:** Richardson-extrapolated, Accurate tier, every field (ν₀ steps crossing
   no grid point).
