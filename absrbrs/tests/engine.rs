@@ -640,3 +640,93 @@ fn jacobian_buffers_are_unchanged_on_error() {
         assert!(out.iter().chain(&jac).all(|&v| v == 7.0), "{result:?}");
     }
 }
+
+fn pool(threads: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+}
+
+/// σ and the full Jacobian on `pool`.
+fn on_pool(
+    lbl: &LineByLine,
+    grid: &[f64],
+    conditions: &[Condition],
+    pool: Option<&rayon::ThreadPool>,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let n = grid.len() * conditions.len();
+    let mut sigma = vec![f64::NAN; n];
+    lbl.cross_section(grid, conditions, &mut sigma, pool)
+        .unwrap();
+    let (mut out, mut jac) = (vec![f64::NAN; n], vec![f64::NAN; 3 * n]);
+    lbl.cross_section_state_jacobian(grid, conditions, &STATES, &mut out, &mut jac, pool)
+        .unwrap();
+    (sigma, out, jac)
+}
+
+/// 20 000 points (10 tiles) from 985 to 1020 cm⁻¹.
+fn long_grid() -> Vec<f64> {
+    (0..20_000)
+        .map(|i| 985.0 + 35.0 * f64::from(i) / 19_999.0)
+        .collect()
+}
+
+const CONDITIONS: [Condition; 3] = [
+    AIR,
+    Condition::new(230.0, 2e4, 0.4),
+    Condition::new(180.0, 300.0, 1.0),
+];
+
+#[test]
+fn results_are_bitwise_identical_for_any_thread_count() {
+    let grid = long_grid();
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl =
+            LineByLine::new(&lines(), tips2021(), Options::default().with_tier(tier)).unwrap();
+        let serial = on_pool(&lbl, &grid, &CONDITIONS, None);
+        for threads in [1, 2, 8] {
+            let parallel = on_pool(&lbl, &grid, &CONDITIONS, Some(&pool(threads)));
+            assert!(parallel == serial, "{tier:?}, {threads} threads");
+        }
+    }
+}
+
+/// The tiles start at different grid points when the grid starts elsewhere; every point keeps
+/// its value bitwise.
+#[test]
+fn results_do_not_depend_on_where_the_tiles_fall() {
+    let grid = long_grid();
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    let (sigma, _, jac) = on_pool(&lbl, &grid, &CONDITIONS, None);
+    let n = grid.len();
+    for (start, end) in [
+        (1, n),
+        (777, n),
+        (TILE - 1, n),
+        (TILE + 5, n - 3),
+        (0, 3 * TILE / 2),
+    ] {
+        let part = &grid[start..end];
+        let m = part.len();
+        let (s, _, j) = on_pool(&lbl, part, &CONDITIONS, Some(&pool(2)));
+        for c in 0..CONDITIONS.len() {
+            assert_eq!(
+                s[c * m..(c + 1) * m],
+                sigma[c * n + start..c * n + end],
+                "σ, {start}"
+            );
+            for k in 0..3 {
+                let (row, full) = (
+                    (k * CONDITIONS.len() + c) * m,
+                    (k * CONDITIONS.len() + c) * n,
+                );
+                assert_eq!(
+                    j[row..row + m],
+                    jac[full + start..full + end],
+                    "∂σ, {start}"
+                );
+            }
+        }
+    }
+}
