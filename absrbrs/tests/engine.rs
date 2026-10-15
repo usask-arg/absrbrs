@@ -560,3 +560,83 @@ fn jacobian_arguments_are_checked() {
         "jac has 3 values, but the shape 3 × 1 × 2 needs 6",
     );
 }
+
+/// A call over several conditions gives, row for row, the results of one call per condition,
+/// bitwise (the grid spans two tiles).
+#[test]
+fn a_multi_condition_jacobian_equals_per_condition_calls_bitwise() {
+    let grid = grid();
+    let conditions = [
+        AIR,
+        Condition::new(230.0, 2e4, 0.4),
+        Condition::new(296.0, 0.0, 0.5),
+        Condition::new(999.6, 1000.0, 0.7),
+    ];
+    let (n, m) = (grid.len(), conditions.len());
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl =
+            LineByLine::new(&lines(), tips2021(), Options::default().with_tier(tier)).unwrap();
+        for states in [&STATES[..], &[State::Vmr, State::Temperature]] {
+            let (out, jac) = jacobian(&lbl, &grid, &conditions, states).unwrap();
+            for (j, &c) in conditions.iter().enumerate() {
+                let (one, one_jac) = jacobian(&lbl, &grid, &[c], states).unwrap();
+                assert_eq!(
+                    &out[j * n..(j + 1) * n],
+                    one,
+                    "{tier:?}, condition {j}: values"
+                );
+                for (k, s) in states.iter().enumerate() {
+                    assert_eq!(
+                        &jac[(k * m + j) * n..(k * m + j + 1) * n],
+                        &one_jac[k * n..(k + 1) * n],
+                        "{tier:?}, condition {j}: {s:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn jacobian_shapes_with_empty_states_grids_and_conditions() {
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    // No directions: `jac` must be empty.
+    let (mut out, mut jac) = (vec![0.0; 1], vec![0.0; 1]);
+    invalid(
+        lbl.cross_section_state_jacobian(&[1000.0], &[AIR], &[], &mut out, &mut jac, None),
+        "jac has 1 values, but the shape 0 × 1 × 1 needs 0",
+    );
+    // An empty grid, or no conditions, with directions: both buffers are empty.
+    let (out, jac) = jacobian(&lbl, &[], &[AIR], &STATES).unwrap();
+    assert!(out.is_empty() && jac.is_empty());
+    let (out, jac) = jacobian(&lbl, &[1000.0], &[], &STATES).unwrap();
+    assert!(out.is_empty() && jac.is_empty());
+    let mut jac = vec![0.0; 3];
+    invalid(
+        lbl.cross_section_state_jacobian(&[], &[AIR], &STATES, &mut [], &mut jac, None),
+        "jac has 3 values, but the shape 3 × 1 × 0 needs 0",
+    );
+}
+
+#[test]
+fn jacobian_buffers_are_unchanged_on_error() {
+    // O₃ (molecule 3) is tabulated up to 1000 K.
+    let lbl = LineByLine::new(&one_line(3, 1), tips2021(), Options::default()).unwrap();
+    let hot = Condition::new(1500.0, 1e5, 0.0);
+    // (grid, conditions, states, out.len(), jac.len()), one error each.
+    type Case<'a> = (&'a [f64], &'a [Condition], &'a [State], usize, usize);
+    let cases: [Case; 5] = [
+        (&[1000.0], &[AIR], &[State::Vmr, State::Vmr], 1, 2),
+        (&[1000.0], &[AIR], &STATES, 1, 2),
+        (&[1000.0], &[AIR], &STATES, 2, 3),
+        (&[1001.0, 1000.0], &[AIR], &STATES, 2, 6),
+        (&[1000.0], &[AIR, hot], &STATES, 2, 6),
+    ];
+    for (grid, conditions, states, n_out, n_jac) in cases {
+        let (mut out, mut jac) = (vec![7.0; n_out], vec![7.0; n_jac]);
+        let result =
+            lbl.cross_section_state_jacobian(grid, conditions, states, &mut out, &mut jac, None);
+        assert!(result.is_err(), "{grid:?}, {conditions:?}, {states:?}");
+        assert!(out.iter().chain(&jac).all(|&v| v == 7.0), "{result:?}");
+    }
+}

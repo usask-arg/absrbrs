@@ -2510,7 +2510,8 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
 
 **Files:**
 - Modify: `absrbrs/src/profile/mod.rs`, `absrbrs/src/engine/tile.rs`, `absrbrs/src/engine/mod.rs`, `absrbrs/src/state/mod.rs`, `absrbrs/src/state/jacobian.rs`
-- Test: `absrbrs/tests/engine.rs` (finite differences, monomorphized rows, arguments), `absrbrs/tests/cross_section_reference.rs` (Arb derivatives)
+- Test: `absrbrs/tests/engine.rs` (finite differences, monomorphized rows, multi-condition calls, arguments and shapes, buffers unchanged on error), `absrbrs/tests/cross_section_reference.rs` (Arb derivatives)
+- Modify (reference): `reference/absrbrs_reference/generators/cross_section.py` (the |w′|-based `scale_*` and the hard-spot bands), `reference/tests/test_cross_section.py`; regenerate `reference/data/cross_section.jsonl` and its manifest entry
 
 **Interfaces:**
 - Consumes: Task 2's `tile::{Call, Task, split}`, `LineProfile`, `run`, `prepare`, `check_len`; `state::{line_shape_state_jacobian, StateJacobian, LineShape}`; Task 3's `setup` and `RecordPartition`.
@@ -2520,11 +2521,12 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
 - The coefficients follow the design: a = ∂A/∂θ, b = −A(∂ν₀′/∂θ)/σ_D, c = −A(∂σ_D/∂θ)/σ_D, d = A ∂y/∂θ, and each point adds a·K + (b + c·x)·K_x + d·K_y, with the same x as the value. The directions are independent loops over the same triplet, so a direction's row does not depend on which others are requested, and the values equal the values path's bitwise (both use the same K).
 - Dispatch: `states` of length 1, 2 and 3 call `jacobian_tasks::<1>`, `<2>` and `<3>`; an empty `states` runs the values tasks (and `jac` must be empty); a repeated direction is `InvalidInput`.
 - **Error metrics** (the design's "relative to the largest |value| of that row where the true value is near zero" is read as follows, and recorded in the follow-ups):
-  - Accurate tier, values: relative to σ at each point (σ > 0);
-  - Accurate tier, derivatives: |∂σ − ref| ≤ 1e-12 · max(|ref|, 10⁻³ · max over the row of |ref|): pointwise relative, with a floor of 10⁻³ of the row's largest magnitude for the zero crossings;
-  - Fast tier, derivatives: |∂σ − ref| ≤ 1e-5 · Σ_lines (|a K| + |(b + c x) K_x| + |d K_y|) at the point (the `scale_*` outputs), as the design states;
-  - where the scale is exactly zero (∂σ/∂VMR at p = 0), the derivative must be exactly zero.
-  Measured while writing this plan: Accurate 1.2e-13 (and 1.5e-14 against the scale), Fast 5.2e-7 against the scale. These were measured on the original six-condition, 201-point data; the data now has eight conditions (adding p = 10 Pa and 300 Pa) and 250 points (a dense cluster around line 0 and one point beyond every window), so re-measure and record the new worst errors. The bounds are unchanged.
+  - values: relative to σ at each point (σ > 0), 1e-12 (Accurate) and 1e-6 (Fast), as in Task 3;
+  - derivatives, both tiers: |∂σ − ref| ≤ tol · max(S_θ, 10⁻³ · max over the row of S_θ), with the term scale S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′(z)|) at the point (the `scale_*` outputs) and tol = 1e-12 (Accurate), 1e-5 (Fast). The kernel tiers bound the errors of K_x and K_y relative to |w′| (spec §6.2), not to |K_x|, |K_y| or the sum, so S_θ is the scale their bounds imply: the per-line terms can cancel (∂σ/∂T near 296 K: there max(|ref|, 10⁻³ of the row's largest |ref|), the metric first planned, failed at 1.3e-11 for an error of 1.9e-15 of the terms), and K_y crosses zero (near |x| ≈ 0.92 at small y, where a per-term scale |d K_y| failed the Fast bound at 1.3e-5). The floor keeps the far wings from dividing by a vanishing scale;
+  - where the scale is exactly zero (∂σ/∂VMR at p = 0, and beyond every window), the derivative must be exactly zero.
+  - The Accurate kernel forms w′ = −2zw + 2i/√π for |z| < 6, which cancels for roughly 3 < |z| < 6 (spec §6.1 says not to) and loses digits in K_y (2.4e-13 relative to K_y at x ≈ −3.0, y ≈ 4.49). It meets the bound above; its replacement, and a strict two-part bound, are phase 1d (see the Task 9 follow-ups).
+  - The reference grid (428 points) samples both hard spots: 5.5 ≲ |z| ≲ 6.5 for line 0 at 220 K and 5000 Pa (condition 2), every 2.5e-5 cm⁻¹, and 0.85 ≲ |x| ≲ 1.0 at 10 Pa (condition 6), every 5e-6 cm⁻¹, including the review's worst points ν = 1000.00365 and 999.998965.
+  Measured: Accurate 5.1e-13 (condition 6, ∂σ/∂p, ν = 999.994, |z| ≈ 5.4; 3.9e-13 at ν = 1000.00365 in condition 2), Fast 4.2e-7 (condition 6, ∂σ/∂p, ν = 1000).
 - **Finite differences** (Accurate tier): Richardson extrapolation of central differences, (4D(h/2) − D(h))/3, with h = 0.01 K, 10⁻³·p and 10⁻³ in VMR; the same max(|∂σ|, 10⁻³ of the row) metric at 1e-8 (measured 3.0e-9). The temperatures are not integers: TIPS-2021 is a cubic Hermite interpolant on a 1 K grid, only C¹ at the nodes, and at a node the central differences lose their order (measured: 3e-7 at T = 296.0 against 8e-11 at 296.3). Do not move the conditions onto nodes.
 
 - [ ] **Step 1: Write the failing tests**
@@ -2678,6 +2680,86 @@ fn jacobian_arguments_are_checked() {
         "jac has 3 values, but the shape 3 × 1 × 2 needs 6",
     );
 }
+
+/// A call over several conditions gives, row for row, the results of one call per condition,
+/// bitwise (the grid spans two tiles).
+#[test]
+fn a_multi_condition_jacobian_equals_per_condition_calls_bitwise() {
+    let grid = grid();
+    let conditions = [
+        AIR,
+        Condition::new(230.0, 2e4, 0.4),
+        Condition::new(296.0, 0.0, 0.5),
+        Condition::new(999.6, 1000.0, 0.7),
+    ];
+    let (n, m) = (grid.len(), conditions.len());
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl =
+            LineByLine::new(&lines(), tips2021(), Options::default().with_tier(tier)).unwrap();
+        for states in [&STATES[..], &[State::Vmr, State::Temperature]] {
+            let (out, jac) = jacobian(&lbl, &grid, &conditions, states).unwrap();
+            for (j, &c) in conditions.iter().enumerate() {
+                let (one, one_jac) = jacobian(&lbl, &grid, &[c], states).unwrap();
+                assert_eq!(
+                    &out[j * n..(j + 1) * n],
+                    one,
+                    "{tier:?}, condition {j}: values"
+                );
+                for (k, s) in states.iter().enumerate() {
+                    assert_eq!(
+                        &jac[(k * m + j) * n..(k * m + j + 1) * n],
+                        &one_jac[k * n..(k + 1) * n],
+                        "{tier:?}, condition {j}: {s:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn jacobian_shapes_with_empty_states_grids_and_conditions() {
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    // No directions: `jac` must be empty.
+    let (mut out, mut jac) = (vec![0.0; 1], vec![0.0; 1]);
+    invalid(
+        lbl.cross_section_state_jacobian(&[1000.0], &[AIR], &[], &mut out, &mut jac, None),
+        "jac has 1 values, but the shape 0 × 1 × 1 needs 0",
+    );
+    // An empty grid, or no conditions, with directions: both buffers are empty.
+    let (out, jac) = jacobian(&lbl, &[], &[AIR], &STATES).unwrap();
+    assert!(out.is_empty() && jac.is_empty());
+    let (out, jac) = jacobian(&lbl, &[1000.0], &[], &STATES).unwrap();
+    assert!(out.is_empty() && jac.is_empty());
+    let mut jac = vec![0.0; 3];
+    invalid(
+        lbl.cross_section_state_jacobian(&[], &[AIR], &STATES, &mut [], &mut jac, None),
+        "jac has 3 values, but the shape 3 × 1 × 0 needs 0",
+    );
+}
+
+#[test]
+fn jacobian_buffers_are_unchanged_on_error() {
+    // O₃ (molecule 3) is tabulated up to 1000 K.
+    let lbl = LineByLine::new(&one_line(3, 1), tips2021(), Options::default()).unwrap();
+    let hot = Condition::new(1500.0, 1e5, 0.0);
+    // (grid, conditions, states, out.len(), jac.len()), one error each.
+    type Case<'a> = (&'a [f64], &'a [Condition], &'a [State], usize, usize);
+    let cases: [Case; 5] = [
+        (&[1000.0], &[AIR], &[State::Vmr, State::Vmr], 1, 2),
+        (&[1000.0], &[AIR], &STATES, 1, 2),
+        (&[1000.0], &[AIR], &STATES, 2, 3),
+        (&[1001.0, 1000.0], &[AIR], &STATES, 2, 6),
+        (&[1000.0], &[AIR, hot], &STATES, 2, 6),
+    ];
+    for (grid, conditions, states, n_out, n_jac) in cases {
+        let (mut out, mut jac) = (vec![7.0; n_out], vec![7.0; n_jac]);
+        let result =
+            lbl.cross_section_state_jacobian(grid, conditions, states, &mut out, &mut jac, None);
+        assert!(result.is_err(), "{grid:?}, {conditions:?}, {states:?}");
+        assert!(out.iter().chain(&jac).all(|&v| v == 7.0), "{result:?}");
+    }
+}
 ````
 
 In `absrbrs/tests/cross_section_reference.rs`, replace
@@ -2698,14 +2780,24 @@ Append to `absrbrs/tests/cross_section_reference.rs`:
 const STATES: [State; 3] = [State::Temperature, State::Pressure, State::Vmr];
 const NAMES: [&str; 3] = ["temperature", "pressure", "vmr"];
 
-/// The largest derivative errors of `tier` over every record and direction, by two metrics:
-/// relative to max(|∂σ/∂θ|, 10⁻³ × the row's largest |∂σ/∂θ|) (the Accurate-tier metric; the
-/// floor handles zero crossings), and relative to the per-point scale Σ|a·K| + |(b + c·x)·K_x| +
-/// |d·K_y| (the Fast-tier metric, which follows from the kernel's derivative bound). Where the
-/// scale is zero (∂σ/∂VMR at p = 0) the derivative must be exactly zero. The values of the
-/// Jacobian path must equal those of the values path bitwise.
-fn worst_derivative_errors(tier: Tier) -> (f64, f64) {
-    let mut worst = (0.0f64, 0.0f64);
+/// The largest derivative error of `tier` over every record and direction, with where it
+/// occurs, measured against the reference's term scale
+/// S_θ = Σ_lines |a·K| + (|b + c·x| + |d|)·|w′| (spec §6.4's coefficients):
+/// |∂σ/∂θ − ref| / max(S_θ, 10⁻³ × the row's largest S_θ). Also the largest error against S_θ
+/// alone, without the floor.
+///
+/// The kernel specs (spec §6.2) bound the error of K relative to K and the errors of K_x and
+/// K_y relative to |w′|, not to |K_x| or |K_y| separately (K_y crosses zero, for example near
+/// |x| ≈ 0.92 at small y). A kernel meeting its spec therefore errs in ∂σ/∂θ by at most about
+/// its tolerance times S_θ, however much the terms cancel: S_θ is the scale the kernel bounds
+/// imply, where max(|∂σ/∂θ|, a floor) is not. The floor, 10⁻³ of the row's largest S_θ, keeps
+/// the far wings, where S_θ approaches the underflow range, from dividing by a vanishing scale.
+///
+/// Where S_θ is exactly zero (∂σ/∂VMR at p = 0, and every direction beyond every window) the
+/// derivative must be exactly zero. The values of the Jacobian path must equal those of the
+/// values path bitwise.
+fn worst_derivative_error(tier: Tier) -> Worst {
+    let mut worst = Worst::default();
     for r in &load("cross_section.jsonl") {
         let (list, partition, grid, condition) = setup(r);
         let options = Options::default()
@@ -2719,10 +2811,11 @@ fn worst_derivative_errors(tier: Tier) -> (f64, f64) {
         lbl.cross_section_state_jacobian(&grid, &[condition], &STATES, &mut out, &mut jac, None)
             .unwrap();
         assert_eq!(out, sigma, "{}: the values of the two paths", r.case);
+        let mut case = Worst::default();
         for (k, name) in NAMES.iter().enumerate() {
             let reference = r.output(&format!("d_{name}"));
             let scale = r.output(&format!("scale_{name}"));
-            let largest = reference.hi.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let largest = scale.hi.iter().fold(0.0f64, |m, &v| m.max(v));
             for i in 0..n {
                 let v = jac[k * n + i];
                 if scale.hi[i] == 0.0 {
@@ -2730,28 +2823,62 @@ fn worst_derivative_errors(tier: Tier) -> (f64, f64) {
                     continue;
                 }
                 let err = ((v - reference.hi[i]) - reference.lo[i]).abs();
-                let relative = err / reference.hi[i].abs().max(1e-3 * largest);
-                let scaled = err / scale.hi[i];
                 let nan = |e: f64| if e.is_nan() { f64::INFINITY } else { e };
-                worst = (worst.0.max(nan(relative)), worst.1.max(nan(scaled)));
+                let error = nan(err / scale.hi[i].max(1e-3 * largest));
+                if error > case.error {
+                    case.error = error;
+                    case.at = format!("{}, ∂σ/∂{name}, ν = {}", r.case, grid[i]);
+                }
+                case.unfloored = case.unfloored.max(nan(err / scale.hi[i]));
             }
         }
+        eprintln!(
+            "  {tier:?}: worst {:e} at {} ({:e} without the floor)",
+            case.error, case.at, case.unfloored
+        );
+        if case.error > worst.error {
+            (worst.error, worst.at) = (case.error, case.at);
+        }
+        worst.unfloored = worst.unfloored.max(case.unfloored);
     }
     worst
 }
 
-#[test]
-fn accurate_state_derivatives_match_arb() {
-    let (relative, scaled) = worst_derivative_errors(Tier::Accurate);
-    eprintln!("Accurate derivatives vs Arb: worst {relative:e} (relative), {scaled:e} (scaled)");
-    assert!(relative <= 1e-12, "{relative:e}");
+/// The worst error of [`worst_derivative_error`], where it occurs, and the worst without the
+/// floor.
+#[derive(Default)]
+struct Worst {
+    error: f64,
+    at: String,
+    unfloored: f64,
 }
 
+/// The Accurate tier to 1e-12 of the term scale. Its kernel meets 2e-12 of |w′| in the
+/// derivatives (spec §6.2), but it forms w′ = −2zw + 2i/√π for |z| < 6, an identity that
+/// cancels for roughly 3 < |z| < 6 (spec §6.1 says not to): there K_y loses digits (at x ≈ −3.0,
+/// y ≈ 4.49, 2.4e-13 relative to K_y and 1e-13 of |w′|, where the Fast tier is at 2e-16). This
+/// is the known limit of the tier, deferred to phase 1d. The grid samples it in the band
+/// 5.5 ≲ |z| ≲ 6.5 of condition 2 and in the wings of the low-pressure conditions 6 and 7.
+#[test]
+fn accurate_state_derivatives_match_arb() {
+    let w = worst_derivative_error(Tier::Accurate);
+    eprintln!(
+        "Accurate derivatives vs Arb: worst {:e} at {} ({:e} without the floor)",
+        w.error, w.at, w.unfloored
+    );
+    assert!(w.error <= 1e-12, "{:e} at {}", w.error, w.at);
+}
+
+/// The Fast tier to 1e-5 of the term scale, its kernel's derivative bound relative to |w′|
+/// (spec §6.2), sampled near the zero of K_y at |x| ≈ 0.92, y ≈ 0.006 in condition 6.
 #[test]
 fn fast_state_derivatives_meet_the_kernel_bound() {
-    let (relative, scaled) = worst_derivative_errors(Tier::Fast);
-    eprintln!("Fast derivatives vs Arb: worst {relative:e} (relative), {scaled:e} (scaled)");
-    assert!(scaled <= 1e-5, "{scaled:e}");
+    let w = worst_derivative_error(Tier::Fast);
+    eprintln!(
+        "Fast derivatives vs Arb: worst {:e} at {} ({:e} without the floor)",
+        w.error, w.at, w.unfloored
+    );
+    assert!(w.error <= 1e-5, "{:e} at {}", w.error, w.at);
 }
 ````
 
@@ -3061,6 +3188,9 @@ with
             [a] => self.jacobian_tasks(&call, &[*a], out, jac, pool),
             [a, b] => self.jacobian_tasks(&call, &[*a, *b], out, jac, pool),
             [a, b, c] => self.jacobian_tasks(&call, &[*a, *b, *c], out, jac, pool),
+            // Defensive and unreachable: there are three directions and a repeat is rejected
+            // above, so `states` has at most 3 elements. An error rather than a panic, should
+            // `State` ever gain a variant.
             _ => {
                 return Err(Error::InvalidInput(format!(
                     "at most 3 state directions, not {}",
@@ -3136,7 +3266,7 @@ Run:
 ```bash
 cargo test -p absrbrs --test engine --test cross_section_reference -- --nocapture
 ```
-Expected: PASS. The output includes `state Jacobian vs Richardson differences: worst 3e-9`, `Accurate derivatives vs Arb: worst 1.2e-13 (relative), 1.5e-14 (scaled)` and `Fast derivatives vs Arb: worst 2.9e-6 (relative), 5.2e-7 (scaled)` (or close; measured on the original six-condition data, and the eight-condition data may differ, but the assertions' bounds are unchanged).
+Expected: PASS. The output includes `state Jacobian vs Richardson differences: worst 3.0e-9`, `Accurate derivatives vs Arb: worst 5.1e-13 at condition=6, ∂σ/∂pressure, ν = 999.994` and `Fast derivatives vs Arb: worst 4.2e-7 at condition=6, ∂σ/∂pressure, ν = 1000` (or close).
 
 - [ ] **Step 4: Run every check**
 
@@ -3153,12 +3283,14 @@ Expected: all pass, with no warnings.
 
 ```bash
 git add absrbrs/src/profile/mod.rs absrbrs/src/engine/tile.rs absrbrs/src/engine/mod.rs absrbrs/src/state/mod.rs \
-    absrbrs/src/state/jacobian.rs absrbrs/tests/engine.rs absrbrs/tests/cross_section_reference.rs
+    absrbrs/src/state/jacobian.rs absrbrs/tests/engine.rs absrbrs/tests/cross_section_reference.rs \
+    reference/absrbrs_reference/generators/cross_section.py reference/tests/test_cross_section.py \
+    reference/data/cross_section.jsonl reference/data/manifest.json
 git commit -m "feat(engine): state Jacobian (T, p, VMR), monomorphized for 1 to 3 directions
 
 Per line: a K + (b + c x) K_x + d K_y. Checked against Richardson differences
-(Accurate, 1e-8) and the Arb derivatives (Accurate 1e-12; Fast 1e-5 of the
-per-point term magnitudes); fewer directions give the same rows bitwise.
+(Accurate, 1e-8) and the Arb derivatives (Accurate 1e-12, Fast 1e-5, of the
+per-point term scale with |w′|); fewer directions give the same rows bitwise.
 
 Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
 ```
@@ -6087,16 +6219,23 @@ bitwise.
 
 Against brute-force Arb sums (`reference/data/cross_section.jsonl`: six lines of CO₂ and H₂O
 with windows that straddle both grid edges, eight conditions including p = 0, VMR = 0 and 1,
-150 K, 1000 K and low pressures (10 Pa, 300 Pa)):
+150 K, 1000 K and low pressures (10 Pa, 300 Pa), on 428 points with dense bands at the
+kernels' hard spots):
 
-| Tier | Values (relative) | Derivatives | Target |
+| Tier | Values (relative) | Derivatives (of the term scale S_θ) | Target |
 |---|---|---|---|
-| Accurate | 1.1 × 10⁻¹⁴ | 1.2 × 10⁻¹³, relative to max(\|∂σ/∂θ\|, 10⁻³ of the row's largest) | 10⁻¹² |
-| Fast | 3.9 × 10⁻⁷ | 5.2 × 10⁻⁷, relative to Σ\|a K\| + \|(b + c x) K_x\| + \|d K_y\| at the point | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+| Accurate | 7.8 × 10⁻¹⁴ | 5.1 × 10⁻¹³ | 10⁻¹² |
+| Fast | 3.9 × 10⁻⁷ | 4.2 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 Every line's contribution to σ is positive, so the kernel's value bound carries over to the
-sum; the derivative terms can cancel, so the Fast bound is relative to the sum of their
-magnitudes. Richardson-extrapolated central differences of the Accurate values agree with the
+sum. The derivatives are measured against the term scale
+S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′(z)|) at the point (with a floor of 10⁻³ of the
+row's largest S_θ): the kernels bound the errors of K_x and K_y relative to |w′|, and the
+derivative terms can cancel (∂σ/∂T near 296 K) or vanish (K_y crosses zero), so neither
+|∂σ/∂θ| nor the per-term magnitudes bound the error a kernel meeting its spec can make. The
+Accurate tier's worst derivative errors are where its kernel forms w′ = −2zw + 2i/√π
+(3 < |z| < 6), which loses digits; its replacement is planned for phase 1d.
+Richardson-extrapolated central differences of the Accurate values agree with the
 analytic derivatives to 3 × 10⁻⁹ (relative to max(|∂σ/∂θ|, 10⁻³ of the row's largest)).
 ````
 
@@ -6223,9 +6362,13 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
   and the table's range (`PartitionFunction::temperature_range`, a new provided method). The
   checks cover the lines kept after culling.
 - **Error metrics of the Arb comparison** (the design's wording for derivatives near zero):
-  the Accurate-tier derivatives are measured relative to max(|∂σ/∂θ|, 10⁻³ × the row's
-  largest |∂σ/∂θ|); the Fast-tier derivatives relative to the per-point sum of the term
-  magnitudes, as the design states.
+  both tiers' derivatives are measured relative to max(S_θ, 10⁻³ × the row's largest S_θ),
+  with the term scale S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′|) (design §8), because the
+  kernel specs bound the errors of K_x and K_y relative to |w′|. The first plan's metrics
+  failed on the extended reference without a defect: max(|∂σ/∂θ|, 10⁻³ of the row's largest)
+  at 1.3e-11 where the terms of ∂σ/∂T cancel at 296 K (an error of 1.9e-15 of the terms), and
+  the per-term Σ|a K| + |(b + c x) K_x| + |d K_y| at 1.3e-5 (Fast) near the zero of K_y at
+  |x| ≈ 0.92, y ≈ 0.006.
 - **Value-only kernel.** Every Fast-tier region is of the bitwise kind: the value-only forms
   drop the derivative from the same arithmetic. No region needed a separate bound.
 - **`TILE` = 2048**, public as `absrbrs::TILE`.
@@ -6249,8 +6392,10 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 ## Measured
 
 - **Accuracy against Arb** (`absrbrs/tests/cross_section_reference.rs`): Accurate values
-  1.1e-14, derivatives 1.2e-13 (target 1e-12); Fast values 3.9e-7 (target 1e-6), derivatives
-  5.2e-7 of the per-point term magnitudes (target 1e-5).
+  7.8e-14 (condition 1, p = 0: the Gaussian tail), derivatives 5.1e-13 of the term scale
+  (condition 6, ∂σ/∂p, ν = 999.994, |z| ≈ 5.4; 3.9e-13 at ν = 1000.00365 in condition 2)
+  (target 1e-12); Fast values 3.9e-7 (target 1e-6), derivatives 4.2e-7 of the term scale
+  (target 1e-5).
 - **Finite differences** (Accurate, Richardson): 3.0e-9 (target 1e-8). At integer
   temperatures, which are TIPS-2021 nodes, the interpolant is only C¹ and the differences lose
   their order (3e-7 at 296 K).
@@ -6267,6 +6412,12 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
   targets re-measured on a desktop or CI machine (see "Targets"). The goal for the derivative
   path is ≤ 1.5 × the fast value path (sasktran2's ratio for context; nightly SIMD if needed).
 - The Accurate tier's cost (spec §10.2, now phase 1d).
+- The Accurate kernel's derivative for 3 < |z| < 6 uses the cancelling identity
+  w′ = −2zw + 2i/√π (spec §6.1 says not to); K_y loses digits there (2.4e-13 relative at
+  x ≈ −3.0, y ≈ 4.49). Replace it, for example with the continued fraction or the Weideman
+  form, or a compensated identity, together with the Accurate-cost work. Then tighten the
+  cross-section derivative check to a strict two-part bound,
+  1e-12 · max(|ref|, floor) + 64u · Σ|terms|.
 
 ## Benchmarks (`cargo bench -p absrbrs --bench engine`)
 ````

@@ -13,8 +13,11 @@ stored precision. The partition function enters through its values only: Q(296 K
 d ln Q/dT are inputs of each record (doubles), as the engine receives them; ln(Q(296)/Q(T)) at
 T ± h is ln(Q(296)/Q(T)) ∓ h·d ln Q/dT.
 
-For the Fast-tier derivative bound, each derivative also carries its scale, the sum over the
-lines of |∂A·K| + |A·K_x·∂x| + |A·K_y·∂y| at each point.
+For the derivative bounds, each derivative also carries its scale, the sum over the lines of
+|∂A·K| + (|A·∂x| + |A·∂y|)·|w′| at each point: in the coefficients of spec §6.4,
+|a·K| + (|b + c·x| + |d|)·|w′|. The kernel tiers bound the errors of K_x and K_y relative to
+|w′| (spec §6.2), not to |K_x| and |K_y| separately, so this is the magnitude that bounds the
+error a kernel meeting its spec can put into ∂σ/∂θ.
 
 One record per condition (case ``condition=<k>``), each with the whole grid, the lines, the
 cutoff and the partition values as inputs, and ``values``, ``d_<state>`` and ``scale_<state>``
@@ -40,11 +43,32 @@ STEP = Fraction(1, 2**80)
 CUTOFF = 5.0
 #: 995, 995.05, …, 1005 cm⁻¹ (201 points, both edges exact), a dense cluster around line 0's
 #: centre (1000 ± 5e-4·j for j ≤ 12, then ± 0.006 to 0.035 in 12 steps: |x| from 0 to about 30
-#: at p = 0, where σ_D ≈ 1.1e-3 cm⁻¹) and one point beyond every window (above 1010.05 + 5).
+#: at p = 0, where σ_D ≈ 1.1e-3 cm⁻¹), the two hard spots of the kernels' derivatives (below)
+#: and one point beyond every window (above 1010.05 + 5).
 _UNIFORM = [995.0] + [995.0 + 0.05 * k for k in range(1, 200)] + [1005.0]
 _OFFSETS = [5e-4 * j for j in range(1, 13)] + [0.006 + 0.029 * k / 12 for k in range(1, 13)]
 _CLUSTER = [1000.0 + s * d for d in _OFFSETS for s in (-1.0, 1.0)]
-GRID = [*sorted({*_UNIFORM, *_CLUSTER}), 1020.0]
+
+
+def _band(first: str, last: str, step: str) -> list[float]:
+    """The doubles nearest to the decimals first, first + step, …, last."""
+    a, b, h = Fraction(first), Fraction(last), Fraction(step)
+    return [float(a + k * h) for k in range(int((b - a) / h) + 1)]
+
+
+#: Line 0 at 220 K and 5000 Pa (condition 2: ν₀′ ≈ 999.9999013, σ_D ≈ 9.62e-4 cm⁻¹, y ≈ 4.49),
+#: 5.5 ≲ |z| ≲ 6.5 on both sides, every 2.5e-5 cm⁻¹: the Accurate kernel's derivative is formed
+#: there by the cancelling identity w′ = −2zw + 2i/√π (|z| < 6), its known weak spot.
+_BAND_Z = _band("999.99545", "999.99685", "0.000025") + _band(
+    "1000.00300", "1000.00445", "0.000025"
+)
+#: Line 0 at 296 K and 10 Pa (condition 6: ν₀′ ≈ 999.9999998, σ_D ≈ 1.116e-3 cm⁻¹, y ≈ 6.2e-3),
+#: 0.85 ≲ |x| ≲ 1.0 on both sides, every 5e-6 cm⁻¹: K_y crosses zero near |x| ≈ 0.92, so the
+#: K_y error of the Fast tier is large there relative to |K_y| (but not to |w′|).
+_BAND_X = _band("999.99888", "999.99905", "0.000005") + _band(
+    "1000.00095", "1000.00112", "0.000005"
+)
+GRID = [*sorted({*_UNIFORM, *_CLUSTER, *_BAND_Z, *_BAND_X}), 1020.0]
 
 #: Isotopologue masses (g/mol) as in absrbrs's isotopologue table, and the partition model
 #: Q(T) = Q(296 K)·(T/296 K)^n used to make up the partition values.
@@ -178,6 +202,7 @@ def evaluate(
                     continue
                 x = (line_state.exact(nu) - q["centre"]) / q["doppler_width"]
                 kk, k_x, k_y = kernel(x, q["y"])
+                dw = (k_x * k_x + k_y * k_y).sqrt()
                 a = q["amplitude"]
                 out["values"][i] += a * kk
                 for s in STATES:
@@ -185,7 +210,7 @@ def evaluate(
                     dx = -(d["centre"] + x * d["doppler_width"]) / q["doppler_width"]
                     terms = (d["amplitude"] * kk, a * k_x * dx, a * k_y * d["y"])
                     out[f"d_{s}"][i] += terms[0] + terms[1] + terms[2]
-                    out[f"scale_{s}"][i] += abs(terms[0]) + abs(terms[1]) + abs(terms[2])
+                    out[f"scale_{s}"][i] += abs(terms[0]) + (abs(a * dx) + abs(a * d["y"])) * dw
     return out
 
 

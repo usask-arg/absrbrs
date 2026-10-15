@@ -176,11 +176,18 @@ xs = lbl.cross_section(wavenumber=grid, temperature=T, pressure=p, vmr=x,
   edges, and lines just outside the window. Values and ∂σ/∂(T, p, VMR) are computed with
   python-flint Arb at 512 bits, from the same partition-function values (Q and d ln Q/dT are
   inputs to the reference, not recomputed in Arb).
-  - Accurate tier: relative error ≤ 1 × 10⁻¹² against the reference, for values and derivatives
-    (relative to the largest |value| of that row where the true value is near zero).
-  - Fast tier: values ≤ 1 × 10⁻⁶ relative (every line contribution is positive, so the kernel
-    bound carries over to the sum); derivatives ≤ 1 × 10⁻⁵ relative to the sum of the per-line
-    magnitudes |a_θ K| + |(b_θ + c_θ x) K_x| + |d_θ K_y| at that point.
+  - Values: relative error ≤ 1 × 10⁻¹² (Accurate) and ≤ 1 × 10⁻⁶ (Fast) against the
+    reference (every line contribution is positive, so the kernel bound carries over to the sum).
+  - Derivatives, both tiers: the error is measured against the term scale
+    S_θ = Σ_lines (|a_θ K| + (|b_θ + c_θ x| + |d_θ|)·|w′(z)|) at that point, with a floor of
+    10⁻³ of the row's largest S_θ: |∂σ/∂θ − ref| ≤ tol · max(S_θ, 10⁻³ · max_row S_θ), with
+    tol = 1 × 10⁻¹² (Accurate) and 1 × 10⁻⁵ (Fast). The kernel tiers bound the errors of K_x and
+    K_y relative to |w′| (§6.2 of the spec), not to |K_x|, |K_y| or the cancelled sum, so S_θ is
+    the scale a kernel meeting its spec guarantees: the per-line terms can cancel (∂σ/∂T near
+    296 K), and K_y crosses zero. Where S_θ is exactly zero the derivative must be exactly zero.
+  - The Accurate tier's derivative for 3 < |z| < 6 uses the cancelling identity
+    w′ = −2zw + 2i/√π, which loses digits in K_y; it meets the bound above, and its replacement
+    and a strict two-part bound, 1 × 10⁻¹² · max(|ref|, floor) + 64u · Σ|terms|, are phase 1d.
 - **Finite differences:** every state direction against Richardson-extrapolated central
   differences on the Accurate tier, to about 1 × 10⁻⁸ relative.
 - **Determinism:** bitwise-identical values and Jacobians at 1, 2 and 8 threads, and for grids

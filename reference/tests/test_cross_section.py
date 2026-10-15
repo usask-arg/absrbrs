@@ -23,11 +23,24 @@ def test_records_cover_the_conditions_and_are_tight():
 def test_grid_is_increasing_and_covers_the_gaussian():
     grid = cs.GRID
     assert all(a < b for a, b in pairwise(grid))
-    assert len(grid) == 250
+    assert len(grid) == 428
     assert grid[0] == 995.0 and grid[-2] == 1005.0 and grid[-1] == 1020.0
-    # 49 points within 0.035 cm⁻¹ of line 0's centre, as close as 5e-4 apart.
+    # 227 points within 0.035 cm⁻¹ of line 0's centre: the 49 of the cluster, as close as 5e-4
+    # apart, and the 178 of the two hard-spot bands not already in it.
     cluster = [nu for nu in grid if abs(nu - 1000.0) <= 0.035]
-    assert len(cluster) == 49
+    assert len(cluster) == 227
+
+
+def test_grid_samples_the_hard_spots_of_the_kernel_derivatives():
+    grid = cs.GRID
+    # The points where the review found the largest derivative errors against the old scale.
+    assert 1000.00365 in grid and 999.998965 in grid
+    # Condition 2, line 0 (ν₀′ ≈ 999.9999013, σ_D ≈ 9.62e-4, y ≈ 4.49): 5.5 ≲ |z| ≲ 6.5.
+    z = [nu for nu in grid if 0.00305 <= abs(nu - 999.9999013) <= 0.00455]
+    assert len(z) >= 2 * 57
+    # Condition 6, line 0 (ν₀′ ≈ 1000, σ_D ≈ 1.116e-3): 0.85 ≲ |x| ≲ 1.0, near K_y's zero.
+    x = [nu for nu in grid if 0.000949 <= abs(nu - 1000.0) <= 0.001121]
+    assert len(x) >= 2 * 34
 
 
 def test_windows_at_the_grid_edges():
@@ -70,6 +83,7 @@ def test_interior_window_edges():
 
 
 def test_derivative_scales_bound_the_derivatives_and_vanish_with_pressure():
+    # The scales are Σ |a·K| + (|b + c·x| + |d|)·|w′| ≥ |∂σ/∂θ|, since |K_x|, |K_y| ≤ |w′|.
     _, records = cs.generate()
     for r in records:
         for s in cs.STATES:

@@ -384,6 +384,9 @@ impl LineByLine {
             [a] => self.jacobian_tasks(&call, &[*a], out, jac, pool),
             [a, b] => self.jacobian_tasks(&call, &[*a, *b], out, jac, pool),
             [a, b, c] => self.jacobian_tasks(&call, &[*a, *b, *c], out, jac, pool),
+            // Defensive and unreachable: there are three directions and a repeat is rejected
+            // above, so `states` has at most 3 elements. An error rather than a panic, should
+            // `State` ever gain a variant.
             _ => {
                 return Err(Error::InvalidInput(format!(
                     "at most 3 state directions, not {}",
