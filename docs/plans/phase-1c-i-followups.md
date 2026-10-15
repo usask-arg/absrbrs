@@ -112,6 +112,39 @@ Tile size (`cargo bench -p absrbrs --bench engine -- --quick 'values'`, `TILE` e
 
 The `task6` criterion baseline was saved last from the committed state of Task 6, for Task 7.
 
+## Task 7 (region ranges and the Weideman even/odd split)
+
+Same machine, OS and workload as above, 2026-10-14. Each candidate was measured against the
+baseline before it and kept only on the gain the plan requires.
+
+- **Region ranges: kept.** The Fast tier's region boundaries of each line become grid-index
+  ranges (`profile::fast_ranges`, with the kernel's own `fast::region` on the reflected x),
+  and each range runs one loop with that region's formula (`fast::values_in_region`,
+  `fast::triplets_in_region`); the Accurate tier stays point by point. Each region loop calls
+  the same per-point value and triplet functions as the point-by-point kernel (`gauss_cf_value`,
+  `lorentzian_k`, `humlicek_1_k`, `laplace_cf_value`, `taylor::w`, `weideman::w` and their full
+  forms); what it re-spells is the dispatch of `fast::k` and `fast::w_and_derivative` (the
+  reflection to |x|, `a.hypot(y)` for the Lorentzian, and the sign of K_x for x < 0). The
+  profile proptests (512 cases each) check the ranged values and derivatives against
+  point-by-point evaluation bitwise, and the engine's naive-sum and determinism tests pass.
+  `cargo bench -p absrbrs --bench engine -- --baseline task6` (one run; a single-threaded
+  process of another project ran during the first 1.5 minutes, the O₂ 1-thread rows):
+
+  | Row | Task 6 → Task 7 A | Change |
+  |---|---|---|
+  | `o2/values/1t` | 6.724 s → 2.207 s | −67.2% |
+  | `o2/jacobian/1t` | 15.16 s → 8.408 s | −44.6% |
+  | `o2/values/8t` | 0.973 s → 0.308 s | −68.3% |
+  | `o2/jacobian/8t` | 2.397 s → 1.126 s | −53.3% |
+  | `co2/values/1t` | 6.752 s → 3.869 s | −42.8% |
+  | `co2/jacobian/1t` | 15.99 s → 11.53 s | −27.9% |
+  | `co2/values/8t` | 0.996 s → 0.525 s | −47.2% |
+  | `co2/jacobian/8t` | 2.580 s → 1.733 s | −32.6% |
+
+  (Medians; the before column is the `task6` baseline run, not the Task 6 table.) Both 1-thread
+  value rows gain far more than 5% and no row is slower. Without per-point classification
+  (and its `hypot`), the depth-1 loop, which holds most of the O₂ points, runs one formula.
+
 ## Later phases
 
 - **Phase 1d or 1c-ii: one implementation per formula.** The value-only forms

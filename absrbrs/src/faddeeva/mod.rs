@@ -7,7 +7,7 @@
 
 mod accurate;
 mod cf;
-mod fast;
+pub(crate) mod fast;
 
 pub use num_complex::Complex64;
 

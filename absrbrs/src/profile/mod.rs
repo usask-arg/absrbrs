@@ -2,6 +2,9 @@
 //! from its shape quantities q = (A, ν₀′, σ_D, y). The reduced offset is formed as
 //! x = ((ν − ν₀) − Δ)/σ_D with Δ = ν₀′ − ν₀ (see [`LineProfile::x`]), not as (ν − ν₀′)/σ_D.
 
+use std::ops::Range;
+
+use crate::faddeeva::fast::{self, Region};
 use crate::faddeeva::{self, Tier};
 use crate::state::LineShape;
 
@@ -40,10 +43,46 @@ impl LineProfile {
     }
 }
 
+/// The ranges of `grid` (a line's window, in order) over which the Fast tier's region does not
+/// change, with `f(region, range)` called for each. The region depends on |x| for the line's
+/// y only, and |x| falls, then rises, along the window, so each region is one range on each
+/// side of the centre, found by binary search with the kernel's own classification.
+fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
+    let region_at = |nu: f64| {
+        let x = p.x(nu);
+        fast::region(if x < 0.0 { -x } else { x }, y).0
+    };
+    let centre = grid.partition_point(|&nu| p.x(nu) < 0.0);
+    for side in [0..centre, centre..grid.len()] {
+        let mut i = side.start;
+        while i < side.end {
+            let region = region_at(grid[i]);
+            let end = i + grid[i..side.end].partition_point(|&nu| region_at(nu) == region);
+            f(region, i..end);
+            i = end;
+        }
+    }
+}
+
 /// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
-/// length: the line's window within a tile). The value-only kernel equals the full kernel's K
-/// bitwise, so these values equal those of [`add_values_and_derivatives`].
+/// length: the line's window within a tile). The Fast tier runs one loop per region range
+/// ([`fast_ranges`]); the Accurate tier runs point by point. Either way each point uses the
+/// value-only kernel's arithmetic, which equals the full kernel's K bitwise, so these values
+/// equal those of [`add_values_and_derivatives`].
 pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
+    if tier != Tier::Fast {
+        return add_values_pointwise(grid, p, tier, out);
+    }
+    let y = p.y + 0.0;
+    fast_ranges(grid, p, y, |region, range| {
+        let (grid, out) = (&grid[range.clone()], &mut out[range]);
+        let xs = grid.iter().map(|&nu| p.x(nu));
+        fast::values_in_region(region, y, xs, |i, k| out[i] += p.amplitude * k);
+    });
+}
+
+/// [`add_values`], point by point with `faddeeva::kernel_value`.
+fn add_values_pointwise(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
     for (o, &nu) in out.iter_mut().zip(grid) {
         *o += p.amplitude * faddeeva::kernel_value(p.x(nu), p.y, tier);
     }
@@ -75,7 +114,9 @@ impl Coefficients {
 
 /// Adds A·K(xᵢ, y) to `out[i]`, and a·K + (b + c·xᵢ)·K_x + d·K_y to `jac[k][i]` for each of the
 /// N directions, at each grid point `grid[i]` (every slice has the length of `grid`). The
-/// directions are independent, so the result for one direction does not depend on N.
+/// directions are independent, so the result for one direction does not depend on N. The
+/// Fast tier runs one loop per region range, the Accurate tier point by point; both are
+/// bitwise equal to `faddeeva::kernel` at each point.
 pub(crate) fn add_values_and_derivatives<const N: usize>(
     grid: &[f64],
     p: &LineProfile,
@@ -84,12 +125,114 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
     out: &mut [f64],
     jac: &mut [&mut [f64]; N],
 ) {
-    for (i, (o, &nu)) in out.iter_mut().zip(grid).enumerate() {
+    if tier != Tier::Fast {
+        return add_values_and_derivatives_pointwise(grid, p, coefficients, tier, out, jac);
+    }
+    let y = p.y + 0.0;
+    fast_ranges(grid, p, y, |region, range| {
+        let start = range.start;
+        let xs = grid[range.clone()].iter().map(|&nu| p.x(nu));
+        fast::triplets_in_region(region, y, xs, |i, x, k| {
+            accumulate(start + i, x, k, p, coefficients, out, jac);
+        });
+    });
+}
+
+/// [`add_values_and_derivatives`], point by point with `faddeeva::kernel`.
+fn add_values_and_derivatives_pointwise<const N: usize>(
+    grid: &[f64],
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    tier: Tier,
+    out: &mut [f64],
+    jac: &mut [&mut [f64]; N],
+) {
+    for (i, &nu) in grid.iter().enumerate() {
         let x = p.x(nu);
-        let k = faddeeva::kernel(x, p.y, tier);
-        *o += p.amplitude * k.k;
-        for (row, c) in jac.iter_mut().zip(coefficients) {
-            row[i] += c.a * k.k + (c.b + c.c * x) * k.k_x + c.d * k.k_y;
+        accumulate(
+            i,
+            x,
+            faddeeva::kernel(x, p.y, tier),
+            p,
+            coefficients,
+            out,
+            jac,
+        );
+    }
+}
+
+/// Adds point `i`'s terms, with the triplet `k` at x.
+#[inline]
+fn accumulate<const N: usize>(
+    i: usize,
+    x: f64,
+    k: faddeeva::Kernel,
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    out: &mut [f64],
+    jac: &mut [&mut [f64]; N],
+) {
+    out[i] += p.amplitude * k.k;
+    for (row, c) in jac.iter_mut().zip(coefficients) {
+        row[i] += c.a * k.k + (c.b + c.c * x) * k.k_x + c.d * k.k_y;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A line at 1000 cm⁻¹ with σ_D = 10^`width` cm⁻¹, y = 0 or 10^`y`, a small shift, and a
+    /// sorted grid of up to 400 points within ±2000 σ_D of it (every Fast-tier region).
+    fn case() -> impl Strategy<Value = (LineProfile, Vec<f64>)> {
+        (
+            -4.0..-1.0f64,
+            prop::option::weighted(0.9, -8.0..4.0f64),
+            -1e-3..1e-3f64,
+            prop::collection::vec(-2000.0..2000.0f64, 1..400),
+        )
+            .prop_map(|(width, y, shift, xs)| {
+                let sigma = 10f64.powf(width);
+                let p = LineProfile {
+                    nu0: 1000.0,
+                    shift,
+                    inv_width: 1.0 / sigma,
+                    amplitude: 1.5e-23,
+                    y: y.map_or(0.0, |y| 10f64.powf(y)),
+                };
+                let mut grid: Vec<f64> = xs.iter().map(|x| 1000.0 + x * sigma).collect();
+                grid.sort_by(f64::total_cmp);
+                grid.dedup();
+                (p, grid)
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// The region ranges give every point the value of point-by-point evaluation, bitwise.
+        #[test]
+        fn region_ranges_equal_pointwise_values((p, grid) in case()) {
+            let (mut ranged, mut pointwise) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
+            add_values(&grid, &p, Tier::Fast, &mut ranged);
+            add_values_pointwise(&grid, &p, Tier::Fast, &mut pointwise);
+            prop_assert_eq!(ranged, pointwise);
+        }
+
+        /// The same for the values and derivatives of the Jacobian path.
+        #[test]
+        fn region_ranges_equal_pointwise_derivatives((p, grid) in case()) {
+            let c = Coefficients { a: 0.3, b: -1.7, c: 0.9, d: 2.2 };
+            let n = grid.len();
+            let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
+            let (mut a1, mut b1, mut a2, mut b2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+            let coefficients = [c, Coefficients { a: -1.0, ..c }];
+            add_values_and_derivatives(&grid, &p, &coefficients, Tier::Fast, &mut o1, &mut [&mut a1, &mut b1]);
+            add_values_and_derivatives_pointwise(&grid, &p, &coefficients, Tier::Fast, &mut o2, &mut [&mut a2, &mut b2]);
+            prop_assert_eq!(o1, o2);
+            prop_assert_eq!(a1, a2);
+            prop_assert_eq!(b1, b2);
         }
     }
 }
