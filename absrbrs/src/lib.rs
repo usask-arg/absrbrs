@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod engine;
 pub mod error;
 pub mod faddeeva;
 pub mod io;
@@ -13,4 +14,5 @@ mod state;
 #[cfg(test)]
 mod test_data;
 
+pub use engine::{Condition, LineByLine, Options, State};
 pub use error::{Error, Result};

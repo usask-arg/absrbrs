@@ -173,4 +173,8 @@ impl PartitionFunction for Tips2021 {
             dlnq_dt,
         })
     }
+
+    fn temperature_range(&self, molecule: u16, isotopologue: u16) -> Option<(f64, f64)> {
+        Tips2021::temperature_range(self, molecule, isotopologue)
+    }
 }

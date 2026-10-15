@@ -7,8 +7,8 @@
 //! absent, and ∂/∂δ_air the self shift when δ_self is absent).
 
 use super::{
-    ATM, C2, Condition, FRAC_1E4_SQRT_PI, LineParameters, LineShape, T_REF, intensity_factor,
-    line_shape,
+    ATM, C2, FRAC_1E4_SQRT_PI, LineConstants, LineParameters, LineShape, StateCondition, T_REF,
+    intensity_factor, line_shape,
 };
 use crate::lines::LineField;
 
@@ -49,8 +49,13 @@ struct Intermediates {
 }
 
 impl Intermediates {
-    fn new(c: &Condition<f64>, l: &LineParameters<f64>, p: PartitionRatio, mass: f64) -> Self {
-        let q = line_shape(c, l, p.log_q_ratio, mass);
+    fn new(
+        c: &StateCondition<f64>,
+        l: &LineParameters<f64>,
+        k: &LineConstants<f64>,
+        p: PartitionRatio,
+    ) -> Self {
+        let q = line_shape(c, l, k, p.log_q_ratio);
         let t = c.temperature;
         let p_atm = c.pressure / ATM;
         let ratio = T_REF / t;
@@ -92,12 +97,12 @@ impl Intermediates {
 
 /// q and its derivatives with respect to T, p and VMR.
 pub(crate) fn line_shape_state_jacobian(
-    c: &Condition<f64>,
+    c: &StateCondition<f64>,
     l: &LineParameters<f64>,
+    k: &LineConstants<f64>,
     p: PartitionRatio,
-    mass: f64,
 ) -> (LineShape<f64>, StateJacobian) {
-    let im = Intermediates::new(c, l, p, mass);
+    let im = Intermediates::new(c, l, k, p);
     let (q, t, x) = (im.q, im.t, c.vmr);
     // (u/T)/expm1(u) → 0 when expm1(u) overflows to ∞; never exp(−u)/(1 − exp(−u)).
     let dln_a_dt =
@@ -132,15 +137,15 @@ pub(crate) fn line_shape_state_jacobian(
 
 /// q and its derivatives with respect to every line field, indexed by `LineField as usize`.
 pub(crate) fn line_shape_line_jacobian(
-    c: &Condition<f64>,
+    c: &StateCondition<f64>,
     l: &LineParameters<f64>,
+    k: &LineConstants<f64>,
     p: PartitionRatio,
-    mass: f64,
 ) -> (LineShape<f64>, [LineShape<f64>; LineField::COUNT]) {
-    let im = Intermediates::new(c, l, p, mass);
+    let im = Intermediates::new(c, l, k, p);
     let (q, t) = (im.q, im.t);
     // The amplitude per unit S_ref, computed directly so that S_ref = 0 works.
-    let intensity = intensity_factor(t, l.nu, l.e_lower, p.log_q_ratio);
+    let intensity = intensity_factor(t, l, k, p.log_q_ratio);
     let unit_amplitude = FRAC_1E4_SQRT_PI * intensity / q.doppler_width;
     let n_self_tied = l.n_self.is_none();
     let delta_self_tied = l.delta_self.is_none();
