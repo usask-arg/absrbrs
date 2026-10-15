@@ -6195,10 +6195,12 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
   spanning k tiles is computed k times; there is no per-condition line-state buffer.
 - **§8.1.** The Arb brute-force cross sections cover the pedestal-off case only.
 - **§10.2.** The Accurate-tier target (≤ 4 × Fast) moves to phase 1d.
-- **§10.2, derivatives (proposed).** "Values + 3 state derivatives ≤ 1.5 × our own value path"
-  conflicts with optimising the value path on its own (see "Targets"). Proposed restatement,
-  for the reviewer to accept or reject: the derivative path costs at most 1.5 × the values
-  computed with the full kernel triplet, and both paths are reported. Measured: 1.50 (Task 6).
+- **§10.2, derivatives (accepted by the maintainer, 2026-10-14).** "Values + 3 state
+  derivatives ≤ 1.5 × our own value path" conflicts with optimising the value path on its own
+  (see "Targets"). For phase 1c-i the target is: the derivative path costs at most 1.5 × the
+  values computed with the full kernel triplet, and both ratios are reported. Measured: 1.50
+  (Task 6). Phase 1d keeps ≤ 1.5 × the fast (value-only) path as a goal, with sasktran2's own
+  ratio for context and the nightly SIMD option if needed.
 - **§7.1, API names.** `LineByLine::new(&lines, partition, options)` takes the partition
   function by value (`P: PartitionFunction + 'static`; `tips2021()` is passed as is), so that
   the calculator borrows nothing; `Options { tier, cutoff, cull_below }` replaces
@@ -6262,7 +6264,8 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 ## For phase 1d
 
 - The sasktran2 speed comparison on real bands; the derivative-cost and parallel-efficiency
-  targets re-measured on a desktop or CI machine (see "Targets").
+  targets re-measured on a desktop or CI machine (see "Targets"). The goal for the derivative
+  path is ≤ 1.5 × the fast value path (sasktran2's ratio for context; nightly SIMD if needed).
 - The Accurate tier's cost (spec §10.2, now phase 1d).
 
 ## Benchmarks (`cargo bench -p absrbrs --bench engine`)
