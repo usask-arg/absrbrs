@@ -18,10 +18,9 @@ mod dual;
 mod jacobian;
 mod real;
 
-// The line-parameter Jacobian has no caller outside the tests until phase 1c-ii.
-#[cfg(test)]
-pub(crate) use jacobian::line_shape_line_jacobian;
-pub(crate) use jacobian::{PartitionRatio, StateJacobian, line_shape_state_jacobian};
+pub(crate) use jacobian::{
+    PartitionRatio, StateJacobian, line_shape_line_jacobian, line_shape_state_jacobian,
+};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};

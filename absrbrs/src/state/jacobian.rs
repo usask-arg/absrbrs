@@ -139,7 +139,6 @@ pub(crate) fn line_shape_state_jacobian(
 }
 
 /// q and its derivatives with respect to every line field, indexed by `LineField as usize`.
-#[cfg_attr(not(test), allow(dead_code))] // used by the line-parameter Jacobians (phase 1c-ii)
 pub(crate) fn line_shape_line_jacobian(
     c: &StateCondition<f64>,
     l: &LineParameters<f64>,

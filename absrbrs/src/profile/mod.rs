@@ -117,13 +117,53 @@ impl Coefficients {
             d: q.amplitude * dq.y,
         }
     }
+
+    /// The line's ∂σ/∂θ at x with the triplet `k`: a·K + (b + c·x)·K_x + d·K_y. Every path
+    /// (state rows, line parameters, the tests' references) forms the term with this function.
+    #[inline]
+    pub(crate) fn term(&self, x: f64, k: faddeeva::Kernel) -> f64 {
+        self.a * k.k + (self.b + self.c * x) * k.k_x + self.d * k.k_y
+    }
+}
+
+/// Calls `f(i, xᵢ, triplet)` at each grid point `grid[i]` of a line's window, in order. The
+/// Fast tier runs one loop per region range ([`fast_ranges`]), the Accurate tier point by
+/// point; either way the triplet is bitwise equal to `faddeeva::kernel(xᵢ, y, tier)`.
+pub(crate) fn for_each_triplet(
+    grid: &[f64],
+    p: &LineProfile,
+    tier: Tier,
+    mut f: impl FnMut(usize, f64, faddeeva::Kernel),
+) {
+    if tier != Tier::Fast {
+        return for_each_triplet_pointwise(grid, p, tier, f);
+    }
+    let y = p.y + 0.0;
+    fast_ranges(grid, p, y, |region, range| {
+        let start = range.start;
+        let xs = grid[range].iter().map(|&nu| p.x(nu));
+        fast::triplets_in_region(region, y, xs, |i, x, k| f(start + i, x, k));
+    });
+}
+
+/// [`for_each_triplet`], point by point with `faddeeva::kernel`.
+fn for_each_triplet_pointwise(
+    grid: &[f64],
+    p: &LineProfile,
+    tier: Tier,
+    mut f: impl FnMut(usize, f64, faddeeva::Kernel),
+) {
+    for (i, &nu) in grid.iter().enumerate() {
+        let x = p.x(nu);
+        f(i, x, faddeeva::kernel(x, p.y, tier));
+    }
 }
 
 /// Adds A·K(xᵢ, y) to `out[i]`, and a·K + (b + c·xᵢ)·K_x + d·K_y to `jac[k][i]` for each of the
-/// N directions, at each grid point `grid[i]` (every slice has the length of `grid`). The
-/// directions are independent, so the result for one direction does not depend on N. The
-/// Fast tier runs one loop per region range, the Accurate tier point by point; both are
-/// bitwise equal to `faddeeva::kernel` at each point.
+/// N directions, at each grid point `grid[i]` (every slice has the length of `grid`), then
+/// calls `more(i, xᵢ, triplet)` (the line parameters' terms, or nothing). The directions are
+/// independent, so the result for one direction does not depend on N or on `more`. The
+/// triplets are those of [`for_each_triplet`].
 pub(crate) fn add_values_and_derivatives<const N: usize>(
     grid: &[f64],
     p: &LineProfile,
@@ -131,58 +171,15 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
     tier: Tier,
     out: &mut [f64],
     jac: &mut [&mut [f64]; N],
+    mut more: impl FnMut(usize, f64, faddeeva::Kernel),
 ) {
-    if tier != Tier::Fast {
-        return add_values_and_derivatives_pointwise(grid, p, coefficients, tier, out, jac);
-    }
-    let y = p.y + 0.0;
-    fast_ranges(grid, p, y, |region, range| {
-        let start = range.start;
-        let xs = grid[range.clone()].iter().map(|&nu| p.x(nu));
-        fast::triplets_in_region(region, y, xs, |i, x, k| {
-            accumulate(start + i, x, k, p, coefficients, out, jac);
-        });
+    for_each_triplet(grid, p, tier, |i, x, k| {
+        out[i] += p.amplitude * k.k;
+        for (row, c) in jac.iter_mut().zip(coefficients) {
+            row[i] += c.term(x, k);
+        }
+        more(i, x, k);
     });
-}
-
-/// [`add_values_and_derivatives`], point by point with `faddeeva::kernel`.
-fn add_values_and_derivatives_pointwise<const N: usize>(
-    grid: &[f64],
-    p: &LineProfile,
-    coefficients: &[Coefficients; N],
-    tier: Tier,
-    out: &mut [f64],
-    jac: &mut [&mut [f64]; N],
-) {
-    for (i, &nu) in grid.iter().enumerate() {
-        let x = p.x(nu);
-        accumulate(
-            i,
-            x,
-            faddeeva::kernel(x, p.y, tier),
-            p,
-            coefficients,
-            out,
-            jac,
-        );
-    }
-}
-
-/// Adds point `i`'s terms, with the triplet `k` at x.
-#[inline]
-fn accumulate<const N: usize>(
-    i: usize,
-    x: f64,
-    k: faddeeva::Kernel,
-    p: &LineProfile,
-    coefficients: &[Coefficients; N],
-    out: &mut [f64],
-    jac: &mut [&mut [f64]; N],
-) {
-    out[i] += p.amplitude * k.k;
-    for (row, c) in jac.iter_mut().zip(coefficients) {
-        row[i] += c.a * k.k + (c.b + c.c * x) * k.k_x + c.d * k.k_y;
-    }
 }
 
 #[cfg(test)]
@@ -235,12 +232,28 @@ mod tests {
             let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
             let (mut a1, mut b1, mut a2, mut b2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
             let coefficients = [c, Coefficients { a: -1.0, ..c }];
-            add_values_and_derivatives(&grid, &p, &coefficients, Tier::Fast, &mut o1, &mut [&mut a1, &mut b1]);
-            add_values_and_derivatives_pointwise(&grid, &p, &coefficients, Tier::Fast, &mut o2, &mut [&mut a2, &mut b2]);
+            add_values_and_derivatives(&grid, &p, &coefficients, Tier::Fast, &mut o1, &mut [&mut a1, &mut b1], |_, _, _| {});
+            derivatives_pointwise(&grid, &p, &coefficients, &mut o2, &mut [&mut a2, &mut b2]);
             prop_assert_eq!(o1, o2);
             prop_assert_eq!(a1, a2);
             prop_assert_eq!(b1, b2);
         }
+    }
+
+    /// [`add_values_and_derivatives`] on the Fast tier, point by point.
+    fn derivatives_pointwise<const N: usize>(
+        grid: &[f64],
+        p: &LineProfile,
+        coefficients: &[Coefficients; N],
+        out: &mut [f64],
+        jac: &mut [&mut [f64]; N],
+    ) {
+        for_each_triplet_pointwise(grid, p, Tier::Fast, |i, x, k| {
+            out[i] += p.amplitude * k.k;
+            for (row, c) in jac.iter_mut().zip(coefficients) {
+                row[i] += c.term(x, k);
+            }
+        });
     }
 
     /// The next double `n` ulps above (n > 0) or below (n < 0) a positive v.
@@ -352,18 +365,12 @@ mod tests {
                     Tier::Fast,
                     &mut o1,
                     &mut [a, b, c],
+                    |_, _, _| {},
                 );
             }
             {
                 let [a, b, c] = &mut j2;
-                add_values_and_derivatives_pointwise(
-                    &grid,
-                    &p,
-                    &coefficients,
-                    Tier::Fast,
-                    &mut o2,
-                    &mut [a, b, c],
-                );
+                derivatives_pointwise(&grid, &p, &coefficients, &mut o2, &mut [a, b, c]);
             }
             assert_eq!(bits(&o1), bits(&o2), "Jacobian path values, y = {y:e}");
             assert_eq!(

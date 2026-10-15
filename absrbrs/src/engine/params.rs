@@ -312,7 +312,7 @@ impl LineByLine {
     }
 
     /// The entries of parameter `j` on the kept lines, checked and sorted by (line, field).
-    fn resolve(&self, j: usize, param: &LineParam) -> Result<Resolved> {
+    pub(super) fn resolve(&self, j: usize, param: &LineParam) -> Result<Resolved> {
         let bad = |what: String| Error::InvalidInput(format!("line parameter {j}: {what}"));
         let entries: Vec<(usize, LineField, f64)> = match &param.kind {
             Kind::Combination(entries) => entries.clone(),

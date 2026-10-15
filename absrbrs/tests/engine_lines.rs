@@ -1,9 +1,13 @@
-//! Line-parameter derivatives through the public API: the layout of the line block and the
-//! validation of the parameters.
+//! Line-parameter derivatives through the public API: the layout of the line block, the
+//! validation of the parameters, and the forward block against the state Jacobian and against
+//! itself.
 
+use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineField, LineList};
 use absrbrs::partition::tips2021;
-use absrbrs::{Error, LineByLine, LineParam, Options};
+use absrbrs::{
+    Condition, Derivatives, Error, LineByLine, LineJacobianLayout, LineParam, Options, State,
+};
 
 /// Six CO₂ (molecule 2) and H₂O (molecule 1) lines near 1000 cm⁻¹, given unsorted. Sorted by ν₀
 /// (the indices of a `LineParam`) they are 999.2, 1000.0, 1000.3, 1001.1, 1003.5 and 1012.0
@@ -207,4 +211,241 @@ fn invalid_parameters_and_grids_are_rejected() {
         "not strictly increasing",
     );
     invalid(lbl.line_jacobian_layout(&[f64::NAN], &[ok]), "not finite");
+}
+
+const AIR: Condition = Condition::new(296.0, 101_325.0, 0.0);
+
+/// Three conditions: T ≠ 296 K, so that every field acts (δ′_air and E″ through T − T_ref and
+/// 1/T − 1/T_ref), with self broadening, and one at low pressure (a Doppler-dominated core).
+const CONDITIONS: [Condition; 3] = [
+    Condition::new(250.3, 30_000.0, 0.3),
+    Condition::new(296.0, 101_325.0, 0.01),
+    Condition::new(220.7, 300.0, 0.5),
+];
+
+/// σ, the state block, the line block and its layout.
+type Blocks = (Vec<f64>, Vec<f64>, Vec<f64>, LineJacobianLayout);
+
+/// σ, the state block and the line block of `cross_section_jacobian`, and the layout.
+fn jacobian(
+    lbl: &LineByLine,
+    grid: &[f64],
+    conditions: &[Condition],
+    states: &[State],
+    params: &[LineParam],
+) -> absrbrs::Result<Blocks> {
+    let layout = lbl.line_jacobian_layout(grid, params)?;
+    let n = grid.len() * conditions.len();
+    let (mut out, mut state_jac) = (vec![f64::NAN; n], vec![f64::NAN; n * states.len()]);
+    let mut line_jac = vec![f64::NAN; layout.values_len(conditions.len()).unwrap()];
+    lbl.cross_section_jacobian(
+        grid,
+        conditions,
+        Derivatives::new(states, params),
+        &mut out,
+        &mut state_jac,
+        &mut line_jac,
+        None,
+    )?;
+    Ok((out, state_jac, line_jac, layout))
+}
+
+/// Parameter `param` at condition `c` as a dense row over the grid (zero off its segments).
+fn dense(layout: &LineJacobianLayout, line_jac: &[f64], param: usize, c: usize) -> Vec<f64> {
+    let mut row = vec![0.0; layout.n_grid()];
+    let mut values = line_jac[layout.value_range(param, c)].iter();
+    for segment in layout.segments(param) {
+        for v in &mut row[segment.clone()] {
+            *v = *values.next().unwrap();
+        }
+    }
+    row
+}
+
+fn every_field_of_every_line() -> Vec<LineParam> {
+    (0..6)
+        .flat_map(|l| LineField::ALL.map(|f| LineParam::single(l, f)))
+        .collect()
+}
+
+const STATES: [State; 3] = [State::Temperature, State::Pressure, State::Vmr];
+
+#[test]
+fn values_and_state_rows_equal_the_state_jacobian_bitwise() {
+    let grid = grid();
+    let params = every_field_of_every_line();
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl = calculator(Options::default().with_tier(tier));
+        let n = grid.len() * CONDITIONS.len();
+        let subsets: [&[State]; 4] = [
+            &[],
+            &[State::Pressure],
+            &[State::Vmr, State::Temperature],
+            &STATES,
+        ];
+        for states in subsets {
+            let (out, state_jac, _, _) =
+                jacobian(&lbl, &grid, &CONDITIONS, states, &params).unwrap();
+            let (mut o, mut j) = (vec![0.0; n], vec![0.0; n * states.len()]);
+            lbl.cross_section_state_jacobian(&grid, &CONDITIONS, states, &mut o, &mut j, None)
+                .unwrap();
+            assert_eq!(bits(&out), bits(&o), "{tier:?}, {states:?}: values");
+            assert_eq!(
+                bits(&state_jac),
+                bits(&j),
+                "{tier:?}, {states:?}: state rows"
+            );
+        }
+        // The line block does not depend on the states requested.
+        let (_, _, alone, _) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
+        let (_, _, with, _) = jacobian(&lbl, &grid, &CONDITIONS, &STATES, &params).unwrap();
+        assert_eq!(bits(&alone), bits(&with), "{tier:?}: line block");
+    }
+}
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+/// An offset over several lines is the sum of their single parameters in line order, bitwise
+/// (each line's term is the same, and the sum runs in the same order); a scale is the sum of
+/// the singles weighted by the fields' values (n_self of the lines without it: their n_air),
+/// to rounding.
+#[test]
+fn offsets_and_scales_are_sums_of_single_parameters() {
+    let grid = grid();
+    let lbl = calculator(Options::default());
+    let list = lines();
+    for field in [
+        LineField::Nu,
+        LineField::NSelf,
+        LineField::DeltaSelf,
+        LineField::GammaAir,
+    ] {
+        let mut params: Vec<LineParam> = (0..6).map(|l| LineParam::single(l, field)).collect();
+        params.push(LineParam::offset(field, 0..6));
+        params.push(LineParam::scale(field, 0..6));
+        let (_, _, line_jac, layout) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
+        for c in 0..CONDITIONS.len() {
+            let singles: Vec<Vec<f64>> = (0..6).map(|l| dense(&layout, &line_jac, l, c)).collect();
+            let offset = dense(&layout, &line_jac, 6, c);
+            let scale = dense(&layout, &line_jac, 7, c);
+            for i in 0..grid.len() {
+                let sum = singles.iter().fold(0.0, |s, row| s + row[i]);
+                assert_eq!(
+                    offset[i].to_bits(),
+                    sum.to_bits(),
+                    "{field:?}, c = {c}, i = {i}"
+                );
+                let (mut weighted, mut size) = (0.0, 0.0);
+                for (l, row) in singles.iter().enumerate() {
+                    let w = list.value(field, l);
+                    weighted += w * row[i];
+                    size += (w * row[i]).abs();
+                }
+                assert!(
+                    (scale[i] - weighted).abs() <= 1e-14 * size,
+                    "{field:?}, c = {c}, i = {i}: {} vs {weighted}",
+                    scale[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn line_jacobian_arguments_are_checked_and_buffers_kept_on_error() {
+    let lbl = calculator(Options::default());
+    let grid = [1000.0, 1000.5, 1001.0];
+    let params = [LineParam::single(1, LineField::SRef)];
+    let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+    assert_eq!(layout.total_nnz(), 3);
+    let call = |states: &[State],
+                params: &[LineParam],
+                lens: (usize, usize, usize),
+                conditions: &[Condition]| {
+        let (mut out, mut state_jac, mut line_jac) =
+            (vec![7.0; lens.0], vec![7.0; lens.1], vec![7.0; lens.2]);
+        let result = lbl.cross_section_jacobian(
+            &grid,
+            conditions,
+            Derivatives::new(states, params),
+            &mut out,
+            &mut state_jac,
+            &mut line_jac,
+            None,
+        );
+        let kept = out
+            .iter()
+            .chain(&state_jac)
+            .chain(&line_jac)
+            .all(|&v| v == 7.0);
+        (result, kept)
+    };
+    let hot = Condition::new(1e5, 1e5, 0.0);
+    let bad = [LineParam::single(6, LineField::Nu)];
+    for (states, params, lens, conditions, needle) in [
+        (
+            &[State::Vmr, State::Vmr][..],
+            &params[..],
+            (3, 6, 3),
+            &[AIR][..],
+            "requested twice",
+        ),
+        (
+            &[State::Vmr][..],
+            &params[..],
+            (3, 2, 3),
+            &[AIR][..],
+            "state_jac has 2 values, but the shape 1 × 1 × 3 needs 3",
+        ),
+        (
+            &[State::Vmr][..],
+            &params[..],
+            (3, 3, 4),
+            &[AIR][..],
+            "line_jac has 4 values, but the shape 1 × 3 needs 3",
+        ),
+        (
+            &[][..],
+            &params[..],
+            (3, 0, 3),
+            &[AIR, AIR][..],
+            "line_jac has 3 values, but the shape 2 × 3 needs 6",
+        ),
+        (
+            &[][..],
+            &bad[..],
+            (3, 0, 0),
+            &[AIR][..],
+            "line parameter 0: line 6 is out of range",
+        ),
+        (
+            &[][..],
+            &params[..],
+            (2, 0, 3),
+            &[AIR][..],
+            "out has 2 values",
+        ),
+        (
+            &[][..],
+            &params[..],
+            (3, 0, 3),
+            &[hot][..],
+            "temperature 100000 K",
+        ),
+    ] {
+        let (result, kept) = call(states, params, lens, conditions);
+        assert!(kept, "{needle}: a buffer was written");
+        match result {
+            Err(Error::InvalidInput(m)) => assert!(m.contains(needle), "{m:?} lacks {needle:?}"),
+            Err(Error::OutsideTable { .. }) => assert!(needle.starts_with("temperature")),
+            other => panic!("{needle}: {other:?}"),
+        }
+    }
+    // Empty grids and condition lists.
+    let (out, state_jac, line_jac, _) = jacobian(&lbl, &[], &[AIR], &STATES, &params).unwrap();
+    assert!(out.is_empty() && state_jac.is_empty() && line_jac.is_empty());
+    let (out, state_jac, line_jac, _) = jacobian(&lbl, &grid, &[], &STATES, &params).unwrap();
+    assert!(out.is_empty() && state_jac.is_empty() && line_jac.is_empty());
 }
