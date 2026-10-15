@@ -198,10 +198,17 @@ impl LineJacobianLayout {
     ///
     /// # Panics
     ///
-    /// If `param >= self.n_params()`, or if the start overflows `usize`.
+    /// If `param >= self.n_params()`, or if the start or the end overflows `usize`.
     pub fn value_range(&self, param: usize, condition: usize) -> Range<usize> {
-        let start = condition * self.total_nnz() + self.value_starts[param];
-        start..start + self.nnz(param)
+        let start = condition
+            .checked_mul(self.total_nnz())
+            .and_then(|s| s.checked_add(self.value_starts[param]))
+            .expect("value_range: the start overflows usize");
+        // start + nnz ≤ (condition + 1) · total_nnz, which is not much larger.
+        let end = start
+            .checked_add(self.nnz(param))
+            .expect("value_range: the end overflows usize");
+        start..end
     }
 
     /// The length of the block for `n_conditions` conditions, `n_conditions · total_nnz()`, or
@@ -352,5 +359,254 @@ impl LineByLine {
         }
         resolved.sort_by_key(|&(line, field, _)| (line, field));
         Ok(resolved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Options;
+    use crate::lines::{LineColumns, LineList};
+    use crate::partition::tips2021;
+
+    /// CO₂ lines at the given ν₀ (sorted), all with the same widths; S_ref given.
+    fn list(nu: &[f64], s_ref: &[f64]) -> LineList {
+        let n = nu.len();
+        LineList::from_columns(LineColumns {
+            molecule: vec![2; n],
+            isotopologue: vec![1; n],
+            nu: nu.to_vec(),
+            s_ref: s_ref.to_vec(),
+            e_lower: vec![100.0; n],
+            gamma_air: vec![0.07; n],
+            gamma_self: vec![0.1; n],
+            n_air: vec![0.7; n],
+            delta_air: vec![-0.001; n],
+            n_self: None,
+            delta_self: None,
+            deltap_air: None,
+        })
+        .unwrap()
+    }
+
+    fn calculator(list: &LineList, cutoff: f64, cull: Option<f64>) -> LineByLine {
+        let options = Options::default().with_cutoff(cutoff).with_cull_below(cull);
+        LineByLine::new(list, tips2021(), options).unwrap()
+    }
+
+    /// Integer grid points 995 … 1014, so that points lie exactly on the window edges ν₀ ± 1
+    /// of lines at integer ν₀ (the window is half-open: ν₀ − 1 is in, ν₀ + 1 is out).
+    fn grid() -> Vec<f64> {
+        (0..20).map(|i| 995.0 + f64::from(i)).collect()
+    }
+
+    /// The segments of a parameter by brute force: maximal runs of grid points in a window of
+    /// one of `nus`.
+    fn brute_force(grid: &[f64], nus: &[f64], w: f64) -> Vec<Range<usize>> {
+        let member = |g: f64| nus.iter().any(|&nu| g >= nu - w && g < nu + w);
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for (i, &g) in grid.iter().enumerate() {
+            if !member(g) {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.end == i => last.end = i + 1,
+                _ => out.push(i..i + 1),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn segments_match_a_brute_force_membership_with_points_on_the_edges() {
+        let nu = [996.0, 1000.0, 1002.5, 1003.0, 1010.0, 1020.0];
+        let l = list(&nu, &[1e-20; 6]);
+        let grid = grid();
+        for w in [0.5, 1.0, 2.0, 3.5] {
+            let lbl = calculator(&l, w, None);
+            let subsets: [&[usize]; 6] =
+                [&[0], &[1], &[4, 5], &[0, 1, 2, 3, 4, 5], &[1, 3], &[2, 3]];
+            for subset in subsets {
+                let layout = lbl
+                    .line_jacobian_layout(
+                        &grid,
+                        &[LineParam::offset(LineField::Nu, subset.iter().copied())],
+                    )
+                    .unwrap();
+                let nus: Vec<f64> = subset.iter().map(|&i| nu[i]).collect();
+                assert_eq!(
+                    layout.segments(0),
+                    brute_force(&grid, &nus, w),
+                    "w = {w}, lines {subset:?}"
+                );
+                assert_eq!(
+                    layout.nnz(0),
+                    layout.segments(0).iter().map(Range::len).sum::<usize>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn touching_windows_merge() {
+        // Windows [999, 1001) and [1001, 1003) touch without overlapping; [1009, 1011) is apart.
+        let l = list(&[1000.0, 1002.0, 1010.0], &[1e-20; 3]);
+        let lbl = calculator(&l, 1.0, None);
+        let layout = lbl
+            .line_jacobian_layout(&grid(), &[LineParam::offset(LineField::Nu, [0, 1, 2])])
+            .unwrap();
+        assert_eq!(layout.segments(0), [4..8, 14..16]);
+        // k_start counts the values over the segments: line 2 starts after the 4 of the first.
+        let starts: Vec<(usize, usize)> = layout
+            .terms
+            .iter()
+            .map(|t| (t.window_start, t.k_start))
+            .collect();
+        assert_eq!(starts, [(4, 0), (6, 2), (14, 4)]);
+    }
+
+    #[test]
+    fn the_order_of_the_lines_of_a_parameter_does_not_matter() {
+        let l = list(&[1000.0, 1002.0, 1010.0, 1011.5], &[1e-20; 4]);
+        let lbl = calculator(&l, 1.0, None);
+        let grid = grid();
+        let a = lbl
+            .line_jacobian_layout(&grid, &[LineParam::offset(LineField::Nu, [0, 1, 2, 3])])
+            .unwrap();
+        let b = lbl
+            .line_jacobian_layout(&grid, &[LineParam::offset(LineField::Nu, [3, 1, 2, 0])])
+            .unwrap();
+        assert_eq!(a, b);
+        let combo = |order: [usize; 3]| {
+            LineParam::combination(
+                order
+                    .iter()
+                    .map(|&i| (i, LineField::SRef, i as f64 + 0.5))
+                    .collect(),
+            )
+        };
+        let a = lbl
+            .line_jacobian_layout(&grid, &[combo([2, 0, 3])])
+            .unwrap();
+        let b = lbl
+            .line_jacobian_layout(&grid, &[combo([3, 2, 0])])
+            .unwrap();
+        assert_eq!(a, b);
+        // The entries of one line are kept in field order whatever the order given.
+        let two = |fields: [LineField; 2]| {
+            LineParam::combination(fields.iter().map(|&f| (1, f, 2.0)).collect())
+        };
+        let a = lbl
+            .line_jacobian_layout(&grid, &[two([LineField::NAir, LineField::Nu])])
+            .unwrap();
+        let b = lbl
+            .line_jacobian_layout(&grid, &[two([LineField::Nu, LineField::NAir])])
+            .unwrap();
+        assert_eq!(a, b);
+        let fields: Vec<LineField> = a.weights.iter().map(|w| w.0).collect();
+        assert_eq!(fields, [LineField::Nu, LineField::NAir]);
+    }
+
+    #[test]
+    fn a_parameter_mixing_culled_and_kept_lines_keeps_only_the_kept_ones() {
+        // Lines 1 and 2 (S_ref 1e-23 and 1e-24) are culled below 1e-22.
+        let l = list(
+            &[1000.0, 1002.0, 1004.0, 1010.0],
+            &[1e-20, 1e-23, 1e-24, 1e-20],
+        );
+        let lbl = calculator(&l, 1.0, Some(1e-22));
+        assert_eq!((lbl.len(), lbl.list_len()), (2, 4));
+        let grid = grid();
+        let layout = lbl
+            .line_jacobian_layout(
+                &grid,
+                &[
+                    LineParam::offset(LineField::Nu, [0, 1, 2, 3]),
+                    LineParam::scale(LineField::SRef, [1, 2, 3]),
+                    LineParam::single(2, LineField::GammaAir),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            layout.segments(0),
+            brute_force(&grid, &[1000.0, 1010.0], 1.0)
+        );
+        assert_eq!(layout.segments(1), brute_force(&grid, &[1010.0], 1.0));
+        assert!(layout.segments(2).is_empty());
+        // The terms name kept lines (indices after culling), the weights are those of the kept
+        // lines only: the scale on S_ref has the one weight of line 3.
+        let lines: Vec<(usize, usize)> = layout.terms.iter().map(|t| (t.line, t.param)).collect();
+        assert_eq!(lines, [(0, 0), (1, 0), (1, 1)]);
+        assert_eq!(lbl.list_index, [0, 3]);
+        assert_eq!(layout.weights.last(), Some(&(LineField::SRef, 1e-20)));
+        // Culled lines still count for the range check and the duplicate check.
+        let twice = LineParam::combination(vec![(1, LineField::Nu, 1.0), (1, LineField::Nu, 2.0)]);
+        assert!(lbl.line_jacobian_layout(&grid, &[twice]).is_err());
+        assert!(
+            lbl.line_jacobian_layout(&grid, &[LineParam::single(4, LineField::Nu)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn field_value_is_that_of_the_line_list() {
+        // Line 0 has every optional field, line 1 none (the defaults apply).
+        let mut columns = LineColumns {
+            molecule: vec![2, 2],
+            isotopologue: vec![1, 1],
+            nu: vec![1000.0, 1001.0],
+            s_ref: vec![1e-20, 2e-20],
+            e_lower: vec![100.0, 200.0],
+            gamma_air: vec![0.07, 0.08],
+            gamma_self: vec![0.1, 0.11],
+            n_air: vec![0.7, 0.72],
+            delta_air: vec![-0.001, -0.002],
+            ..LineColumns::default()
+        };
+        columns.n_self = Some(vec![0.6, f64::NAN]);
+        columns.delta_self = Some(vec![-0.004, f64::NAN]);
+        columns.deltap_air = Some(vec![3e-5, f64::NAN]);
+        let l = LineList::from_columns(columns).unwrap();
+        let lbl = calculator(&l, 1.0, None);
+        for i in 0..2 {
+            for field in LineField::ALL {
+                assert_eq!(
+                    field_value(&lbl.lines[i].params, field),
+                    l.value(field, i),
+                    "line {i}, {}",
+                    field.name()
+                );
+            }
+        }
+        // The defaults: n_self = n_air, δ_self = δ_air, δ′_air = 0.
+        let p = &lbl.lines[1].params;
+        assert_eq!(field_value(p, LineField::NSelf), 0.72);
+        assert_eq!(field_value(p, LineField::DeltaSelf), -0.002);
+        assert_eq!(field_value(p, LineField::DeltapAir), 0.0);
+        // A scale of an absent δ′_air has weight 0, of an absent n_self the value of n_air.
+        let grid = grid();
+        let layout = lbl
+            .line_jacobian_layout(
+                &grid,
+                &[
+                    LineParam::scale(LineField::DeltapAir, [1]),
+                    LineParam::scale(LineField::NSelf, [0, 1]),
+                ],
+            )
+            .unwrap();
+        assert_eq!(layout.weights[0], (LineField::DeltapAir, 0.0));
+        assert_eq!(layout.weights[1], (LineField::NSelf, 0.6));
+        assert_eq!(layout.weights[2], (LineField::NSelf, 0.72));
+    }
+
+    #[test]
+    #[should_panic(expected = "value_range: the start overflows usize")]
+    fn value_range_panics_when_the_start_overflows() {
+        let l = list(&[1000.0], &[1e-20]);
+        let lbl = calculator(&l, 1.0, None);
+        let layout = lbl
+            .line_jacobian_layout(&grid(), &[LineParam::single(0, LineField::Nu)])
+            .unwrap();
+        let _ = layout.value_range(0, usize::MAX);
     }
 }

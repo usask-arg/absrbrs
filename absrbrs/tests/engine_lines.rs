@@ -53,7 +53,7 @@ fn window(grid: &[f64], nu0: f64) -> std::ops::Range<usize> {
     a..b.unwrap_or(grid.len()).max(a)
 }
 
-/// `f` must fail with `InvalidInput` whose message contains `needle`.
+/// `result` must be an `InvalidInput` error whose message contains `needle`.
 fn invalid<T: std::fmt::Debug>(result: absrbrs::Result<T>, needle: &str) {
     match result {
         Err(Error::InvalidInput(message)) => {
