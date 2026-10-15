@@ -31,9 +31,9 @@ pub(crate) fn k(z: Complex64) -> f64 {
 pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
     let w = w::w(z);
     let dw = if z.re >= 6.0 && z.im <= 0.1 {
-        gauss_cf(z, 16).1
+        gauss_cf::<true>(z, 16).1
     } else if z.norm() >= 6.0 {
-        laplace_cf(z, 20).1
+        laplace_cf::<true>(z, 20).1
     } else {
         -2.0 * z * w + Complex64::new(0.0, 2.0 * FRAC_1_SQRT_PI)
     };

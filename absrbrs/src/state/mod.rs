@@ -139,8 +139,7 @@ pub(crate) struct LineShape<R> {
     pub y: R,
 }
 
-/// The intensity factor f = S(T)/S_ref (see the module docs). Shared by [`line_shape`] and the
-/// S_ref derivative, so the two agree bitwise.
+/// The intensity factor f = S(T)/S_ref (see the module docs).
 fn intensity_factor<R: Real>(
     t: R,
     l: &LineParameters<R>,
@@ -165,6 +164,18 @@ pub(crate) fn line_shape<R: Real>(
     k: &LineConstants<R>,
     log_q_ratio: R,
 ) -> LineShape<R> {
+    line_shape_and_intensity(c, l, k, log_q_ratio).0
+}
+
+/// [`line_shape`], and the intensity factor f = S(T)/S_ref it used: the S_ref derivative of
+/// A is 10⁻⁴ f/(√π σ_D), computed from f itself so that S_ref = 0 works, and taking f from
+/// here makes it the same f as in A.
+pub(crate) fn line_shape_and_intensity<R: Real>(
+    c: &StateCondition<R>,
+    l: &LineParameters<R>,
+    k: &LineConstants<R>,
+    log_q_ratio: R,
+) -> (LineShape<R>, R) {
     let f = R::from_f64;
     let p = c.pressure / f(ATM);
     let p_self = c.vmr * p;
@@ -177,12 +188,13 @@ pub(crate) fn line_shape<R: Real>(
     let n_self = l.n_self.unwrap_or(l.n_air);
     let gamma =
         ratio.powf(l.n_air) * l.gamma_air * p_air + ratio.powf(n_self) * l.gamma_self * p_self;
-    LineShape {
+    let q = LineShape {
         amplitude: f(FRAC_1E4_SQRT_PI) * l.s_ref * intensity / sigma_d,
         centre: l.nu + line_shift(c, l),
         doppler_width: sigma_d,
         y: gamma / sigma_d,
-    }
+    };
+    (q, intensity)
 }
 
 /// The pressure shift ν₀′ − ν₀ = (δ_air + δ′_air (T − T_ref)) p_air + δ_self p_self, cm⁻¹.

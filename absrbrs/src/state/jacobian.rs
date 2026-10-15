@@ -8,7 +8,7 @@
 
 use super::{
     ATM, C2, FRAC_1E4_SQRT_PI, LineConstants, LineParameters, LineShape, StateCondition, T_REF,
-    intensity_factor, line_shape,
+    line_shape_and_intensity,
 };
 use crate::lines::LineField;
 
@@ -33,6 +33,8 @@ pub(crate) struct StateJacobian {
 /// The intermediates shared by the two Jacobians.
 struct Intermediates {
     q: LineShape<f64>,
+    /// The intensity factor f = S(T)/S_ref of `q`'s amplitude.
+    intensity: f64,
     t: f64,
     p_atm: f64,
     p_air: f64,
@@ -55,13 +57,14 @@ impl Intermediates {
         k: &LineConstants<f64>,
         p: PartitionRatio,
     ) -> Self {
-        let q = line_shape(c, l, k, p.log_q_ratio);
+        let (q, intensity) = line_shape_and_intensity(c, l, k, p.log_q_ratio);
         let t = c.temperature;
         let p_atm = c.pressure / ATM;
         let ratio = T_REF / t;
         let n_self = l.n_self.unwrap_or(l.n_air);
         Intermediates {
             q,
+            intensity,
             t,
             p_atm,
             p_air: (1.0 - c.vmr) * p_atm,
@@ -145,9 +148,8 @@ pub(crate) fn line_shape_line_jacobian(
 ) -> (LineShape<f64>, [LineShape<f64>; LineField::COUNT]) {
     let im = Intermediates::new(c, l, k, p);
     let (q, t) = (im.q, im.t);
-    // The amplitude per unit S_ref, computed directly so that S_ref = 0 works.
-    let intensity = intensity_factor(t, l, k, p.log_q_ratio);
-    let unit_amplitude = FRAC_1E4_SQRT_PI * intensity / q.doppler_width;
+    // The amplitude per unit S_ref, from the intensity factor of A (so that S_ref = 0 works).
+    let unit_amplitude = FRAC_1E4_SQRT_PI * im.intensity / q.doppler_width;
     let n_self_tied = l.n_self.is_none();
     let delta_self_tied = l.delta_self.is_none();
 
