@@ -3,9 +3,10 @@
 Molecular absorption cross sections, written in Rust with a Python interface. The name reads as
 both "absorbers" and "absrb-rs".
 
-Every cross section comes with its Jacobian: with respect to temperature, pressure and volume
-mixing ratio, and on request with respect to the spectroscopic line parameters. The line-shape
-kernels have bounded, validated accuracy. absrbrs will consolidate the absorption code of
+Every cross section comes with its Jacobian with respect to temperature, pressure and volume
+mixing ratio, and is designed to come, on request, with its Jacobian with respect to the
+spectroscopic line parameters (phase 1c-ii). The line-shape kernels have bounded, validated
+accuracy. absrbrs will consolidate the absorption code of
 [sasktran2](https://github.com/usask-arg/sasktran2), which will depend on it.
 
 **Status:** pre-alpha. Phase 1c-i (cross sections and their temperature, pressure and VMR

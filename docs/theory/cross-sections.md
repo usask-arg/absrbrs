@@ -35,7 +35,8 @@ the derivatives have no cull terms.
 Far from the centre the profile is steep in relative terms: in the Lorentz wings
 d ln K/d ln |x| ≈ −2, so a relative error ε in ν − ν₀′ becomes 2ε in K. Formed from a rounded
 ν₀′, ν − ν₀′ carries an absolute error of up to ulp(ν₀)/2 (5.7 × 10⁻¹⁴ cm⁻¹ at 1000 cm⁻¹),
-which is 2 × 10⁻¹² relative at 0.05 cm⁻¹ from the centre. The engine therefore forms
+which is 1.1 × 10⁻¹² relative in ν − ν₀′ at 0.05 cm⁻¹ from the centre, about 2 × 10⁻¹² in K.
+The engine therefore forms
 
 x = ((ν − ν₀) − Δ)/σ_D,
 
@@ -121,7 +122,8 @@ derivative terms can cancel (∂σ/∂T near 296 K) or vanish (K_y crosses zero)
 |∂σ/∂θ| nor the per-term magnitudes bound the error a kernel meeting its spec can make. The
 Accurate tier's worst derivative errors are where its kernel forms w′ = −2zw + 2i/√π
 (3 < |z| < 6), which loses digits, most just inside |z| = 6 at small and moderate y on ∂σ/∂p
-(8.9 × 10⁻¹³ at 260 K, 300 Pa; 9.2 × 10⁻¹³ at 220 K, 500 Pa in a finer sweep): the margin to
+(8.9 × 10⁻¹³ at 260 K, 300 Pa; 9.2 × 10⁻¹³ at 220 K, 500 Pa in a finer review sweep, not in
+the reference data): the margin to
 the target is only about 1.1×. Its replacement is planned for phase 1d.
 Richardson-extrapolated central differences of the Accurate values agree with the
 analytic derivatives to 3.0 × 10⁻⁹ (relative to max(|∂σ/∂θ|, 10⁻³ of the row's largest);

@@ -48,6 +48,8 @@ jobs:
         run: cargo build --workspace --lib --locked
       - name: Run each benchmark once (criterion's test mode; timing is not checked)
         run: cargo test -p absrbrs --bench faddeeva --locked
+      - name: Run each engine benchmark once (criterion's test mode; timing is not checked)
+        run: cargo test -p absrbrs --bench engine --locked
       - name: Rustdoc, private items included (warnings are errors)
         env:
           RUSTDOCFLAGS: "-D warnings"

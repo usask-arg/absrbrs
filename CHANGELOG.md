@@ -45,8 +45,8 @@ All notable changes to absrbrs are recorded here. The format follows
 - `absrbrs::faddeeva::kernel_value`, the value-only Voigt kernel (bitwise equal to the full
   kernel's K); Fast-tier region ranges and an even/odd Weideman polynomial.
 - `PartitionFunction::temperature_range`, a provided method (default `None`) giving the
-  temperatures a table covers, implemented by TIPS-2021 (also as the inherent
-  `Tips2021::temperature_range`) and `TabulatedPartition`.
+  temperatures a table covers, implemented by TIPS-2021 (through its existing inherent method)
+  and `TabulatedPartition`.
 - `absrbrs.cross_section`, `absrbrs.LineByLine` and `absrbrs.CrossSection` (with `d()` and
   `to_xarray()`), with user partition tables and a `num_threads` option; the limits
   `absrbrs.MAX_CROSS_SECTION_VALUES` and `absrbrs.MAX_THREADS`. The GIL is released during the

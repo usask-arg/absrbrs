@@ -381,6 +381,9 @@ class LineByLine:
             If a temperature is outside an isotopologue's partition-function table.
         MemoryError
             If the outputs cannot be allocated.
+        RuntimeError
+            If a thread pool for ``num_threads`` cannot be built, or the thread-pool cache's
+            lock is poisoned.
         """
         nu = reals("wavenumber", "wavenumber", wavenumber)
         t, p, x = _conditions(temperature, pressure, vmr)

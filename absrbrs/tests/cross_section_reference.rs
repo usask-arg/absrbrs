@@ -254,7 +254,7 @@ struct Worst {
 /// The loss is largest just inside |z| = 6 at small and moderate y, on ∂σ/∂p: the worst here is
 /// 8.9e-13 (condition 7, 260 K and 300 Pa, ν = 1000.006216, |x| ≈ 5.9), sampled by the grid's
 /// band at |x| ≈ 5.2–6.1 of conditions 6 and 7; a finer sweep in review found 9.2e-13 at 220 K,
-/// 500 Pa, ν = 1000.00572. The margin to the bound is therefore only about 1.1×. Any change to
+/// 500 Pa, ν = 1000.00572 (not in the reference data). The margin to the bound is therefore only about 1.1×. Any change to
 /// the kernels (Tasks 6 and 7) must rerun this test; the phase 1d kernel fix removes the limit.
 #[test]
 fn accurate_state_derivatives_match_arb() {

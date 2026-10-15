@@ -83,8 +83,9 @@ The factor 10⁻⁴ converts cm² to m², and 1/(√π σ_D) normalises the Voig
 
 ### Preconditions
 
-T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1. The layer does not check them; its caller, the
-engine, does (`LineByLine::new` and every call). The engine computes the per-line constants
+T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1. The layer does not check them. ν₀ > 0 is enforced
+by `LineList`, and the engine relies on that; the engine checks the others (the mass in
+`LineByLine::new`, T and VMR on every call). The engine computes the per-line constants
 (ν₀/c)√(2k_B/m) and expm1(−c₂ν₀/T_ref) once per line, and the shift ν₀′ − ν₀ separately, so
 that the profile can form ν − ν₀′ without the rounding of ν₀′ ({doc}`cross-sections`).
 

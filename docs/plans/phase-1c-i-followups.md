@@ -68,7 +68,8 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
   checks cover the lines kept after culling.
 - **Public trait changes** (Task 1; in the CHANGELOG, as they matter for semver before 1.0):
   the provided method `PartitionFunction::temperature_range` (default `None`; implemented by
-  `Tips2021`, also as an inherent method, and `TabulatedPartition`), and blanket impls of
+  TIPS-2021 (through its existing inherent method) and `TabulatedPartition`), and blanket
+  impls of
   `PartitionFunction` for `&P` and `Arc<P>`.
 - **Error metrics of the Arb comparison** (maintainer decision, 2026-10-14; the design's
   wording for derivatives near zero): both tiers' derivatives are measured relative to
@@ -104,13 +105,13 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
   (crossbeam) and 1.63 (either), all within the crate's 1.85; osv.dev lists no advisory for
   any of them (checked twice); approved. The crates are in the wheel-notice follow-up of
   `docs/plans/phase-1a-followups.md`. The binding's use of rayon (Task 8) adds no crate; the
-  `xarray` extra's audit is under "Task 8".
+  `xarray` extra's audit is recorded under "Task 8" (the xarray extra's audit).
 - **`LineList::value` and `has_value` panics** (phase 1b follow-up): kept, as a documented
   carve-out like slice indexing. An out-of-range index is a programming error, and the
   engine only ever indexes `0..len()`.
 - **Python.** `absrbrs.engine` holds `cross_section`, `LineByLine` and `CrossSection`
   (`absrbrs.cross_section` is the function), and the limits `MAX_CROSS_SECTION_VALUES`
-  (2²⁸ values, checked before anything is broadcast or allocated) and `MAX_THREADS` (1024).
+  (2²⁸ values, checked on the broadcast views, before any copy or allocation) and `MAX_THREADS` (1024).
   The thread pools are kept in a least-recently-used cache of at most 4 pools, one per
   thread count; `num_threads=1` runs serially, without a pool. The GIL is released for the
   computation. User partition tables replace TIPS-2021 only for their isotopologues.
@@ -131,7 +132,8 @@ the close of the phase, after Tasks 6 to 8; every number is unchanged since Task
   `reference/data/cross_section.jsonl`: six lines, eight conditions, 631 points): Accurate
   values 7.8e-14 (condition 1, p = 0: the Gaussian tail), derivatives 8.9e-13 of the term
   scale (condition 7, 260 K, 300 Pa, ∂σ/∂p, ν = 1000.006216, |x| ≈ 5.9, just inside the
-  |z| < 6 identity; a finer review sweep found 9.2e-13 at 220 K, 500 Pa) (target 1e-12):
+  |z| < 6 identity; a finer review sweep found 9.2e-13 at 220 K, 500 Pa, not in the
+  reference data) (target 1e-12):
   **a margin of only about 1.1×.** Any kernel change must rerun
   `accurate_state_derivatives_match_arb`; the phase 1d kernel fix removes the limit. Fast
   values 3.9e-7 (target 1e-6), derivatives 4.2e-7 of the term scale (target 1e-5).
@@ -153,10 +155,11 @@ was more than 10% above the other run (the largest gap: CO₂ values, 1.047 s ag
 The workload (`absrbrs/benches/engine.rs`): a 10⁵-point grid; synthetic lists of 10³ O₂-like
 lines over 12 950–13 170 cm⁻¹ with 100 conditions (T = 250 + 40 cos(z/15 km) K,
 p = 101 325 exp(−z/7 km) Pa, z = 0–99 km), and of 3 × 10⁴ CO₂-like lines over
-6 170–6 400 cm⁻¹ with every 25th of those conditions (4 conditions: one serial
-100-condition CO₂ call takes about 2.8 minutes for values and 6.6 minutes for the Jacobian,
+6 170–6 400 cm⁻¹ with every 25th of those conditions (4 conditions: after Task 6, one serial
+100-condition CO₂ call took about 2.8 minutes for values and 6.6 minutes for the Jacobian,
 25 times the 4-condition rows below, and the tasks are per condition, so the time per
-condition is what compares).
+condition is what compares; after Task 7, 25 times its rows gives estimates of about
+1.6 and 4.8 minutes).
 
 The 4-condition CO₂ list is a departure from spec §10.1 for the parallel-efficiency target:
 a call has 4 × 49 = 196 (condition, tile) tasks instead of 100 × 49 = 4900, so the 8 threads
@@ -164,7 +167,8 @@ have far fewer tasks to balance, and its conditions are 4 levels (0, 25, 50 and 
 than the whole profile, a different mix of line widths and so of Fast-tier regions. Its
 1-thread rows and derivative ratio compare per condition; its 8-thread rows do not stand for
 the spec workload. Phase 1d measures the 100-condition CO₂ list at 8 threads (one values call
-should take about 25 s, so the row is affordable there).
+would have taken about 25 s after Task 6; an estimate from the Task 7 rows is about 15 s, so
+the row is affordable there).
 
 After Task 6 (value-only kernel, point-by-point evaluation):
 
@@ -193,7 +197,9 @@ reported; phase 1d keeps ≤ 1.5 × the value-only path as its goal.
   0.4% (the 8-thread rows by about 7%). CO₂ is still recorded as a miss. The value-only kernel
   stays: it makes the values path 1.51× (O₂) and 1.57× (CO₂) faster, and the ratio against it
   misses only because its denominator got smaller.
-- Parallel efficiency, `1t ÷ (8 × 8t)`, target ≥ 80%:
+- Parallel efficiency, `1t ÷ (8 × 8t)`, target ≥ 80% (here and after Task 7 the percentages
+  are computed from criterion's unrounded estimates, so they can differ in the last digit from
+  the rounded times in the tables):
   - O₂ values 89.8% and CO₂ values 85.8% (met).
   - O₂ Jacobian: marginal. 83.4% from the table, 81.9% with the 8-thread rerun below (2.31 s)
     and 79.1% in the final `task6` baseline run (15.16 s at 1 thread, 2.397 s at 8 threads):
@@ -278,7 +284,9 @@ baseline before it and kept only on the gain the plan requires.
   | `co2/values/8t` | 0.996 s → 0.525 s | −47.2% |
   | `co2/jacobian/8t` | 2.580 s → 1.733 s | −32.6% |
 
-  (Medians; the before column is the `task6` baseline run, not the Task 6 table.) Both 1-thread
+  (The times are criterion's estimates. The before column is the `task6` baseline run, not
+  the Task 6 table. The "Change" column is criterion's own change line against the baseline,
+  not computed from the two times shown.) Both 1-thread
   value rows gain far more than 5% and no row is slower. The likely cause (not profiled): each
   range runs one formula without per-point classification and its `hypot`, so the loops over
   the far wings (depth 1 and depth 0) are straight-line code.
@@ -396,6 +404,21 @@ and 1.733 s.
 
 ## Task 8 (the Python engine API)
 
+- **The xarray extra's audit** (usask-foundation:dependency-audit, from the Task 8 commit,
+  5510409): xarray 2026.9.0, an optional extra under Apache-2.0, actively maintained
+  (pydata/xarray, monthly releases). Its transitive dependencies are:
+  - pandas 3.0.6 (BSD-3-Clause);
+  - python-dateutil 2.9.0.post0 (Apache-2.0 or BSD);
+  - packaging 26.3;
+  - six 1.17.0 (MIT);
+  - tzdata 2026.5, on Windows and Emscripten only. pandas 3 no longer needs pytz.
+
+  osv.dev lists no advisory for any of the locked versions (`{}` for each). All the licences
+  are compatible with MIT for an optional, user-installed extra that absrbrs does not
+  redistribute. The extra is needed for the `to_xarray()` of spec §7 and design §7. It is
+  imported lazily, by `CrossSection.to_xarray` only, so the core package keeps numpy as its
+  only dependency. Added to the dev group and to CI's wheel tests (`[test,xarray]`).
+  Approved.
 - **The xarray extra's audit, on CI.** The audit in the Task 8 commit covers the versions in
   `uv.lock` (xarray 2026.9.0, pandas 3.0.6, python-dateutil 2.9.0.post0, packaging 26.3, six
   1.17.0, tzdata 2026.5 on Windows and Emscripten only; no pytz, which pandas 3 dropped).
@@ -421,7 +444,7 @@ and 1.733 s.
   region ranges; `line_shape_line_jacobian` should reuse `line_shape`'s intensity factor (the
   other half of the phase 1b follow-up; see "Decisions", per-line constants).
 - The adjoint's per-tile partial sums must be combined in tile order (spec §7.3).
-- **One implementation per formula** (phase 1c-ii or 1d). The value-only forms
+- **One implementation per formula.** The value-only forms
   (`laplace_cf_value`, `gauss_cf_value`, `fast::k` with `lorentzian_k` and `humlicek_1_k`,
   `taylor::w`, `weideman::w`) duplicate the value arithmetic of the full forms in
   `faddeeva/cf.rs`, `fast/mod.rs`, `fast/taylor.rs` and `fast/weideman.rs`; the bitwise tests
@@ -462,8 +485,13 @@ and 1.733 s.
   x ≈ −3.0, y ≈ 4.49). Replace it, for example with the continued fraction or the Weideman
   form, or a compensated identity, together with the Accurate-cost work. Then tighten the
   cross-section derivative check to a strict two-part bound,
-  1e-12 · max(|ref|, floor) + 64u · Σ|terms|.
+  1e-12 · max(|ref|, floor) + 64u · Σ|terms|. Check the fix also at the review sweep's
+  worst point, 9.2e-13 at 220 K, 500 Pa, ν = 1000.00572 (line 0), which is not in the
+  reference data.
 - Add points to the Arb Faddeeva grid in the Weideman region just above y = 0.01, which it
   undersamples (see "Task 7").
+- The wheel's notices for statically linked crates, now including rayon, rayon-core and the
+  crossbeam crates: the `cargo-about` item under "Before the first release" in
+  `docs/plans/phase-1a-followups.md`.
 - From Task 8: the peak memory of unsorted grids in Python, and a recheck of osv.dev for
   pandas 2.x and pytz if the oldest-numpy CI job is kept past phase 1 (see "Task 8").

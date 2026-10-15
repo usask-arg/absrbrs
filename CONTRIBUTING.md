@@ -27,6 +27,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p absrbrs --no-deps --document-private-ite
 cargo check --workspace --target s390x-unknown-linux-gnu   # rustup target add s390x-unknown-linux-gnu
 cargo test --workspace
 cargo test -p absrbrs --bench faddeeva   # runs each benchmark once; timing is not checked
+cargo test -p absrbrs --bench engine --locked   # likewise, for the engine benchmarks
 cargo +1.85.0 check --workspace --lib   # the MSRV: rustup toolchain install 1.85.0
 cargo package -p absrbrs                # add --allow-dirty while changes are uncommitted
 uv run ruff check .
@@ -49,8 +50,7 @@ engine on the spec §10.1 workload (about 15 minutes, on an idle machine):
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`
 there (the reference-backed integration tests are not published). The pre-commit hooks
-(whitespace, end-of-file, YAML and TOML checks, Markdown formatting) run locally only, not in
-CI.
+(whitespace, end-of-file, YAML and TOML checks) run locally only, not in CI.
 
 The documentation build downloads the Python and numpy inventories; see
 `docs/installation.md` for building it offline.

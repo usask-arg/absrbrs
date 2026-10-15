@@ -6,6 +6,12 @@
 
 **Later decisions.** Decisions taken after 2026-10-14 are recorded in `docs/plans/phase-0-followups.md`, which supersedes this spec where they differ: §5.5 (TIPS table grid and the comparison with HAPI), §6.1 (the kernel returns K, K_x and K_y; in the Taylor region these are the formula's partial derivatives), §6.3 (the Fast-tier algorithm is chosen) and §8.6 (HITRAN snippets are blocked; loader tests use synthetic records).
 
+**Spec changes by phase.** Each phase records its changes to this spec, and the decisions that
+supersede it, in its follow-ups: `docs/plans/phase-0-followups.md`,
+`docs/plans/phase-1a-followups.md`, `docs/plans/phase-1b-followups.md` and
+`docs/plans/phase-1c-i-followups.md` (its "Spec changes (design §6)" section). Where they
+differ from the body below, the follow-ups win; the body is not edited.
+
 ## 1. Purpose
 
 absrbrs is a Rust library with a Python interface for molecular absorption cross sections.

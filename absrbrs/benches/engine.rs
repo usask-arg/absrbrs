@@ -4,8 +4,9 @@
 //!
 //! Rows: `<list>/<path>/<threads>t`, with path `values` or `jacobian` (values and the three
 //! state derivatives), at 1 and 8 threads. The O₂ list runs all 100 conditions. The CO₂ list
-//! runs every 25th level (4 conditions), because one 100-condition serial call takes about
-//! 2.8 minutes for values and 6.6 minutes for the Jacobian; the tasks are per condition, so the
+//! runs every 25th level (4 conditions), because one 100-condition serial call took about
+//! 2.8 minutes for values and 6.6 minutes for the Jacobian after Task 6 of phase 1c-i (an
+//! estimate after Task 7: about 1.6 and 4.8 minutes); the tasks are per condition, so the
 //! time per condition is what compares (but see `docs/plans/phase-1c-i-followups.md`: fewer
 //! tasks change the parallel efficiency).
 
