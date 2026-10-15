@@ -285,3 +285,118 @@ fn shared_partition_tables_are_accepted() {
     .unwrap();
     assert_eq!(lbl.len(), 1);
 }
+
+/// σ at every grid point and condition (row-major `[condition][point]`).
+fn values(lbl: &LineByLine, grid: &[f64], conditions: &[Condition]) -> absrbrs::Result<Vec<f64>> {
+    let mut out = vec![f64::NAN; grid.len() * conditions.len()];
+    lbl.cross_section(grid, conditions, &mut out, None)?;
+    Ok(out)
+}
+
+const AIR: Condition = Condition::new(296.0, 101_325.0, 0.0);
+
+#[test]
+fn an_isolated_line_integrates_to_its_intensity() {
+    // At T_ref, S(T) = S_ref, and ∫σ dν = 10⁻⁴ S_ref m² cm⁻¹/molecule. At 10 Pa the line is
+    // Doppler-broadened (σ_D ≈ 1.1e-3 cm⁻¹, γ_L ≈ 7e-6 cm⁻¹); the Lorentz wings beyond ±1 cm⁻¹
+    // carry (2/π)γ_L/1 ≈ 4.4e-6 of the area.
+    let lbl = LineByLine::new(&one_line(2, 1), tips2021(), Options::default()).unwrap();
+    let grid: Vec<f64> = (-5000..=5000)
+        .map(|i| 1000.0 + f64::from(i) * 2e-4)
+        .collect();
+    let sigma = values(&lbl, &grid, &[Condition::new(296.0, 10.0, 0.0)]).unwrap();
+    let integral: f64 = sigma.iter().sum::<f64>() * 2e-4;
+    let expected = 1e-4 * 1e-21;
+    assert!(
+        (integral / expected - 1.0).abs() < 1e-5,
+        "∫σ = {integral:e}, 10⁻⁴ S_ref = {expected:e}"
+    );
+}
+
+#[test]
+fn the_window_is_half_open_about_the_unshifted_centre() {
+    // ν₀ = 1000, W = 5: 995 is inside the window, 1005 is not. The shift δ_air p moves the
+    // profile, not the window.
+    let options = Options::default().with_cutoff(5.0);
+    let lbl = LineByLine::new(&one_line(2, 1), tips2021(), options).unwrap();
+    let grid = [994.999_999_999, 995.0, 1_004.999_999_999, 1005.0];
+    let sigma = values(&lbl, &grid, &[AIR]).unwrap();
+    assert_eq!(sigma[0], 0.0);
+    assert!(sigma[1] > 0.0);
+    assert!(sigma[2] > 0.0);
+    assert_eq!(sigma[3], 0.0);
+}
+
+#[test]
+fn out_is_overwritten_and_rows_follow_the_conditions() {
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    let grid: Vec<f64> = (0..300).map(|i| 990.0 + 0.1 * f64::from(i)).collect();
+    let cold = Condition::new(200.0, 5e4, 0.2);
+    let both = values(&lbl, &grid, &[AIR, cold]).unwrap();
+    let mut out = vec![1.0; grid.len()];
+    lbl.cross_section(&grid, &[cold], &mut out, None).unwrap();
+    assert_eq!(out, both[grid.len()..]);
+    assert_eq!(values(&lbl, &grid, &[AIR]).unwrap(), both[..grid.len()]);
+    assert!(both.iter().all(|v| *v > 0.0));
+}
+
+#[test]
+fn empty_grids_and_condition_lists_are_valid() {
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    assert!(values(&lbl, &[], &[AIR]).unwrap().is_empty());
+    assert!(values(&lbl, &[1000.0], &[]).unwrap().is_empty());
+}
+
+#[test]
+fn invalid_grids_conditions_and_buffers_are_rejected() {
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    invalid(
+        values(&lbl, &[1000.0, f64::NAN], &[AIR]),
+        "not finite: NaN at index 1",
+    );
+    invalid(
+        values(&lbl, &[1000.0, 1000.0], &[AIR]),
+        "not strictly increasing",
+    );
+    invalid(
+        values(&lbl, &[1001.0, 1000.0], &[AIR]),
+        "not strictly increasing",
+    );
+    for (c, needle) in [
+        (
+            Condition::new(0.0, 1e5, 0.0),
+            "condition 1: temperature 0 K",
+        ),
+        (Condition::new(f64::NAN, 1e5, 0.0), "temperature NaN K"),
+        (Condition::new(250.0, -1.0, 0.0), "pressure -1 Pa"),
+        (Condition::new(250.0, f64::INFINITY, 0.0), "pressure inf Pa"),
+        (Condition::new(250.0, 1e5, 1.5), "vmr 1.5"),
+        (Condition::new(250.0, 1e5, -0.1), "vmr -0.1"),
+        (Condition::new(250.0, 1e5, f64::NAN), "vmr NaN"),
+    ] {
+        invalid(values(&lbl, &[1000.0], &[AIR, c]), needle);
+    }
+    let mut short = vec![0.0; 3];
+    invalid(
+        lbl.cross_section(&[1000.0, 1001.0], &[AIR, AIR], &mut short, None),
+        "out has 3 values, but the shape 2 × 2 needs 4",
+    );
+}
+
+#[test]
+fn temperatures_outside_a_partition_table_are_reported() {
+    // O₃ (molecule 3) is tabulated up to 1000 K.
+    let lbl = LineByLine::new(&one_line(3, 1), tips2021(), Options::default()).unwrap();
+    let hot = Condition::new(1500.0, 1e5, 0.0);
+    let mut out = vec![7.0; 2];
+    let result = lbl.cross_section(&[1000.0], &[AIR, hot], &mut out, None);
+    assert!(matches!(
+        result,
+        Err(Error::OutsideTable {
+            molecule: 3,
+            isotopologue: 1,
+            temperature: 1500.0
+        })
+    ));
+    assert_eq!(out, [7.0, 7.0]); // unchanged on error
+}

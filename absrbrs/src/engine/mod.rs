@@ -5,14 +5,21 @@
 //! (unshifted) centre and W the cutoff width; the profile is evaluated about the shifted centre
 //! ν₀′. The window does not depend on the state, so σ is smooth in T, p and VMR.
 
+mod tile;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use rayon::ThreadPool;
+use rayon::prelude::*;
+
+pub use tile::TILE;
+
 use crate::faddeeva::Tier;
 use crate::lines::{self, LineField, LineList};
 use crate::partition::PartitionFunction;
-use crate::state::{LineConstants, LineParameters, T_REF};
+use crate::state::{LineConstants, LineParameters, PartitionRatio, T_REF};
 use crate::{Error, Result};
 
 /// The options of a [`LineByLine`] calculator.
@@ -127,7 +134,6 @@ pub enum State {
 
 /// An isotopologue present in the line list (after culling).
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // read by the cross-section paths (Task 2)
 struct Species {
     molecule: u16,
     isotopologue: u16,
@@ -137,7 +143,6 @@ struct Species {
 
 /// The condition-independent data of one line.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // read by the cross-section paths (Task 2)
 struct EngineLine {
     params: LineParameters<f64>,
     constants: LineConstants<f64>,
@@ -150,7 +155,6 @@ struct EngineLine {
 /// It owns its data (it borrows nothing from the line list or the partition function it was
 /// built from), and is `Send + Sync`, so one calculator can serve many threads.
 #[derive(Clone)]
-#[allow(dead_code)] // `partition` and `nu` are read by the cross-section paths (Task 2)
 pub struct LineByLine {
     options: Options,
     partition: Arc<dyn PartitionFunction>,
@@ -289,5 +293,256 @@ impl LineByLine {
     /// Whether no line is evaluated (an empty list, or every line culled).
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
+    }
+
+    /// Cross sections σ (m²/molecule) at every grid point for every condition, into `out`,
+    /// row-major `[condition][grid point]` (`out.len()` = `conditions.len() · grid.len()`).
+    /// `out` is overwritten.
+    ///
+    /// `grid` is in cm⁻¹, finite and strictly increasing (it need not be uniform).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidInput`] if the grid is not finite and strictly increasing, if a
+    ///   condition is invalid (see [`Condition`]), or if `out` has the wrong length.
+    /// - [`Error::OutsideTable`] if a temperature is outside an isotopologue's partition
+    ///   function (the first in condition order, then isotopologue order), and
+    ///   [`Error::InvalidInput`] if a partition function returns a value that is not finite
+    ///   (or a Q that is not positive).
+    ///
+    /// The (condition, tile) tasks run on `pool`, or serially for `None`; the results are
+    /// bitwise identical either way, for any number of threads.
+    ///
+    /// On error, `out` is left unchanged.
+    pub fn cross_section(
+        &self,
+        grid: &[f64],
+        conditions: &[Condition],
+        out: &mut [f64],
+        pool: Option<&ThreadPool>,
+    ) -> Result<()> {
+        let ratios = self.prepare(grid, conditions, out.len())?;
+        if grid.is_empty() || conditions.is_empty() {
+            return Ok(());
+        }
+        let call = tile::Call {
+            grid,
+            conditions,
+            ratios: &ratios,
+        };
+        let tasks = tile::split::<0>(out, &mut [], grid.len());
+        run(pool, tasks, |task| self.values_task(&call, task));
+        Ok(())
+    }
+
+    /// Validates the inputs of a call (the grid, the conditions and the length of `out`) and
+    /// returns the partition ratios of every (condition, isotopologue).
+    fn prepare(
+        &self,
+        grid: &[f64],
+        conditions: &[Condition],
+        out_len: usize,
+    ) -> Result<Vec<PartitionRatio>> {
+        validate_grid(grid)?;
+        validate_conditions(conditions)?;
+        check_len("out", out_len, &[conditions.len(), grid.len()])?;
+        self.partition_ratios(conditions)
+    }
+
+    /// ln(Q(T_ref)/Q(T)) and d ln Q/dT for every (condition, isotopologue), row-major.
+    fn partition_ratios(&self, conditions: &[Condition]) -> Result<Vec<PartitionRatio>> {
+        let mut ratios = Vec::with_capacity(conditions.len() * self.species.len());
+        for condition in conditions {
+            let t = condition.temperature;
+            for s in &self.species {
+                let v = self.partition.evaluate(s.molecule, s.isotopologue, t)?;
+                if !(v.q.is_finite() && v.q > 0.0 && v.dlnq_dt.is_finite()) {
+                    return Err(Error::InvalidInput(format!(
+                        "the partition function of molecule {}, isotopologue {} returned \
+                         Q = {}, d ln Q/dT = {} at {t} K; they must be finite and Q positive",
+                        s.molecule, s.isotopologue, v.q, v.dlnq_dt
+                    )));
+                }
+                ratios.push(PartitionRatio {
+                    log_q_ratio: s.ln_q_ref - v.q.ln(),
+                    dlnq_dt: v.dlnq_dt,
+                });
+            }
+        }
+        Ok(ratios)
+    }
+}
+
+/// Runs `f` on every task: on `pool`, or in order on this thread for `None`. Each task writes
+/// only its own slices, so the order does not change the results.
+fn run<T: Send>(pool: Option<&ThreadPool>, tasks: Vec<T>, f: impl Fn(T) + Send + Sync) {
+    match pool {
+        None => tasks.into_iter().for_each(f),
+        Some(pool) => pool.install(|| tasks.into_par_iter().for_each(f)),
+    }
+}
+
+/// `InvalidInput` unless `grid` is finite and strictly increasing.
+fn validate_grid(grid: &[f64]) -> Result<()> {
+    for (i, &nu) in grid.iter().enumerate() {
+        if !nu.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "the wavenumber grid is not finite: {nu} at index {i}"
+            )));
+        }
+        if i > 0 && grid[i - 1] >= nu {
+            return Err(Error::InvalidInput(format!(
+                "the wavenumber grid is not strictly increasing: {} then {nu} at index {i}",
+                grid[i - 1]
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `InvalidInput` unless every condition has T > 0, p ≥ 0 and 0 ≤ VMR ≤ 1, all finite.
+fn validate_conditions(conditions: &[Condition]) -> Result<()> {
+    for (k, c) in conditions.iter().enumerate() {
+        let problem = if !(c.temperature.is_finite() && c.temperature > 0.0) {
+            format!(
+                "temperature {} K must be finite and positive",
+                c.temperature
+            )
+        } else if !(c.pressure.is_finite() && c.pressure >= 0.0) {
+            format!("pressure {} Pa must be finite and non-negative", c.pressure)
+        } else if !(0.0..=1.0).contains(&c.vmr) {
+            format!("vmr {} must be between 0 and 1", c.vmr)
+        } else {
+            continue;
+        };
+        return Err(Error::InvalidInput(format!("condition {k}: {problem}")));
+    }
+    Ok(())
+}
+
+/// `InvalidInput` unless a buffer of `len` values matches the product of `dims`.
+fn check_len(what: &str, len: usize, dims: &[usize]) -> Result<()> {
+    let expected = dims.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+    if expected == Some(len) {
+        return Ok(());
+    }
+    let shape = dims
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(" × ");
+    Err(Error::InvalidInput(format!(
+        "{what} has {len} values, but the shape {shape} needs {}",
+        expected.map_or("more than usize::MAX".to_owned(), |n| n.to_string())
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::faddeeva;
+    use crate::lines::LineColumns;
+    use crate::partition::tips2021;
+    use crate::profile::LineProfile;
+    use crate::state::{StateCondition, line_shape, line_shift};
+
+    /// 40 lines of two CO₂ isotopologues and H₂O between 960 and 1040 cm⁻¹, on a grid from 980
+    /// to 1020 cm⁻¹: with W = 5 some windows straddle the grid's edges, and some lines lie
+    /// outside the grid but within W of it, or just beyond W.
+    fn list() -> LineList {
+        let n = 40;
+        let pick = |k: usize, v: &[f64]| v[k % v.len()];
+        LineList::from_columns(LineColumns {
+            molecule: (0..n).map(|k| [2, 2, 1][k % 3]).collect(),
+            isotopologue: (0..n).map(|k| [1, 2, 1][k % 3]).collect(),
+            nu: (0..n)
+                .map(|k| 960.0 + 2.0 * k as f64 + 0.37 * (k % 3) as f64)
+                .collect(),
+            s_ref: (0..n)
+                .map(|k| pick(k, &[1e-20, 3e-22, 2e-21, 5e-23]))
+                .collect(),
+            e_lower: (0..n)
+                .map(|k| pick(k, &[100.0, 500.0, 0.0, 1500.0]))
+                .collect(),
+            gamma_air: (0..n).map(|k| pick(k, &[0.07, 0.065, 0.09])).collect(),
+            gamma_self: (0..n).map(|k| pick(k, &[0.09, 0.4, 0.085])).collect(),
+            n_air: (0..n).map(|k| pick(k, &[0.75, 0.7, 0.68])).collect(),
+            delta_air: (0..n).map(|k| pick(k, &[-0.002, 0.0, -0.01])).collect(),
+            n_self: Some((0..n).map(|k| pick(k, &[0.7, f64::NAN])).collect()),
+            delta_self: Some(
+                (0..n)
+                    .map(|k| pick(k, &[f64::NAN, -0.004, -0.02]))
+                    .collect(),
+            ),
+            deltap_air: Some((0..n).map(|k| pick(k, &[0.0, 1e-5])).collect()),
+        })
+        .unwrap()
+    }
+
+    /// 5 000 points from 980 to 1020 cm⁻¹, with a spacing that varies (so that the tiles
+    /// cover different widths).
+    fn grid() -> Vec<f64> {
+        (0..5000)
+            .map(|i| {
+                let s = i as f64 / 4999.0;
+                980.0 + 40.0 * (s + 0.05 * (std::f64::consts::PI * s).sin())
+            })
+            .collect()
+    }
+
+    const CONDITIONS: [Condition; 4] = [
+        Condition::new(296.0, 101_325.0, 0.01),
+        Condition::new(220.0, 5000.0, 0.0),
+        Condition::new(1000.0, 0.0, 1.0),
+        Condition::new(150.0, 2e5, 0.5),
+    ];
+
+    /// σ at one point by a naive sum over every line, in sorted order, without tiles or line
+    /// selection.
+    fn naive(lbl: &LineByLine, c: &Condition, nu: f64) -> f64 {
+        let sc = StateCondition {
+            temperature: c.temperature,
+            pressure: c.pressure,
+            vmr: c.vmr,
+        };
+        let w = lbl.options.cutoff;
+        let mut sigma = 0.0;
+        for line in &lbl.lines {
+            let nu0 = line.params.nu;
+            if !(nu0 - w <= nu && nu < nu0 + w) {
+                continue;
+            }
+            let s = lbl.species[line.species];
+            let value = lbl
+                .partition
+                .evaluate(s.molecule, s.isotopologue, c.temperature);
+            let log_q_ratio = s.ln_q_ref - value.unwrap().q.ln();
+            let q = line_shape(&sc, &line.params, &line.constants, log_q_ratio);
+            let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
+            sigma += p.amplitude * faddeeva::kernel(p.x(nu), p.y, lbl.options.tier).k;
+        }
+        sigma
+    }
+
+    #[test]
+    fn values_equal_a_naive_sum_bitwise() {
+        let grid = grid();
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(5.0);
+            let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            let mut out = vec![f64::NAN; CONDITIONS.len() * grid.len()];
+            lbl.cross_section(&grid, &CONDITIONS, &mut out, None)
+                .unwrap();
+            for (c, row) in CONDITIONS.iter().zip(out.chunks(grid.len())) {
+                for (i, (&nu, &v)) in grid.iter().zip(row).enumerate() {
+                    let expected = naive(&lbl, c, nu);
+                    assert_eq!(
+                        v.to_bits(),
+                        expected.to_bits(),
+                        "{tier:?}, {c:?}, ν[{i}] = {nu}"
+                    );
+                }
+            }
+        }
     }
 }

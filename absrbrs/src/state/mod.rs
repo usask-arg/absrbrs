@@ -177,15 +177,28 @@ pub(crate) fn line_shape<R: Real>(
     let sigma_d = k.doppler * t.sqrt();
     let ratio = tr / t;
     let n_self = l.n_self.unwrap_or(l.n_air);
-    let delta_self = l.delta_self.unwrap_or(l.delta_air);
     let gamma =
         ratio.powf(l.n_air) * l.gamma_air * p_air + ratio.powf(n_self) * l.gamma_self * p_self;
     LineShape {
         amplitude: f(FRAC_1E4_SQRT_PI) * l.s_ref * intensity / sigma_d,
-        centre: l.nu + (l.delta_air + l.deltap_air * (t - tr)) * p_air + delta_self * p_self,
+        centre: l.nu + line_shift(c, l),
         doppler_width: sigma_d,
         y: gamma / sigma_d,
     }
+}
+
+/// The pressure shift ν₀′ − ν₀ = (δ_air + δ′_air (T − T_ref)) p_air + δ_self p_self, cm⁻¹.
+///
+/// The profile layer forms ν − ν₀′ as (ν − ν₀) − shift: ν − ν₀ is exact when ν and ν₀ are
+/// within a factor of two, so x keeps its relative accuracy far from the centre, where
+/// ν − ν₀′ formed from a rounded ν₀′ would carry an error of up to ulp(ν₀)/2.
+pub(crate) fn line_shift<R: Real>(c: &StateCondition<R>, l: &LineParameters<R>) -> R {
+    let f = R::from_f64;
+    let p = c.pressure / f(ATM);
+    let p_self = c.vmr * p;
+    let p_air = (f(1.0) - c.vmr) * p;
+    let delta_self = l.delta_self.unwrap_or(l.delta_air);
+    (l.delta_air + l.deltap_air * (c.temperature - f(T_REF))) * p_air + delta_self * p_self
 }
 
 #[cfg(test)]

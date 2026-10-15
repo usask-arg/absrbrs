@@ -11,6 +11,7 @@ repository = "https://github.com/usask-arg/absrbrs"
 
 [workspace.dependencies]
 num-complex = "0.4.6"
+rayon = "1.12"
 thiserror = "2"
 # float_roundtrip makes f64 parsing correctly rounded; without it, values can be 1 ulp off.
 serde_json = { version = "1", features = ["float_roundtrip"] }
