@@ -335,6 +335,19 @@ impl LineByLine {
                 continue;
             }
             let ratio = ratios[line.species];
+            if N == 0 && first == t {
+                // No state direction and no parameter term on this line: σ alone, as in
+                // `values_task` (bitwise the same σ, without the derivative triplet).
+                let q = line_shape(&sc, &line.params, &line.constants, ratio.log_q_ratio);
+                let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+                profile::add_values(
+                    &grid[window.clone()],
+                    &p,
+                    self.options.tier,
+                    &mut out[window],
+                );
+                continue;
+            }
             let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
             let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             targets.clear();
@@ -350,6 +363,19 @@ impl LineByLine {
             }
             let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
+            if targets.is_empty() {
+                // No parameter term on this line: the state path of `jacobian_task`.
+                profile::add_values_and_derivatives(
+                    &grid[window.clone()],
+                    &p,
+                    &coefficients,
+                    self.options.tier,
+                    &mut out[window],
+                    &mut rows,
+                    |_, _, _| {},
+                );
+                continue;
+            }
             profile::add_values_and_derivatives(
                 &grid[window.clone()],
                 &p,

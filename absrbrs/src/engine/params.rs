@@ -26,7 +26,7 @@ use crate::{Error, Result};
 /// n_self = n_air (likewise δ_self and δ_air; an absent δ′_air is 0).
 ///
 /// The parameters are checked against a calculator when they are used
-/// ([`LineByLine::line_jacobian_layout`], and `LineByLine::cross_section_jacobian`): every
+/// ([`LineByLine::line_jacobian_layout`] and [`LineByLine::cross_section_jacobian`]): every
 /// line index must be in range, every weight finite, each (line, field) may appear once, and a
 /// parameter needs at least one entry.
 ///

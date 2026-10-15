@@ -449,3 +449,48 @@ fn line_jacobian_arguments_are_checked_and_buffers_kept_on_error() {
     let (out, state_jac, line_jac, _) = jacobian(&lbl, &grid, &[], &STATES, &params).unwrap();
     assert!(out.is_empty() && state_jac.is_empty() && line_jac.is_empty());
 }
+
+/// A combination of several fields of one line is the sum of the fields' single parameters,
+/// weighted, to rounding: each field's ∂q enters the combined ∂q with its weight (amplitude,
+/// centre, Doppler width and y alike).
+#[test]
+fn a_combination_of_fields_is_the_weighted_sum_of_single_parameters() {
+    let grid = grid();
+    let entries = [
+        (LineField::Nu, 0.7),
+        (LineField::SRef, 1e20),
+        (LineField::ELower, -0.3),
+        (LineField::GammaAir, 2.0),
+        (LineField::DeltaAir, -1.5),
+    ];
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl = calculator(Options::default().with_tier(tier));
+        let mut params: Vec<LineParam> = entries
+            .iter()
+            .map(|&(f, _)| LineParam::single(1, f))
+            .collect();
+        params.push(LineParam::combination(
+            entries.iter().map(|&(f, w)| (1, f, w)).collect(),
+        ));
+        let (_, _, line_jac, layout) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
+        assert!(layout.nnz(entries.len()) > 0);
+        for c in 0..CONDITIONS.len() {
+            let singles: Vec<Vec<f64>> = (0..entries.len())
+                .map(|j| dense(&layout, &line_jac, j, c))
+                .collect();
+            let combined = dense(&layout, &line_jac, entries.len(), c);
+            for i in 0..grid.len() {
+                let (mut weighted, mut size) = (0.0, 0.0);
+                for (&(_, w), row) in entries.iter().zip(&singles) {
+                    weighted += w * row[i];
+                    size += (w * row[i]).abs();
+                }
+                assert!(
+                    (combined[i] - weighted).abs() <= 1e-14 * size,
+                    "{tier:?}, c = {c}, i = {i}: {} vs {weighted}",
+                    combined[i]
+                );
+            }
+        }
+    }
+}

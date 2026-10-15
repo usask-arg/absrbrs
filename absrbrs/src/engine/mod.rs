@@ -431,6 +431,9 @@ impl LineByLine {
     /// intensity cull uses the catalogue S_ref and is fixed for a call, so the S_ref derivative
     /// has no cull term. Every buffer is overwritten.
     ///
+    /// The (condition, tile) tasks run on `pool`, or serially for `None`; the values and both
+    /// blocks are bitwise identical either way, for any number of threads.
+    ///
     /// # Errors
     ///
     /// Those of [`cross_section_state_jacobian`](Self::cross_section_state_jacobian) and of
@@ -842,8 +845,9 @@ mod tests {
     }
 
     /// The line block, made dense, equals a naive sum at every point bitwise, and is zero
-    /// outside the segments: a check of the bookkeeping (resolution, segments, tiles, the
-    /// split of the block, summation order) against the same per-term arithmetic. The
+    /// outside the segments. The naive sum shares `resolve`, `combine`, `Coefficients::term`
+    /// and `line_shape_line_jacobian` with the code, so this checks the bookkeeping (segments,
+    /// tiles, the split of the block, the value indices, summation order), not those. The
     /// derivatives themselves are checked against Arb and finite differences in
     /// `tests/cross_section_reference.rs` and `tests/engine_lines.rs`.
     #[test]
