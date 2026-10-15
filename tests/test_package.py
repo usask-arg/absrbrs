@@ -57,6 +57,7 @@ def test_test_hooks_live_outside_the_extension_namespace():
         "LineByLine",
         "LineList",
         "MAX_CROSS_SECTION_VALUES",
+        "MAX_THREADS",
         "__version__",
         "faddeeva_w",
         "isotopologue_info",

@@ -257,6 +257,25 @@ and 1.733 s.
   runner in phase 1d.
 
 
+## Task 8 (the Python engine API)
+
+- **The xarray extra's audit, on CI.** The audit in the Task 8 commit covers the versions in
+  `uv.lock` (xarray 2026.9.0, pandas 3.0.6, python-dateutil 2.9.0.post0, packaging 26.3, six
+  1.17.0, tzdata 2026.5 on Windows and Emscripten only; no pytz, which pandas 3 dropped).
+  CI's wheel tests install `[test,xarray]` unlocked, so the job on Python 3.11 with numpy
+  1.26 may resolve pandas 2.x, which also pulls in pytz (MIT; pandas 2.x is BSD-3-Clause).
+  Both licences are compatible for an optional, user-installed extra; recheck osv.dev for
+  that resolution if the oldest-numpy job is kept past phase 1.
+- **`uv.lock` churn.** Relocking for Task 8 also rewrote one marker unrelated to xarray:
+  `pexpect -> ptyprocess` gained `sys_platform != 'emscripten' and sys_platform != 'win32'`
+  (written by `uv lock` with uv 0.6.8; the cause was not investigated). pexpect itself is
+  locked with that same marker, so this does not change what is installed on any platform.
+- **Peak memory of unsorted grids.** `LineByLine.cross_section` sorts an unsorted grid into
+  a copy and puts each output back in the caller's order in a new array, so the call holds
+  the outputs twice at its peak (documented in the docstring). If that matters, the binding
+  could take the permutation and write each row in the caller's order itself, or the
+  reordering could be done in place row by row; not done in Task 8.
+
 ## Later phases
 
 - **Phase 1d: the derivative path** (the review's recommendations, from the breakdown under

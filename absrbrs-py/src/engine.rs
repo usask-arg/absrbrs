@@ -1,9 +1,8 @@
 //! Bindings of `absrbrs::engine`, for `absrbrs.LineByLine` and `absrbrs.cross_section`. The
 //! arrays are 1-D and contiguous (the Python layer broadcasts the conditions, sorts the grid
 //! and reshapes the results); values are validated by the core. The computation runs without
-//! the GIL, on a cached thread pool per thread count.
+//! the GIL, on a thread pool from a small cache (see [`pool`]).
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use absrbrs::partition::{self, PartitionFunction, PartitionValue, TabulatedPartition};
@@ -23,6 +22,9 @@ pub const MAX_CROSS_SECTION_VALUES: usize = 1 << 28;
 
 /// The most threads a call may ask for.
 pub const MAX_THREADS: usize = 1024;
+
+/// The most thread pools kept between calls, so at most `MAX_POOLS * MAX_THREADS` idle threads.
+const MAX_POOLS: usize = 4;
 
 /// The user's tables for their isotopologues, TIPS-2021 for the others.
 struct UserThenTips(TabulatedPartition);
@@ -49,10 +51,16 @@ impl PartitionFunction for UserThenTips {
     }
 }
 
-/// The pool for `threads` threads (`None` for one thread: the call runs serially), created on
-/// first use and kept for the life of the process.
+/// The pool for `threads` threads (`None` for one thread: the call runs serially).
+///
+/// The pools are kept between calls in a least-recently-used cache of at most [`MAX_POOLS`]
+/// pools, one per thread count, so the cache holds at most `MAX_POOLS * MAX_THREADS` idle
+/// threads. A pool is created on first use; using a thread count that is not cached when the
+/// cache is full drops the least recently used pool. A call holds its own `Arc` of its pool,
+/// so a pool evicted while a call is running ends its threads only when that call returns.
 fn pool(py: Python<'_>, threads: usize) -> PyResult<Option<Arc<ThreadPool>>> {
-    static POOLS: Mutex<BTreeMap<usize, Arc<ThreadPool>>> = Mutex::new(BTreeMap::new());
+    /// Most recently used last.
+    static POOLS: Mutex<Vec<(usize, Arc<ThreadPool>)>> = Mutex::new(Vec::new());
     if threads == 0 || threads > MAX_THREADS {
         return Err(invalid(
             py,
@@ -65,8 +73,11 @@ fn pool(py: Python<'_>, threads: usize) -> PyResult<Option<Arc<ThreadPool>>> {
     let mut pools = POOLS
         .lock()
         .map_err(|_| PyRuntimeError::new_err("the thread-pool cache is poisoned"))?;
-    if let Some(pool) = pools.get(&threads) {
-        return Ok(Some(Arc::clone(pool)));
+    if let Some(k) = pools.iter().position(|(n, _)| *n == threads) {
+        let entry = pools.remove(k);
+        let pool = Arc::clone(&entry.1);
+        pools.push(entry);
+        return Ok(Some(pool));
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -74,7 +85,15 @@ fn pool(py: Python<'_>, threads: usize) -> PyResult<Option<Arc<ThreadPool>>> {
         .build()
         .map_err(|e| PyRuntimeError::new_err(format!("cannot start {threads} threads: {e}")))?;
     let pool = Arc::new(pool);
-    pools.insert(threads, Arc::clone(&pool));
+    let evicted = if pools.len() >= MAX_POOLS {
+        Some(pools.remove(0))
+    } else {
+        None
+    };
+    pools.push((threads, Arc::clone(&pool)));
+    drop(pools);
+    // Dropped outside the lock: the last `Arc` of a pool ends its threads.
+    drop(evicted);
     Ok(Some(pool))
 }
 

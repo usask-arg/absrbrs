@@ -4,7 +4,13 @@ from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _version
 
 from absrbrs import _absrbrs, partition, special
-from absrbrs.engine import CrossSection, LineByLine, cross_section
+from absrbrs.engine import (
+    MAX_CROSS_SECTION_VALUES,
+    MAX_THREADS,
+    CrossSection,
+    LineByLine,
+    cross_section,
+)
 from absrbrs.errors import (
     AbsrbrsError,
     InvalidInputError,
@@ -15,6 +21,8 @@ from absrbrs.errors import (
 from absrbrs.lines import LineList
 
 __all__ = [
+    "MAX_CROSS_SECTION_VALUES",
+    "MAX_THREADS",
     "AbsrbrsError",
     "CrossSection",
     "InvalidInputError",

@@ -17,7 +17,8 @@ once the crate is published. Both follow the {doc}`conventions`.
 ```
 
 The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineByLine`,
-{class}`absrbrs.CrossSection`, {class}`absrbrs.LineList` and the exceptions of
+{class}`absrbrs.CrossSection`, {data}`absrbrs.MAX_CROSS_SECTION_VALUES`,
+{data}`absrbrs.MAX_THREADS`, {class}`absrbrs.LineList` and the exceptions of
 {mod}`absrbrs.errors`, and provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
 
 ## Cross sections
@@ -32,7 +33,23 @@ The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineB
    :members: cross_section
 
 .. autoclass:: absrbrs.CrossSection
-   :members: derivatives, d, to_xarray
+   :members: values, wavenumber, temperature, pressure, vmr, derivatives, d, to_xarray
+
+.. py:data:: MAX_CROSS_SECTION_VALUES
+   :module: absrbrs
+   :type: int
+   :value: 268435456
+
+   The most values (the cross sections and every requested derivative together) one call may
+   return: 2**28 (2 GiB of float64). Larger requests raise ``InvalidInputError`` before
+   anything is allocated.
+
+.. py:data:: MAX_THREADS
+   :module: absrbrs
+   :type: int
+   :value: 1024
+
+   The most threads a call may use (``num_threads``).
 ```
 
 ## `absrbrs.LineList`

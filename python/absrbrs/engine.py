@@ -11,9 +11,10 @@ self-broadening and self-shift terms.
 
 from __future__ import annotations
 
+import math
 import operator
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -26,7 +27,21 @@ from absrbrs.lines import LineList
 if TYPE_CHECKING:
     import xarray
 
-__all__ = ["CrossSection", "LineByLine", "cross_section"]
+__all__ = [
+    "MAX_CROSS_SECTION_VALUES",
+    "MAX_THREADS",
+    "CrossSection",
+    "LineByLine",
+    "cross_section",
+]
+
+#: The most values (the cross sections and every requested derivative together) one call may
+#: return: 2**28 (2 GiB of float64). Larger requests raise ``InvalidInputError`` before
+#: anything is allocated.
+MAX_CROSS_SECTION_VALUES: Final[int] = _absrbrs.MAX_CROSS_SECTION_VALUES
+
+#: The most threads a call may use (``num_threads``).
+MAX_THREADS: Final[int] = _absrbrs.MAX_THREADS
 
 #: The state directions, in the order the derivatives may be requested.
 STATES = ("temperature", "pressure", "vmr")
@@ -42,8 +57,8 @@ PartitionTables = Mapping[tuple[int | str, int], tuple[ArrayLike, ArrayLike]]
 class CrossSection:
     """Cross sections on a wavenumber grid for a set of conditions, with their derivatives.
 
-    Returned by :func:`cross_section` and :meth:`LineByLine.cross_section`; every array is
-    read-only.
+    Returned by :func:`cross_section` and :meth:`LineByLine.cross_section`; the attributes
+    are read-only properties and every array is read-only.
 
     Attributes
     ----------
@@ -58,7 +73,7 @@ class CrossSection:
         The names of the derivatives computed, for :meth:`d`.
     """
 
-    __slots__ = ("_derivatives", "pressure", "temperature", "values", "vmr", "wavenumber")
+    __slots__ = ("_derivatives", "_pressure", "_temperature", "_values", "_vmr", "_wavenumber")
 
     def __init__(
         self,
@@ -69,12 +84,37 @@ class CrossSection:
         pressure: NDArray[np.float64],
         vmr: NDArray[np.float64],
     ) -> None:
-        self.values = values
+        self._values = values
         self._derivatives = derivatives
-        self.wavenumber = wavenumber
-        self.temperature = temperature
-        self.pressure = pressure
-        self.vmr = vmr
+        self._wavenumber = wavenumber
+        self._temperature = temperature
+        self._pressure = pressure
+        self._vmr = vmr
+
+    @property
+    def values(self) -> NDArray[np.float64]:
+        """The cross sections, m^2/molecule, shaped ``condition_shape + (n_grid,)``."""
+        return self._values
+
+    @property
+    def wavenumber(self) -> NDArray[np.float64]:
+        """The grid, cm^-1, in the caller's order."""
+        return self._wavenumber
+
+    @property
+    def temperature(self) -> NDArray[np.float64]:
+        """The temperatures, K, shaped ``condition_shape``."""
+        return self._temperature
+
+    @property
+    def pressure(self) -> NDArray[np.float64]:
+        """The total pressures, Pa, shaped ``condition_shape``."""
+        return self._pressure
+
+    @property
+    def vmr(self) -> NDArray[np.float64]:
+        """The volume mixing ratios, shaped ``condition_shape``."""
+        return self._vmr
 
     @property
     def derivatives(self) -> tuple[str, ...]:
@@ -160,6 +200,7 @@ def _tables(
     if not isinstance(partition, Mapping):
         raise TypeError("partition must map (molecule, isotopologue) to (temperature, q)")
     tables = []
+    seen: dict[tuple[int, int], object] = {}
     for key, value in partition.items():
         try:
             molecule, isotopologue = key
@@ -170,10 +211,16 @@ def _tables(
                 f"{key!r} to {type(value).__name__}"
             ) from None
         what = f"the partition table of {key!r}"
+        ids = (to_molecule(molecule), number("isotopologue", isotopologue))
+        if ids in seen:
+            raise invalid_input(
+                f"the partition keys {seen[ids]!r} and {key!r} are both molecule {ids[0]}, "
+                f"isotopologue {ids[1]}"
+            )
+        seen[ids] = key
         tables.append(
             (
-                to_molecule(molecule),
-                number("isotopologue", isotopologue),
+                *ids,
                 reals("temperature", f"{what}: temperature", temperature),
                 reals("q", f"{what}: q", q),
             )
@@ -184,7 +231,8 @@ def _tables(
 def _conditions(
     temperature: ArrayLike, pressure: ArrayLike, vmr: ArrayLike
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """The conditions broadcast together, as contiguous float64 copies."""
+    """The conditions broadcast together, as float64 views (nothing is copied at the
+    broadcast shape)."""
     arrays = [
         np.asarray(numeric(name, value, "iuf", "real numbers"), dtype=np.float64)
         for name, value in (("temperature", temperature), ("pressure", pressure), ("vmr", vmr))
@@ -196,15 +244,32 @@ def _conditions(
         raise invalid_input(
             f"temperature, pressure and vmr do not broadcast together (shapes {shapes})"
         ) from None
-    return np.array(t), np.array(p), np.array(x)
+    return t, p, x
 
 
 def _derivative_names(derivatives: str | Sequence[str]) -> list[str]:
+    """The requested derivatives, checked: each one of :data:`STATES`, at most once."""
     names = [derivatives] if isinstance(derivatives, str) else list(derivatives)
-    for name in names:
+    for k, name in enumerate(names):
         if not isinstance(name, str):
             raise TypeError(f"derivative names must be str, not {type(name).__name__}")
+        if name not in STATES:
+            raise invalid_input(
+                f'unknown derivative {name!r}: expected "temperature", "pressure" or "vmr"'
+            )
+        if name in names[:k]:
+            raise invalid_input(f"the derivative {name!r} is requested twice")
     return names
+
+
+def _threads(num_threads: int) -> int:
+    """``num_threads``, checked to be an int from 1 to :data:`absrbrs.MAX_THREADS`."""
+    if isinstance(num_threads, bool | np.bool_):
+        raise TypeError("num_threads must be an int, not a bool")
+    threads = operator.index(num_threads)
+    if not 1 <= threads <= MAX_THREADS:
+        raise invalid_input(f"num_threads must be 1 to {MAX_THREADS}, not {threads}")
+    return threads
 
 
 class LineByLine:
@@ -226,16 +291,19 @@ class LineByLine:
     partition : dict, optional
         User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
         temperatures (K) of a table, for the isotopologues it covers; the others use
-        TIPS-2021. ``molecule`` may be a number or a name. Each table must cover 296 K and
-        the temperatures of every call; it is interpolated in ln Q against ln T.
+        TIPS-2021. ``molecule`` may be a number or a name; two keys for the same
+        isotopologue (``("CO2", 1)`` and ``(2, 1)``) raise ``InvalidInputError``. Each table
+        must cover 296 K and the temperatures of every call; it is interpolated in ln Q
+        against ln T.
 
     Raises
     ------
     TypeError
         If an argument has the wrong type.
     InvalidInputError
-        If an option or a table is invalid, an isotopologue of the lines has no known mass,
-        or a partition function does not cover 296 K.
+        If an option or a table is invalid, two partition keys name the same isotopologue,
+        an isotopologue of the lines has no known mass, or a partition function does not
+        cover 296 K.
     MissingPartitionFunctionError
         If an isotopologue has no partition function.
     """
@@ -280,16 +348,20 @@ class LineByLine:
         ----------
         wavenumber : array_like
             The grid, cm^-1: 1-D, finite and without duplicates, in any order (the results
-            follow it).
+            follow it). A grid that is not strictly increasing is sorted into a copy and each
+            output is put back in the caller's order in a new array, which about doubles the
+            peak memory of the call.
         temperature, pressure, vmr : array_like
             The conditions: temperatures (K, > 0), total pressures (Pa, >= 0) and volume
             mixing ratios (0 to 1), broadcast together; the conditions are the broadcast
-            elements in C order.
+            elements in C order. Errors name a condition by its index ``k`` in that order
+            (the flat index into the broadcast shape, as in ``numpy.ravel``).
         derivatives : str or sequence of str, optional
             Any of ``"temperature"``, ``"pressure"`` and ``"vmr"``, each at most once.
         num_threads : int, optional
-            The number of threads. The results are bitwise identical for any value; each
-            thread count uses a pool that is created on first use and kept.
+            The number of threads, 1 to :data:`absrbrs.MAX_THREADS`. The results are bitwise
+            identical for any value. Each thread count above 1 uses a pool that is created on
+            first use and kept in a cache of the 4 most recently used pools.
 
         Returns
         -------
@@ -301,8 +373,10 @@ class LineByLine:
             If an argument has the wrong type.
         InvalidInputError
             If the grid has duplicates or non-finite values, a condition is invalid, a
-            derivative is unknown or repeated, ``num_threads`` is not 1 to 1024, or the
-            outputs would exceed ``MAX_CROSS_SECTION_VALUES`` values.
+            derivative is unknown or repeated, ``num_threads`` is not 1 to
+            :data:`absrbrs.MAX_THREADS`, or the outputs would exceed
+            :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (checked before anything is
+            allocated).
         OutsideTableError
             If a temperature is outside an isotopologue's partition-function table.
         MemoryError
@@ -311,9 +385,20 @@ class LineByLine:
         nu = reals("wavenumber", "wavenumber", wavenumber)
         t, p, x = _conditions(temperature, pressure, vmr)
         names = _derivative_names(derivatives)
-        threads = operator.index(num_threads)
-        if threads < 1:
-            raise invalid_input(f"num_threads must be 1 to 1024, not {threads}")
+        threads = _threads(num_threads)
+        # Before anything is copied at the broadcast shape; max(..., 1) also bounds an empty
+        # grid with very many conditions.
+        total = math.prod(t.shape) * max(nu.size, 1) * (1 + len(names))
+        if total > MAX_CROSS_SECTION_VALUES:
+            raise invalid_input(
+                f"the outputs would hold {total} values, more than "
+                f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
+            )
+        bad = np.flatnonzero(~np.isfinite(nu))
+        if bad.size:
+            i = int(bad[0])
+            raise invalid_input(f"the wavenumber grid is not finite: {nu[i]} at index {i}")
+        t, p, x = np.array(t), np.array(p), np.array(x)
         order = None if np.all(nu[1:] > nu[:-1]) else np.argsort(nu, kind="stable")
         grid = nu if order is None else np.ascontiguousarray(nu[order])
         if order is not None and np.any(grid[1:] == grid[:-1]):

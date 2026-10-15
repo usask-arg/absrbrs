@@ -1,3 +1,6 @@
+import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -101,7 +104,7 @@ def test_num_threads_does_not_change_the_results():
 STATES = ("temperature", "pressure", "vmr")
 
 
-def test_concurrent_calls_release_the_gil_and_agree():
+def test_concurrent_calls_agree():
     lbl = LineByLine(lines())
     kw = dict(wavenumber=GRID, temperature=250.0, pressure=1e4, vmr=0.0)
     expected = lbl.cross_section(**kw).values
@@ -203,3 +206,144 @@ def test_to_xarray():
         lines(), wavenumber=GRID, temperature=[[250.0], [296.0]], pressure=[1e3, 1e4], vmr=0.0
     )
     assert grid2d.to_xarray()["cross_section"].dims == ("condition_0", "condition_1", "wavenumber")
+
+
+def many_lines(n=2000):
+    rng = np.random.default_rng(0)
+    return LineList.from_arrays(
+        molecule=[2] * n,
+        isotopologue=rng.integers(1, 4, n),
+        nu=np.sort(rng.uniform(900.0, 1100.0, n)),
+        s_ref=10 ** rng.uniform(-24.0, -20.0, n),
+        e_lower=rng.uniform(0.0, 2000.0, n),
+        gamma_air=rng.uniform(0.05, 0.1, n),
+        gamma_self=rng.uniform(0.07, 0.12, n),
+        n_air=rng.uniform(0.6, 0.8, n),
+        delta_air=rng.uniform(-0.005, 0.005, n),
+    )
+
+
+def test_a_call_releases_the_gil():
+    lbl = LineByLine(many_lines())
+    kw = dict(temperature=250.0, pressure=5e4, vmr=0.3, derivatives=STATES)
+    # A call of at least 0.2 s: grow the grid until one is that slow.
+    n = 10_000
+    while True:
+        start = time.perf_counter()
+        lbl.cross_section(wavenumber=np.linspace(900.0, 1100.0, n), **kw)
+        elapsed = time.perf_counter() - start
+        if elapsed >= 0.2 or n >= 10**7:
+            break
+        n = min(10**7, int(n * min(10.0, 0.3 / max(elapsed, 1e-3))))
+    grid = np.linspace(900.0, 1100.0, n)
+    ticks = []
+    stop = threading.Event()
+
+    def ticker():
+        while not stop.is_set():
+            ticks.append(time.perf_counter())
+            time.sleep(1e-3)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-3)
+    try:
+        thread = threading.Thread(target=ticker)
+        thread.start()
+        try:
+            start = time.perf_counter()
+            lbl.cross_section(wavenumber=grid, **kw)
+            end = time.perf_counter()
+        finally:
+            stop.set()
+            thread.join()
+    finally:
+        sys.setswitchinterval(interval)
+    inside = [t for t in ticks if start < t < end]
+    gaps = np.diff([start, *inside, end])
+    # With the GIL held, the ticker would stop for the whole call.
+    assert end - start >= 0.15
+    assert gaps.max() < 0.5 * (end - start), (gaps.max(), end - start)
+
+
+def test_the_size_limit_is_checked_before_broadcasting():
+    t = np.full((200_000, 1), 296.0)
+    p = np.full(200_000, 1e5)
+    start = time.perf_counter()
+    with pytest.raises(absrbrs.InvalidInputError, match="MAX_CROSS_SECTION_VALUES"):
+        cross_section(lines(), wavenumber=GRID, temperature=t, pressure=p, vmr=0.0)
+    # An empty grid with as many conditions is bounded as if it had one point.
+    with pytest.raises(absrbrs.InvalidInputError, match="MAX_CROSS_SECTION_VALUES"):
+        cross_section(lines(), wavenumber=[], temperature=t, pressure=p, vmr=0.0)
+    assert time.perf_counter() - start < 1.0
+    assert absrbrs.MAX_CROSS_SECTION_VALUES == 2**28
+
+
+def test_empty_grid_and_empty_conditions():
+    xs = cross_section(lines(), wavenumber=[], temperature=[250.0, 296.0], pressure=1e4, vmr=0.0)
+    assert xs.values.shape == (2, 0)
+    xs = cross_section(
+        lines(), wavenumber=GRID, temperature=[], pressure=1e4, vmr=0.0, derivatives="vmr"
+    )
+    assert xs.values.shape == xs.d("vmr").shape == (0, 801)
+
+
+def test_grid_errors_report_the_callers_index():
+    kw = dict(temperature=296.0, pressure=1e5, vmr=0.0)
+    grid = GRID[::-1].copy()
+    grid[7] = np.nan
+    with pytest.raises(absrbrs.InvalidInputError, match=r"^invalid input: .*not finite.* index 7$"):
+        cross_section(lines(), wavenumber=grid, **kw)
+    with pytest.raises(absrbrs.InvalidInputError, match="not finite: inf at index 0"):
+        cross_section(lines(), wavenumber=[np.inf, 999.0, np.inf], **kw)
+
+
+def test_num_threads_is_checked():
+    kw = dict(wavenumber=GRID, temperature=296.0, pressure=1e5, vmr=0.0)
+    assert absrbrs.MAX_THREADS == 1024
+    for n in (absrbrs.MAX_THREADS + 1, 2**70, -1):
+        with pytest.raises(absrbrs.InvalidInputError, match="num_threads must be 1 to 1024"):
+            cross_section(lines(), **kw, num_threads=n)
+    with pytest.raises(TypeError):
+        cross_section(lines(), **kw, num_threads=True)
+    with pytest.raises(TypeError):
+        cross_section(lines(), **kw, num_threads=2.0)
+
+
+def test_pools_beyond_the_cache_still_agree():
+    lbl = LineByLine(lines())
+    kw = dict(wavenumber=GRID, temperature=[250.0, 296.0], pressure=1e4, vmr=0.1)
+    expected = lbl.cross_section(**kw).values
+    for n in (2, 3, 5, 6, 7, 2, 3):
+        np.testing.assert_array_equal(lbl.cross_section(**kw, num_threads=n).values, expected)
+
+
+def test_two_keys_for_one_isotopologue_are_rejected():
+    t = np.arange(100.0, 501.0)
+    q, _ = partition.tips2021(2, 1, t)
+    with pytest.raises(absrbrs.InvalidInputError, match="both molecule 2, isotopologue 1"):
+        LineByLine(lines(), partition={("CO2", 1): (t, q), (2, 1): (t, q)})
+
+
+def test_outside_table_error_fields():
+    with pytest.raises(absrbrs.OutsideTableError) as info:
+        cross_section(lines(), wavenumber=GRID, temperature=6000.0, pressure=1e5, vmr=0.0)
+    assert info.value.molecule == 2
+    assert info.value.isotopologue in (1, 2)
+    assert info.value.temperature == 6000.0
+
+
+def test_cross_section_attributes_are_read_only():
+    xs = cross_section(lines(), wavenumber=GRID, temperature=296.0, pressure=1e5, vmr=0.0)
+    for name in ("values", "wavenumber", "temperature", "pressure", "vmr", "derivatives"):
+        with pytest.raises(AttributeError):
+            setattr(xs, name, None)
+        array = getattr(xs, name)
+        if isinstance(array, np.ndarray):
+            assert not array.flags.writeable
+
+
+def test_to_xarray_without_xarray(monkeypatch):
+    xs = cross_section(lines(), wavenumber=GRID, temperature=296.0, pressure=1e5, vmr=0.0)
+    monkeypatch.setitem(sys.modules, "xarray", None)
+    with pytest.raises(ImportError, match=r"absrbrs\[xarray\]"):
+        xs.to_xarray()
