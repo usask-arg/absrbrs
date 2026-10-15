@@ -12,7 +12,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use rayon::ThreadPool;
-use rayon::prelude::*;
 
 pub use tile::TILE;
 
@@ -306,9 +305,10 @@ impl LineByLine {
     /// - [`Error::InvalidInput`] if the grid is not finite and strictly increasing, if a
     ///   condition is invalid (see [`Condition`]), or if `out` has the wrong length.
     /// - [`Error::OutsideTable`] if a temperature is outside an isotopologue's partition
-    ///   function (the first in condition order, then isotopologue order), and
-    ///   [`Error::InvalidInput`] if a partition function returns a value that is not finite
-    ///   (or a Q that is not positive).
+    ///   function (the first in condition order, then isotopologue order, the order of first
+    ///   appearance in the sorted line list), and [`Error::InvalidInput`] if a partition
+    ///   function returns a value that is not finite (or a Q that is not positive). The
+    ///   partition functions are evaluated, and can fail, even when the grid is empty.
     ///
     /// The (condition, tile) tasks run on `pool`, or serially for `None`; the results are
     /// bitwise identical either way, for any number of threads.
@@ -376,6 +376,7 @@ impl LineByLine {
 /// Runs `f` on every task: on `pool`, or in order on this thread for `None`. Each task writes
 /// only its own slices, so the order does not change the results.
 fn run<T: Send>(pool: Option<&ThreadPool>, tasks: Vec<T>, f: impl Fn(T) + Send + Sync) {
+    use rayon::iter::{IntoParallelIterator, ParallelIterator};
     match pool {
         None => tasks.into_iter().for_each(f),
         Some(pool) => pool.install(|| tasks.into_par_iter().for_each(f)),
@@ -524,6 +525,9 @@ mod tests {
         sigma
     }
 
+    /// This checks bookkeeping (line selection, windows, tiling and summation order) against
+    /// a naive sum that uses the same per-term arithmetic, not physics: the values are checked
+    /// against Arb in Task 3 (the cross-section reference tests).
     #[test]
     fn values_equal_a_naive_sum_bitwise() {
         let grid = grid();

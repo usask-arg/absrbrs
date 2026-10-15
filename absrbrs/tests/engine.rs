@@ -4,7 +4,7 @@
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineList};
 use absrbrs::partition::{TabulatedPartition, tips2021};
-use absrbrs::{Condition, Error, LineByLine, Options};
+use absrbrs::{Condition, Error, LineByLine, Options, TILE};
 
 /// A small synthetic list: CO₂ (molecule 2) and H₂O (molecule 1) lines near 1000 cm⁻¹, with
 /// n_self and δ_self given for some lines and absent (NaN) for others.
@@ -399,4 +399,29 @@ fn temperatures_outside_a_partition_table_are_reported() {
         })
     ));
     assert_eq!(out, [7.0, 7.0]); // unchanged on error
+}
+
+#[test]
+fn the_lower_bound_is_inclusive_at_tile_and_grid_edges() {
+    // ν₀ = 1000, W = 5: a point exactly at ν₀ − W = 995 gets the line, also as the last point
+    // of a tile or of the grid; a point exactly at ν₀ + W = 1005 does not, also as the first
+    // point of a tile.
+    let options = Options::default().with_cutoff(5.0);
+    let lbl = LineByLine::new(&one_line(2, 1), tips2021(), options).unwrap();
+    let mut grid: Vec<f64> = (0..TILE)
+        .map(|i| 995.0 - (TILE - 1 - i) as f64 * 1e-3)
+        .collect();
+    assert_eq!(grid[TILE - 1], 995.0);
+    grid.extend((1..10).map(|i| 995.0 + f64::from(i) * 0.5));
+    let sigma = values(&lbl, &grid, &[AIR]).unwrap();
+    assert!(sigma[TILE - 1] > 0.0, "{}", sigma[TILE - 1]);
+    assert_eq!(sigma[TILE - 2], 0.0);
+
+    let sigma = values(&lbl, &[990.0, 995.0], &[AIR]).unwrap();
+    assert!(sigma[1] > 0.0);
+
+    let mut grid: Vec<f64> = (0..TILE).map(|i| 990.0 + i as f64 * 1e-3).collect();
+    grid.push(1005.0);
+    let sigma = values(&lbl, &grid, &[AIR]).unwrap();
+    assert_eq!(sigma[TILE], 0.0);
 }

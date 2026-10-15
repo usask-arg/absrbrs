@@ -1,5 +1,6 @@
 //! The profile layer (spec §6.4): one line's contribution over the grid points of its window,
-//! from its shape quantities q = (A, ν₀′, σ_D, y), with x = (ν − ν₀′)/σ_D.
+//! from its shape quantities q = (A, ν₀′, σ_D, y). The reduced offset is formed as
+//! x = ((ν − ν₀) − Δ)/σ_D with Δ = ν₀′ − ν₀ (see [`LineProfile::x`]), not as (ν − ν₀′)/σ_D.
 
 use crate::faddeeva::{self, Tier};
 use crate::state::LineShape;
