@@ -741,7 +741,49 @@ fn long_grid() -> Vec<f64> {
         .collect()
 }
 
-/// Every field of every line, a scale over every line and an offset over three.
+/// 40 lines (more than two chunks of the adjoint) from 988 to 1017.3 cm⁻¹, every 0.75 cm⁻¹
+/// with a small irregular offset, with the optional fields present for some of them.
+fn many_lines() -> LineList {
+    let each = |f: &dyn Fn(usize) -> f64| (0..40).map(f).collect::<Vec<f64>>();
+    let pair = |i: usize| [(2, 1), (2, 2), (1, 1), (1, 2)][i % 4];
+    LineList::from_columns(LineColumns {
+        molecule: (0..40).map(|i| pair(i).0).collect(),
+        isotopologue: (0..40).map(|i| pair(i).1).collect(),
+        nu: each(&|i| 988.0 + 0.75 * i as f64 + 0.01 * ((7 * i) % 5) as f64),
+        s_ref: each(&|i| 1e-22 * (1 + i % 7) as f64),
+        e_lower: each(&|i| 50.0 + ((37 * i) % 900) as f64),
+        gamma_air: each(&|i| 0.05 + 0.002 * (i % 9) as f64),
+        gamma_self: each(&|i| 0.3 - 0.01 * (i % 11) as f64),
+        n_air: each(&|i| 0.6 + 0.01 * (i % 8) as f64),
+        delta_air: each(&|i| -0.001 * (i % 5) as f64),
+        n_self: Some(each(&|i| if i % 3 == 0 { f64::NAN } else { 0.7 })),
+        delta_self: Some(each(&|i| if i % 2 == 0 { f64::NAN } else { -0.004 })),
+        deltap_air: Some(each(&|i| {
+            if i % 4 == 1 {
+                f64::NAN
+            } else {
+                1e-5 * (i % 3) as f64
+            }
+        })),
+    })
+    .unwrap()
+}
+
+/// Every field of the given lines, a scale over those lines and an offset over every other one.
+fn params_for(lines: &[usize]) -> Vec<LineParam> {
+    let mut params: Vec<LineParam> = lines
+        .iter()
+        .flat_map(|&l| LineField::ALL.map(|f| LineParam::single(l, f)))
+        .collect();
+    params.push(LineParam::scale(LineField::GammaAir, lines.iter().copied()));
+    params.push(LineParam::offset(
+        LineField::Nu,
+        lines.iter().copied().step_by(2),
+    ));
+    params
+}
+
+/// Every field of every line of `lines()`, a scale over every line and an offset over three.
 fn many_params() -> Vec<LineParam> {
     let mut params = every_field_of_every_line();
     params.push(LineParam::scale(LineField::GammaAir, 0..6));
@@ -749,22 +791,23 @@ fn many_params() -> Vec<LineParam> {
     params
 }
 
-/// The forward blocks and the adjoint on `pool`, as bit patterns.
+/// The forward blocks and the adjoint on `pool`, as bit patterns. The buffers start as NaN, so
+/// that a value the call fails to write shows.
 fn on_pool(
     lbl: &LineByLine,
+    params: &[LineParam],
     grid: &[f64],
     g: &[f64],
     pool: Option<&rayon::ThreadPool>,
 ) -> [Vec<u64>; 5] {
-    let params = many_params();
-    let layout = lbl.line_jacobian_layout(grid, &params).unwrap();
+    let layout = lbl.line_jacobian_layout(grid, params).unwrap();
     let n = grid.len() * CONDITIONS.len();
-    let (mut out, mut state_jac) = (vec![0.0; n], vec![0.0; 3 * n]);
-    let mut line_jac = vec![0.0; layout.values_len(CONDITIONS.len()).unwrap()];
+    let (mut out, mut state_jac) = (vec![f64::NAN; n], vec![f64::NAN; 3 * n]);
+    let mut line_jac = vec![f64::NAN; layout.values_len(CONDITIONS.len()).unwrap()];
     lbl.cross_section_jacobian(
         grid,
         &CONDITIONS,
-        Derivatives::new(&STATES, &params),
+        Derivatives::new(&STATES, params),
         &mut out,
         &mut state_jac,
         &mut line_jac,
@@ -790,77 +833,146 @@ fn cotangent(n: usize) -> Vec<f64> {
         .collect()
 }
 
+/// The 6-line fixture and a list of 40 lines (three chunks of the adjoint, windows that overlap
+/// up to a dozen at a time), each with the parameters that go with it.
+fn lists_and_params() -> Vec<(LineList, Vec<LineParam>)> {
+    let some: Vec<usize> = [0, 1, 15, 16, 17, 31, 32, 39].into();
+    vec![(lines(), many_params()), (many_lines(), params_for(&some))]
+}
+
 #[test]
 fn line_blocks_and_the_adjoint_are_bitwise_identical_for_any_thread_count() {
     let grid = long_grid();
     let g = cotangent(grid.len() * CONDITIONS.len());
-    for tier in [Tier::Fast, Tier::Accurate] {
-        let lbl = calculator(Options::default().with_tier(tier));
-        let serial = on_pool(&lbl, &grid, &g, None);
-        for threads in [1, 2, 8] {
-            let parallel = on_pool(&lbl, &grid, &g, Some(&pool(threads)));
-            assert_eq!(parallel, serial, "{tier:?}, {threads} threads");
+    for (list, params) in lists_and_params() {
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(CUTOFF);
+            let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
+            let serial = on_pool(&lbl, &params, &grid, &g, None);
+            for threads in [1, 2, 8] {
+                let parallel = on_pool(&lbl, &params, &grid, &g, Some(&pool(threads)));
+                assert_eq!(
+                    parallel,
+                    serial,
+                    "{} lines, {tier:?}, {threads} threads",
+                    list.len()
+                );
+            }
         }
+    }
+}
+
+/// The gradient of a line's fields does not depend on the other lines nor on the chunk of the
+/// adjoint it falls in: the list of 40 lines (chunks of 16) gives, for every line, the bits of
+/// the list of that line alone. (A mix-up of the chunks' line indices would show here, not in
+/// the determinism tests, which compare two runs of the same code.)
+#[test]
+fn the_gradient_of_a_line_is_that_of_the_line_alone() {
+    let list = many_lines();
+    let grid: Vec<f64> = (0..1500)
+        .map(|i| 985.0 + 35.0 * f64::from(i) / 1499.0)
+        .collect();
+    let g = cotangent(grid.len() * CONDITIONS.len());
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let options = Options::default().with_tier(tier).with_cutoff(CUTOFF);
+        let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
+        let all = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
+        for l in 0..list.len() {
+            let nu0 = list.value(LineField::Nu, l);
+            let alone = list.select(None, None, Some((nu0, nu0)));
+            assert_eq!(alone.len(), 1);
+            let lbl = LineByLine::new(&alone, tips2021(), options).unwrap();
+            let one = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
+            for field in LineField::ALL {
+                assert_eq!(
+                    one.field(field)[0].to_bits(),
+                    all.field(field)[l].to_bits(),
+                    "{tier:?}, line {l}, {field:?}"
+                );
+            }
+        }
+        assert!(
+            LineField::ALL
+                .iter()
+                .all(|&f| all.field(f).iter().any(|&v| v != 0.0)),
+            "{tier:?}: a field has an all-zero gradient"
+        );
     }
 }
 
 /// The tiles start at different grid points when the grid starts elsewhere. The line block
 /// keeps its value at every point bitwise; so does the adjoint for a cotangent that is zero
 /// outside the slice, since each line's window is summed in one piece, in grid order (adding
-/// the zeros changes no bit).
+/// the zeros changes no bit). The slices put the edges of two windows (lines 2 and 3) on tile
+/// boundaries, start and end inside windows, and hold a window or none.
 #[test]
 fn line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall() {
     let grid = long_grid();
     let n = grid.len();
     let params = many_params();
-    let lbl = calculator(Options::default());
-    let full = lbl.line_jacobian_layout(&grid, &params).unwrap();
-    let (_, _, line_jac, _) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
-    for (start, end) in [
+    let nu = |l| lines().value(LineField::Nu, l);
+    let (a, b) = (window(&grid, nu(2)), window(&grid, nu(3)));
+    let slices = [
         (1, n),
         (777, n),
         (TILE - 1, n - 3),
-        (TILE + 5, 3 * TILE / 2),
-    ] {
-        let slice = &grid[start..end];
-        let (_, _, sliced, layout) = jacobian(&lbl, slice, &CONDITIONS, &[], &params).unwrap();
-        for c in 0..CONDITIONS.len() {
-            for j in 0..params.len() {
-                let whole = dense(&full, &line_jac, j, c);
-                let part = dense(&layout, &sliced, j, c);
+        (a.start - 2 * TILE, n),
+        (b.end - 4 * TILE, n),
+        (a.start + 300, b.end - 300),
+        (a.start, a.start + TILE / 2),
+    ];
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl = calculator(Options::default().with_tier(tier));
+        let (_, _, line_jac, full) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
+        assert!(line_jac.iter().all(|v| v.is_finite()), "{tier:?}");
+        for (start, end) in slices {
+            let slice = &grid[start..end];
+            let (_, _, sliced, layout) = jacobian(&lbl, slice, &CONDITIONS, &[], &params).unwrap();
+            assert!(layout.total_nnz() > 0, "{tier:?}, {start}..{end}");
+            assert!(sliced.iter().all(|v| v.is_finite()), "{tier:?}");
+            for c in 0..CONDITIONS.len() {
+                for j in 0..params.len() {
+                    let whole = dense(&full, &line_jac, j, c);
+                    let part = dense(&layout, &sliced, j, c);
+                    assert_eq!(
+                        bits(&part),
+                        bits(&whole[start..end]),
+                        "{tier:?}, {start}..{end}, c = {c}, j = {j}"
+                    );
+                }
+            }
+            let g_slice = cotangent(slice.len() * CONDITIONS.len());
+            let mut g_full = vec![0.0; n * CONDITIONS.len()];
+            for c in 0..CONDITIONS.len() {
+                g_full[c * n + start..c * n + end]
+                    .copy_from_slice(&g_slice[c * slice.len()..(c + 1) * slice.len()]);
+            }
+            let x = lbl
+                .cross_section_vjp(slice, &CONDITIONS, &g_slice, None)
+                .unwrap();
+            let y = lbl
+                .cross_section_vjp(&grid, &CONDITIONS, &g_full, None)
+                .unwrap();
+            for field in LineField::ALL {
                 assert_eq!(
-                    bits(&part),
-                    bits(&whole[start..end]),
-                    "{start}..{end}, c = {c}, j = {j}"
+                    bits(x.field(field)),
+                    bits(y.field(field)),
+                    "{tier:?}, {start}..{end}, {field:?}"
                 );
             }
-        }
-        let g_slice = cotangent(slice.len() * CONDITIONS.len());
-        let mut g_full = vec![0.0; n * CONDITIONS.len()];
-        for c in 0..CONDITIONS.len() {
-            g_full[c * n + start..c * n + end]
-                .copy_from_slice(&g_slice[c * slice.len()..(c + 1) * slice.len()]);
-        }
-        let a = lbl
-            .cross_section_vjp(slice, &CONDITIONS, &g_slice, None)
-            .unwrap();
-        let b = lbl
-            .cross_section_vjp(&grid, &CONDITIONS, &g_full, None)
-            .unwrap();
-        for field in LineField::ALL {
             assert_eq!(
-                bits(a.field(field)),
-                bits(b.field(field)),
-                "{start}..{end}, {field:?}"
+                bits(x.state()),
+                bits(y.state()),
+                "{tier:?}, {start}..{end}: state"
             );
         }
-        assert_eq!(bits(a.state()), bits(b.state()), "{start}..{end}: state");
     }
 }
 
 /// More conditions than one batch of the adjoint (130 > `MAX_BATCH` = 64: three batches):
 /// each condition's state gradient equals that of a call with that condition alone, and the
-/// field gradients equal the sum of those calls' in condition order, bitwise.
+/// field gradients equal the sum of those calls' in condition order, bitwise, on both tiers
+/// and on 8 threads.
 #[test]
 fn the_adjoint_over_many_conditions_equals_one_call_per_condition() {
     let grid = grid();
@@ -876,29 +988,110 @@ fn the_adjoint_over_many_conditions_equals_one_call_per_condition() {
         })
         .collect();
     let g = cotangent(n * conditions.len());
-    let lbl = calculator(Options::default());
-    let all = lbl.cross_section_vjp(&grid, &conditions, &g, None).unwrap();
-    let mut sums = [[0.0; 6]; LineField::COUNT];
-    for (c, condition) in conditions.iter().enumerate() {
-        let one = lbl
-            .cross_section_vjp(&grid, &[*condition], &g[c * n..(c + 1) * n], None)
+    let pool8 = pool(8);
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl = calculator(Options::default().with_tier(tier));
+        let all = lbl.cross_section_vjp(&grid, &conditions, &g, None).unwrap();
+        let threaded = lbl
+            .cross_section_vjp(&grid, &conditions, &g, Some(&pool8))
             .unwrap();
-        assert_eq!(
-            bits(one.state()),
-            bits(&all.state()[3 * c..3 * c + 3]),
-            "condition {c}"
-        );
-        for field in LineField::ALL {
-            for (s, v) in sums[field as usize].iter_mut().zip(one.field(field)) {
-                *s += v;
+        let mut sums = vec![vec![0.0; lbl.list_len()]; LineField::COUNT];
+        for (c, condition) in conditions.iter().enumerate() {
+            let one = lbl
+                .cross_section_vjp(&grid, &[*condition], &g[c * n..(c + 1) * n], None)
+                .unwrap();
+            assert_eq!(
+                bits(one.state()),
+                bits(&all.state()[3 * c..3 * c + 3]),
+                "{tier:?}, condition {c}"
+            );
+            for field in LineField::ALL {
+                for (s, v) in sums[field as usize].iter_mut().zip(one.field(field)) {
+                    *s += v;
+                }
             }
         }
+        for field in LineField::ALL {
+            let sum = &sums[field as usize];
+            assert!(sum.iter().any(|&v| v != 0.0), "{tier:?}, {field:?} is zero");
+            assert_eq!(bits(all.field(field)), bits(sum), "{tier:?}, {field:?}");
+            assert_eq!(
+                bits(threaded.field(field)),
+                bits(sum),
+                "{tier:?}, {field:?}, 8 threads"
+            );
+        }
+        assert_eq!(bits(threaded.state()), bits(all.state()), "{tier:?}");
     }
-    for field in LineField::ALL {
-        assert_eq!(
-            bits(all.field(field)),
-            bits(&sums[field as usize]),
-            "{field:?}"
-        );
+}
+
+/// σ is linear in S_ref, so scaling every S_ref by 2⁻⁷ (exact) scales every row of the line
+/// block and of σ by 2⁻⁷ and leaves the rows of ∂/∂S_ref unchanged, bitwise; and the adjoint is
+/// linear in the cotangent: for 8 g every gradient is 8 times that for g, bitwise.
+#[test]
+fn the_line_block_and_the_adjoint_are_linear() {
+    let list = lines();
+    let grid = grid();
+    let n = grid.len() * CONDITIONS.len();
+    // Parameters whose rows keep their value when S_ref scales: ∂/∂S_ref, alone or as an offset.
+    let mut entries: Vec<(LineParam, bool)> = every_field_of_every_line()
+        .into_iter()
+        .enumerate()
+        .map(|(j, p)| (p, LineField::ALL[j % LineField::COUNT] == LineField::SRef))
+        .collect();
+    entries.extend([
+        (LineParam::scale(LineField::GammaAir, 0..6), false),
+        (LineParam::offset(LineField::Nu, [0, 2, 5]), false),
+        (LineParam::scale(LineField::SRef, 0..6), false),
+        (LineParam::offset(LineField::SRef, 0..6), true),
+    ]);
+    let params: Vec<LineParam> = entries.iter().map(|(p, _)| p.clone()).collect();
+    let s_ref: Vec<f64> = list
+        .column(LineField::SRef)
+        .unwrap()
+        .iter()
+        .map(|v| v / 128.0)
+        .collect();
+    let scaled = list.with_column(LineField::SRef, s_ref).unwrap();
+    let g = cotangent(n);
+    let g8: Vec<f64> = g.iter().map(|v| 8.0 * v).collect();
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let options = Options::default().with_tier(tier).with_cutoff(CUTOFF);
+        let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
+        let small = LineByLine::new(&scaled, tips2021(), options).unwrap();
+        let (out, _, base, layout) = jacobian(&lbl, &grid, &CONDITIONS, &STATES, &params).unwrap();
+        let (out_small, _, scaled_jac, _) =
+            jacobian(&small, &grid, &CONDITIONS, &STATES, &params).unwrap();
+        assert!(base.iter().any(|&v| v != 0.0));
+        for (o, s) in out.iter().zip(&out_small) {
+            assert_eq!((o / 128.0).to_bits(), s.to_bits(), "{tier:?}: σ");
+        }
+        for (j, &(_, same)) in entries.iter().enumerate() {
+            for c in 0..CONDITIONS.len() {
+                let range = layout.value_range(j, c);
+                for (b, s) in base[range.clone()].iter().zip(&scaled_jac[range]) {
+                    let expected = if same { *b } else { b / 128.0 };
+                    assert_eq!(
+                        expected.to_bits(),
+                        s.to_bits(),
+                        "{tier:?}, j = {j}, c = {c}"
+                    );
+                }
+            }
+        }
+        let one = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
+        let eight = lbl
+            .cross_section_vjp(&grid, &CONDITIONS, &g8, None)
+            .unwrap();
+        for field in LineField::ALL {
+            let times: Vec<f64> = one.field(field).iter().map(|v| 8.0 * v).collect();
+            assert_eq!(
+                bits(eight.field(field)),
+                bits(&times),
+                "{tier:?}, {field:?}"
+            );
+        }
+        let times: Vec<f64> = one.state().iter().map(|v| 8.0 * v).collect();
+        assert_eq!(bits(eight.state()), bits(&times), "{tier:?}: state");
     }
 }

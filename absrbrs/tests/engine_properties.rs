@@ -105,6 +105,8 @@ struct Case {
     grid: Vec<f64>,
     conditions: Vec<(f64, f64, f64)>,
     cutoff: f64,
+    /// The intensity cull, `None` for no culling.
+    cull_below: Option<f64>,
     accurate: bool,
     pooled: bool,
     /// `None`: the values call. `Some`: indices into `STATES`, possibly repeated or empty.
@@ -145,6 +147,7 @@ fn case() -> impl Strategy<Value = Case> {
         grid,
         conditions,
         prop_oneof![6 => 1.0..60.0f64, 2 => magnitude(-300.0, 300.0), 1 => special()],
+        prop::option::of(magnitude(-30.0, -18.0)),
         any::<bool>(),
         any::<bool>(),
         prop::option::of(prop::collection::vec(0usize..3, 0..5)),
@@ -152,12 +155,24 @@ fn case() -> impl Strategy<Value = Case> {
         delta,
     )
         .prop_map(
-            |(lines, grid, conditions, cutoff, accurate, pooled, states, out_delta, jac_delta)| {
+            |(
+                lines,
+                grid,
+                conditions,
+                cutoff,
+                cull_below,
+                accurate,
+                pooled,
+                states,
+                out_delta,
+                jac_delta,
+            )| {
                 Case {
                     lines,
                     grid,
                     conditions,
                     cutoff,
+                    cull_below,
                     accurate,
                     pooled,
                     states,
@@ -176,7 +191,10 @@ fn exercise(case: &Case) -> Result<bool, TestCaseError> {
     } else {
         Tier::Fast
     };
-    let options = Options::default().with_tier(tier).with_cutoff(case.cutoff);
+    let options = Options::default()
+        .with_tier(tier)
+        .with_cutoff(case.cutoff)
+        .with_cull_below(case.cull_below);
     let Ok(lbl) = LineByLine::new(&case.lines, tips2021(), options) else {
         return Ok(false);
     };
@@ -344,6 +362,7 @@ proptest! {
             2..=2,
         ),
         cutoff in magnitude(-300.0, 300.0),
+        cull_below in prop::option::of(magnitude(-300.0, 300.0)),
         accurate in any::<bool>(),
     ) {
         let n = nu.len();
@@ -363,7 +382,10 @@ proptest! {
         let mut table = TabulatedPartition::new();
         table.insert(2, 1, &[1e-300, 1e300], &[1.0, 1e10]).unwrap();
         let tier = if accurate { Tier::Accurate } else { Tier::Fast };
-        let options = Options::default().with_tier(tier).with_cutoff(cutoff);
+        let options = Options::default()
+            .with_tier(tier)
+            .with_cutoff(cutoff)
+            .with_cull_below(cull_below);
         let lbl = LineByLine::new(&lines, table, options).unwrap();
         let mut grid = grid;
         grid.sort_by(f64::total_cmp);
@@ -403,7 +425,11 @@ fn line_param() -> impl Strategy<Value = LineParam> {
     let weight = prop_oneof![
         8 => -10.0..10.0f64,
         1 => mixed(-10.0..10.0f64),
-        1 => prop_oneof![Just(f64::NAN), Just(f64::INFINITY)],
+        1 => prop_oneof![
+            Just(f64::NAN),
+            Just(f64::INFINITY),
+            Just(f64::NEG_INFINITY),
+        ],
     ];
     let entries = prop::collection::btree_map((line.clone(), 0..LineField::COUNT), weight, 0..4)
         .prop_map(|m| {
@@ -419,23 +445,47 @@ fn line_param() -> impl Strategy<Value = LineParam> {
     ]
 }
 
+/// A random call of `cross_section_vjp` beside the forward call: the length of the cotangent
+/// is off by `grad_delta`, and one entry may be replaced by `inject`.
+struct Adjoint<'a> {
+    cotangent: &'a [f64],
+    grad_delta: i64,
+    inject: Option<(usize, f64)>,
+}
+
+/// What `exercise_lines` saw: whether the forward call gave `Ok` with a non-zero line block,
+/// and whether the adjoint gave `Ok` with a non-zero gradient.
+struct Reached {
+    forward: bool,
+    adjoint: bool,
+}
+
 /// Runs a random call of `cross_section_jacobian` with line parameters, then of
-/// `cross_section_vjp`. Returns whether the forward call gave `Ok` with a non-zero line block.
-/// Wrong lengths, repeated states and invalid parameters must be errors.
+/// `cross_section_vjp`. Wrong lengths, repeated states and invalid parameters must be errors
+/// in the forward call; a wrong length of the cotangent, an invalid grid or conditions and a
+/// cotangent that is not finite must be errors in the adjoint, and any other call must give
+/// `Ok`.
 fn exercise_lines(
     case: &Case,
     params: &[LineParam],
     line_delta: i64,
-    cotangent: &[f64],
-) -> Result<bool, TestCaseError> {
+    adjoint: &Adjoint,
+) -> Result<Reached, TestCaseError> {
+    let nothing = Reached {
+        forward: false,
+        adjoint: false,
+    };
     let tier = if case.accurate {
         Tier::Accurate
     } else {
         Tier::Fast
     };
-    let options = Options::default().with_tier(tier).with_cutoff(case.cutoff);
+    let options = Options::default()
+        .with_tier(tier)
+        .with_cutoff(case.cutoff)
+        .with_cull_below(case.cull_below);
     let Ok(lbl) = LineByLine::new(&case.lines, tips2021(), options) else {
-        return Ok(false);
+        return Ok(nothing);
     };
     let conditions: Vec<Condition> = case
         .conditions
@@ -479,10 +529,38 @@ fn exercise_lines(
     if wrong {
         prop_assert!(result.is_err(), "gave Ok: {:?}, {:?}", case, params);
     }
-    let mut g = cotangent.to_vec();
-    g.resize(n, 0.5);
-    let _ = lbl.cross_section_vjp(&case.grid, &conditions, &g, pool);
-    Ok(result.is_ok() && line_jac.iter().any(|&v| v != 0.0))
+    // The grid and the conditions are valid exactly when the values call accepts them.
+    let valid = lbl
+        .cross_section(&case.grid, &conditions, &mut vec![0.0; n], None)
+        .is_ok();
+    let mut g = adjoint.cotangent.to_vec();
+    g.resize(sized(n, adjoint.grad_delta), 0.5);
+    if let Some((i, v)) = adjoint.inject {
+        if !g.is_empty() {
+            let i = i % g.len();
+            g[i] = v;
+        }
+    }
+    let gradient = lbl.cross_section_vjp(&case.grid, &conditions, &g, pool);
+    let accepted = valid && g.len() == n && g.iter().all(|v| v.is_finite());
+    prop_assert_eq!(
+        gradient.is_ok(),
+        accepted,
+        "valid {}, length {} for {}: {:?}, {:?}",
+        valid,
+        g.len(),
+        n,
+        case,
+        gradient.as_ref().err()
+    );
+    let adjoint_reached = gradient.is_ok_and(|gradient| {
+        let (fields, state) = gradient.into_parts();
+        fields.iter().flatten().chain(&state).any(|&v| v != 0.0)
+    });
+    Ok(Reached {
+        forward: result.is_ok() && line_jac.iter().any(|&v| v != 0.0),
+        adjoint: adjoint_reached,
+    })
 }
 
 /// Arbitrary finite inputs with random line parameters (valid or not), buffer lengths that may
@@ -493,27 +571,59 @@ fn exercise_lines(
 fn line_derivatives_and_the_adjoint_never_panic() {
     let cases = 512;
     let mut runner = TestRunner::new(Config::with_cases(cases));
-    let reached = std::cell::Cell::new(0u32);
+    let (forward, adjoint) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
+    let cotangent = prop_oneof![
+        9 => prop::collection::vec(-1.0..1.0f64, 0..200),
+        1 => prop::collection::vec(mixed(-1.0..1.0f64), 0..200),
+    ];
+    let inject = prop_oneof![
+        8 => Just(None),
+        1 => (any::<usize>(), prop_oneof![
+            Just(f64::NAN),
+            Just(f64::INFINITY),
+            Just(f64::NEG_INFINITY),
+        ])
+        .prop_map(Some),
+    ];
     let strategy = (
         case(),
         prop::collection::vec(line_param(), 1..4),
         prop_oneof![9 => Just(0i64), 1 => -2i64..=2],
-        prop::collection::vec(mixed(-1.0..1.0f64), 0..200),
+        cotangent,
+        prop_oneof![9 => Just(0i64), 1 => -2i64..=2],
+        inject,
     );
     runner
-        .run(&strategy, |(c, params, line_delta, cotangent)| {
-            if exercise_lines(&c, &params, line_delta, &cotangent)? {
-                reached.set(reached.get() + 1);
-            }
-            Ok(())
-        })
+        .run(
+            &strategy,
+            |(c, params, line_delta, cotangent, grad_delta, inject)| {
+                let adjoint_call = Adjoint {
+                    cotangent: &cotangent,
+                    grad_delta,
+                    inject,
+                };
+                let reached = exercise_lines(&c, &params, line_delta, &adjoint_call)?;
+                forward.set(forward.get() + u32::from(reached.forward));
+                adjoint.set(adjoint.get() + u32::from(reached.adjoint));
+                Ok(())
+            },
+        )
         .unwrap();
-    let fraction = f64::from(reached.get()) / f64::from(cases);
-    println!("cases reaching the kernel with line parameters: {fraction:.3}");
-    // 0.11 to 0.17 over seven runs (the seed is random): the bound is about 5 standard
-    // deviations below.
+    let fractions = [forward.get(), adjoint.get()].map(|k| f64::from(k) / f64::from(cases));
+    println!(
+        "cases reaching the kernel with line parameters: {:.3}; with a non-zero adjoint: {:.3}",
+        fractions[0], fractions[1]
+    );
+    // 0.10 to 0.14 (forward) and 0.29 to 0.31 (adjoint) over five runs (the seed is random):
+    // the bounds are 5 or more standard deviations below.
     assert!(
-        fraction >= 0.05,
-        "only {fraction} of the cases reach the kernel"
+        fractions[0] >= 0.05,
+        "only {} of the cases reach the kernel",
+        fractions[0]
+    );
+    assert!(
+        fractions[1] >= 0.15,
+        "only {} of the cases reach the adjoint kernel",
+        fractions[1]
     );
 }
