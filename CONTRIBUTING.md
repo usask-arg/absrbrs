@@ -37,6 +37,7 @@ uv run --directory reference python -m pytest
 uv run --directory reference python -m absrbrs_reference generate   # then: git status reference/data
 uv run --directory prototypes/faddeeva python -m pytest
 uv run --directory validation python -m pytest   # Faddeeva tiers against Arb; TIPS-2021 against HAPI
+cargo +1.99.0 clippy --workspace --all-targets -- -D warnings   # the newest lints, as CI's latest stable
 uv run --extra docs sphinx-build -E -W --keep-going -b html docs docs/_build/html
 uvx --from actionlint-py==1.7.12.25 actionlint   # after changing .github/workflows
 ```

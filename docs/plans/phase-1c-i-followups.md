@@ -2,7 +2,144 @@
 
 Phase 1c-i (the profile layer and the engine, for values and the state Jacobian) follows
 `docs/specs/2026-10-14-phase-1c-i-engine-design.md`. This file records what was decided and
-measured while implementing it.
+measured while implementing it: the spec changes of the design's §6, the decisions, the
+accuracy and benchmark measurements against their targets, and what moves to phase 1c-ii and
+phase 1d ("Later phases"). The phase is complete; the theory is on
+`docs/theory/cross-sections.md`.
+
+## Spec changes (design §6)
+
+These amend `docs/specs/2026-10-14-absrbrs-design.md`:
+
+- **§5.4, window.** A line contributes to ν₀ − W ≤ ν < ν₀ + W about the unshifted ν₀ (as
+  sasktran2 and HAPI), so the window does not depend on the state; the pressure-shift margin Δ
+  is dropped.
+- **§5.4, culling.** Culling is a minimum S_ref per `LineByLine` (`Options::cull_below`), not a
+  per-(condition, line) decision. sasktran2's `cull_factor` f converts to
+  f · k_B · 10⁻⁷ · 296/max p_self.
+- **§6.4 and §7.1, pedestal.** Pedestal subtraction (`Cutoff::pedestal`, the e_θ term and G₄)
+  is deferred; `Options::cutoff` is a plain width. sasktran2's `subtract_pedestal` flag is
+  never read by its code.
+- **§7.3, line state.** Line state is computed inside each (condition, tile) task, so a line
+  spanning k tiles is computed k times; there is no per-condition line-state buffer.
+- **§8.1.** The Arb brute-force cross sections cover the pedestal-off case only. They are
+  computed at 512 bits, not the 256 of the first design text: the state derivatives of q are
+  central differences with a step of 2⁻⁸⁰, whose truncation error is about 2⁻¹⁶⁰ relative
+  (the design's §8 was corrected in Task 3).
+- **§10.2.** The Accurate-tier target (≤ 4 × Fast) moves to phase 1d.
+- **§10.2, derivatives (accepted by the maintainer, 2026-10-14).** "Values + 3 state
+  derivatives ≤ 1.5 × our own value path" conflicts with optimising the value path on its own
+  (see "Targets"). For phase 1c-i the target is: the derivative path costs at most 1.5 × the
+  values computed with the full kernel triplet, and both ratios are reported. Measured: 1.49
+  (O₂) / 1.51 (CO₂, missed) after Task 6 (denominator: `faddeeva::kernel(..).k`, point by
+  point); after Task 7, met: 1.27 (O₂) / 1.48 (CO₂) (denominator: the region loops with the
+  full triplet kept alive by `black_box`; see "Targets after Task 7" for the method and why
+  reading only `k.k` undercounts). Against the value-only path, 3.77 (O₂) / 2.97 (CO₂). Phase
+  1d keeps ≤ 1.5 × the fast (value-only) path as a goal, with sasktran2's own ratio for
+  context and the nightly SIMD option if needed.
+- **§7.1, API names.** `LineByLine::new(&lines, partition, options)` takes the partition
+  function by value (`P: PartitionFunction + 'static`), so that the calculator borrows
+  nothing. `tips2021()` is passed as is: it is a `&'static Tips2021`, a `PartitionFunction`
+  through the blanket impl for `&P`. The design's §5 example,
+  `LineByLine::new(&lines, &absrbrs::partition::tips2021(), …)`, does not compile (the
+  reference to a temporary is not `'static`); do not copy it. `Options` has public fields
+  `tier`, `cutoff` (a plain width, f64) and `cull_below`, is `#[non_exhaustive]`, and is
+  built from `Options::default()` with `with_tier`, `with_cutoff` and `with_cull_below`,
+  instead of `Options::with_cutoff(Cutoff { .. })`. The state Jacobian is
+  `cross_section_state_jacobian(grid, conditions, states, out, jac, pool)`; `Condition` has
+  fields `temperature`, `pressure` and `vmr`.
+
+## Decisions
+
+- **x = ((ν − ν₀) − Δ)/σ_D**, with the shift Δ computed directly (`state::line_shift`): with
+  (ν − ν₀′)/σ_D the rounding of ν₀′ limited the Accurate tier to 3.1e-12 against Task 3's
+  first Arb data, against 1.1e-14 with this form. On the final reference data (Task 9,
+  `LineProfile::x` temporarily changed back): 6.5e-11 against 7.8e-14. The module doc of
+  `absrbrs/src/profile/mod.rs` states the form and points to `LineProfile::x`; Tasks 6 and 7
+  kept it.
+- **Per-line constants.** (ν₀/c)√(2k_B/m) and expm1(−c₂ν₀/T_ref) are computed once per line in
+  `LineByLine::new` (`state::LineConstants`). The line-parameter Jacobian still recomputes the
+  intensity factor; that half of the phase 1b follow-up moves to phase 1c-ii, its first
+  production caller.
+- **`state::Condition` is `state::StateCondition`**; the public `Condition` is f64-only.
+- **Construction errors.** An isotopologue without a known mass is `InvalidInput` naming it;
+  a partition function that does not cover 296 K is `InvalidInput` naming the isotopologue
+  and the table's range (`PartitionFunction::temperature_range`, a new provided method). The
+  checks cover the lines kept after culling.
+- **Public trait changes** (Task 1; in the CHANGELOG, as they matter for semver before 1.0):
+  the provided method `PartitionFunction::temperature_range` (default `None`; implemented by
+  `Tips2021`, also as an inherent method, and `TabulatedPartition`), and blanket impls of
+  `PartitionFunction` for `&P` and `Arc<P>`.
+- **Error metrics of the Arb comparison** (maintainer decision, 2026-10-14; the design's
+  wording for derivatives near zero): both tiers' derivatives are measured relative to
+  max(S_θ, 10⁻³ × the row's largest S_θ), with the term scale
+  S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′|) (design §8), because the kernel specs bound
+  the errors of K_x and K_y relative to |w′|. Tolerances unchanged: 1e-12 (Accurate) and
+  1e-5 (Fast). How the metric got there:
+  - The first plan's max(|∂σ/∂θ|, 10⁻³ of the row's largest) failed on the extended reference
+    without a defect: 1.3e-11 where the terms of ∂σ/∂T cancel at 296 K, an error of 1.9e-15
+    of the terms.
+  - Task 4 (commit 620c352) first added the per-term magnitude
+    Σ|a K| + |(b + c x) K_x| + |d K_y| to that denominator on the Accurate tier (worst
+    9.11e-13) and used it alone on the Fast tier (worst 4.75e-6, at 10 Pa near the centre).
+    A per-term metric is not implied by the kernels' |w′| bound: with the dense band at the
+    zero of K_y (|x| ≈ 0.92, y ≈ 0.006) it reached 1.3e-5 on the Fast tier.
+  - Commit 2d887b9 replaced both with the |w′|-based scale (Accurate 5.1e-13, Fast 4.2e-7 on
+    a 428-point grid). The band just inside |z| = 6 (commit 13d846a, 631 points) raised the
+    Accurate worst to 8.9e-13, **a margin of only about 1.1× to 1e-12** ("Measured"). The
+    Accurate kernel's 3 < |z| < 6 identity fix and the strict two-part bound are phase 1d
+    (see "Later phases").
+- **Value-only kernel.** Every Fast-tier region is of the bitwise kind: the value-only forms
+  drop the derivative from the same arithmetic. No region needed a separate bound.
+- **`TILE` = 2048**, public as `absrbrs::TILE` (the tile-size table under "Benchmarks").
+- **Parallelism comes from the (condition, tile) tasks only**, by design: a call with one
+  condition on a grid of at most `TILE` points is one task and runs on one thread. Documented
+  on `docs/theory/cross-sections.md`.
+- **rayon** came in with the values path (Task 2) rather than with the determinism tests, so
+  that `cross_section` had its final signature from its first commit. Its dependency audit
+  (usask-foundation:dependency-audit): rayon 1.12.0 (2026-04-14, the latest), rayon-core
+  1.13.0, crossbeam-deque 0.8.8, crossbeam-epoch 0.9.21, crossbeam-utils 0.8.23 and either
+  1.19.0 (already a dev dependency through criterion, now a runtime one): 5 new crates in
+  `Cargo.lock`, all MIT OR Apache-2.0; MSRVs 1.80 (rayon, rayon-core), 1.60 to 1.61
+  (crossbeam) and 1.63 (either), all within the crate's 1.85; osv.dev lists no advisory for
+  any of them (checked twice); approved. The crates are in the wheel-notice follow-up of
+  `docs/plans/phase-1a-followups.md`. The binding's use of rayon (Task 8) adds no crate; the
+  `xarray` extra's audit is under "Task 8".
+- **`LineList::value` and `has_value` panics** (phase 1b follow-up): kept, as a documented
+  carve-out like slice indexing. An out-of-range index is a programming error, and the
+  engine only ever indexes `0..len()`.
+- **Python.** `absrbrs.engine` holds `cross_section`, `LineByLine` and `CrossSection`
+  (`absrbrs.cross_section` is the function), and the limits `MAX_CROSS_SECTION_VALUES`
+  (2²⁸ values, checked before anything is broadcast or allocated) and `MAX_THREADS` (1024).
+  The thread pools are kept in a least-recently-used cache of at most 4 pools, one per
+  thread count; `num_threads=1` runs serially, without a pool. The GIL is released for the
+  computation. User partition tables replace TIPS-2021 only for their isotopologues.
+  `xarray` is in the dev group and an optional extra, and CI tests the wheels with the
+  `xarray` extra.
+- **Phase 1a follow-ups.** `kernel_into` stays point by point (its contract allows a batched
+  form later); the profile layer evaluates region ranges itself. In the region-range path only
+  the Lorentzian loop calls `hypot`; the per-point classification, and its `hypot`, are gone.
+- **`_absrbrs.isotopologue_info`** still has no public Python wrapper: nothing in 1c-i needs
+  it.
+
+## Measured
+
+Accuracy (`ABSRBRS_REQUIRE_REFERENCE_DATA=1 cargo test --workspace -- --nocapture`, rerun at
+the close of the phase, after Tasks 6 to 8; every number is unchanged since Task 4):
+
+- **Accuracy against Arb** (`absrbrs/tests/cross_section_reference.rs`, 512-bit sums of
+  `reference/data/cross_section.jsonl`: six lines, eight conditions, 631 points): Accurate
+  values 7.8e-14 (condition 1, p = 0: the Gaussian tail), derivatives 8.9e-13 of the term
+  scale (condition 7, 260 K, 300 Pa, ∂σ/∂p, ν = 1000.006216, |x| ≈ 5.9, just inside the
+  |z| < 6 identity; a finer review sweep found 9.2e-13 at 220 K, 500 Pa) (target 1e-12):
+  **a margin of only about 1.1×.** Any kernel change must rerun
+  `accurate_state_derivatives_match_arb`; the phase 1d kernel fix removes the limit. Fast
+  values 3.9e-7 (target 1e-6), derivatives 4.2e-7 of the term scale (target 1e-5).
+- **Finite differences** (Accurate, Richardson): 3.0e-9 (target 1e-8). At integer
+  temperatures, which are TIPS-2021 nodes, the interpolant is only C¹ and the differences lose
+  their order (3e-7 at 296 K).
+- **The Faddeeva kernels** against Arb (`faddeeva_accuracy`): the Accurate kernel, untouched
+  in this phase, value 1.8e-14 and derivative 6.7e-13; the Fast kernel as under "Task 7".
 
 ## Benchmarks (`cargo bench -p absrbrs --bench engine`)
 
@@ -278,8 +415,34 @@ and 1.733 s.
 
 ## Later phases
 
-- **Phase 1d: the derivative path** (the review's recommendations, from the breakdown under
-  "Targets after Task 7"):
+### Phase 1c-ii
+
+- Line-parameter derivatives and the adjoint reuse `profile::Coefficients` and the
+  region ranges; `line_shape_line_jacobian` should reuse `line_shape`'s intensity factor (the
+  other half of the phase 1b follow-up; see "Decisions", per-line constants).
+- The adjoint's per-tile partial sums must be combined in tile order (spec §7.3).
+- **One implementation per formula** (phase 1c-ii or 1d). The value-only forms
+  (`laplace_cf_value`, `gauss_cf_value`, `fast::k` with `lorentzian_k` and `humlicek_1_k`,
+  `taylor::w`, `weideman::w`) duplicate the value arithmetic of the full forms in
+  `faddeeva/cf.rs`, `fast/mod.rs`, `fast/taylor.rs` and `fast/weideman.rs`; the bitwise tests
+  catch drift but nothing prevents it. Refactor each pair into one const-generic
+  implementation (e.g. `<const DERIVATIVE: bool>`) whose value path is the same code in both
+  instantiations, so the bitwise equality holds by construction. Not done in Task 6 because
+  Task 7 replaced these files by exact text. (`weideman::halves` already shares the E/O loop
+  between the two Weideman forms.)
+- Optional style: the engine's error messages print f64 values with `{}`, which is long for
+  extreme values (a pressure of −1e-300 Pa is printed with all its 300 decimal zeros); a
+  shorter format could be chosen when the messages are next touched.
+
+### Phase 1d
+
+- The sasktran2 speed comparison on real bands; the derivative-cost and parallel-efficiency
+  targets re-measured on an idle desktop or CI machine (see "Targets after Task 7"), and the
+  100-condition CO₂ list at 8 threads (see "Benchmarks"). The goal for the derivative path
+  is ≤ 1.5 × the fast value-only path (sasktran2's ratio for context; nightly SIMD if
+  needed). Any such measurement must keep every output of the kernel alive (`black_box`).
+- **The derivative path** (the review's recommendations, from the breakdown under
+  "Targets after Task 7": w′ is about 45% of the Jacobian's time):
   - per-region laned kernels for Humlíček region I and the Lorentzian (the far-wing regions).
     A micro-kernel gave −23% on its own; expect about −15 to −20% on the O₂ Jacobian;
   - a blocked structure-of-arrays layout for the triplets and rows: about −9% on CO₂;
@@ -293,12 +456,14 @@ and 1.733 s.
   - Tried without gain (in the plan's scratch replay of Task 7, on the derivative path):
     - pre-sliced Jacobian rows (reslicing the rows per range): 0%;
     - stack blocks of triplets before the accumulation: +10%, i.e. slower.
-
-- **Phase 1d or 1c-ii: one implementation per formula.** The value-only forms
-  (`laplace_cf_value`, `gauss_cf_value`, `fast::k` with `lorentzian_k` and `humlicek_1_k`,
-  `taylor::w`, `weideman::w`) duplicate the value arithmetic of the full forms in
-  `faddeeva/cf.rs`, `fast/mod.rs`, `fast/taylor.rs` and `fast/weideman.rs`; the bitwise tests
-  catch drift but nothing prevents it. Refactor each pair into one const-generic
-  implementation (e.g. `<const DERIVATIVE: bool>`) whose value path is the same code in both
-  instantiations, so the bitwise equality holds by construction. Not done in Task 6 because
-  Task 7 replaces these files by exact text.
+- The Accurate tier's cost (spec §10.2, now phase 1d).
+- The Accurate kernel's derivative for 3 < |z| < 6 uses the cancelling identity
+  w′ = −2zw + 2i/√π (spec §6.1 says not to); K_y loses digits there (2.4e-13 relative at
+  x ≈ −3.0, y ≈ 4.49). Replace it, for example with the continued fraction or the Weideman
+  form, or a compensated identity, together with the Accurate-cost work. Then tighten the
+  cross-section derivative check to a strict two-part bound,
+  1e-12 · max(|ref|, floor) + 64u · Σ|terms|.
+- Add points to the Arb Faddeeva grid in the Weideman region just above y = 0.01, which it
+  undersamples (see "Task 7").
+- From Task 8: the peak memory of unsorted grids in Python, and a recheck of osv.dev for
+  pandas 2.x and pytz if the oldest-numpy CI job is kept past phase 1 (see "Task 8").
