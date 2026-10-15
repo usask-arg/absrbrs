@@ -7,8 +7,8 @@
 //! one piece (not tile by tile), so the result does not depend on the tiles, the thread count or
 //! the batch and chunk sizes below: the field gradients are summed over the conditions in
 //! condition order, and each state gradient over the lines in sorted-ν₀ order, one term at a
-//! time. (This departs from the design's per-tile partial sums combined in tile order, which
-//! would make the adjoint depend on where the tiles fall; see the phase 1c-ii follow-ups.)
+//! time. This departs from the parent spec §7.3 (per-tile partial sums combined in tile order),
+//! which would make the adjoint depend on where the tiles fall; see the phase 1c-ii follow-ups.
 
 use rayon::ThreadPool;
 
@@ -16,7 +16,7 @@ use super::tile::Call;
 use super::{Condition, LineByLine, check_len, run, validate_conditions, validate_grid};
 use crate::lines::LineField;
 use crate::profile::{self, Coefficients, LineProfile};
-use crate::state::{line_shape_line_jacobian, line_shape_state_jacobian, line_shift};
+use crate::state::line_shape_jacobians;
 use crate::{Error, Result};
 
 /// The most memory, in bytes, for the contributions of one batch of conditions: the
@@ -28,8 +28,9 @@ const BATCH_BYTES: usize = 1 << 25;
 /// The most conditions of one batch.
 const MAX_BATCH: usize = 64;
 
-/// The lines of one task, a (condition, chunk of lines) pair.
-const CHUNK: usize = 64;
+/// The lines of one task, a (condition, chunk of lines) pair: small, so that a call with few
+/// lines and few conditions still has tasks for every thread. Any value gives the same result.
+const CHUNK: usize = 16;
 
 /// The contribution of one line at one condition: ∂L/∂(each field), then ∂L/∂(T, p, VMR).
 type Contribution = [f64; LineField::COUNT + 3];
@@ -67,8 +68,18 @@ impl LineGradient {
         self.state.len() / 3
     }
 
-    /// The arrays: the field gradients, indexed by `LineField as usize`, and the state
-    /// gradient, `[condition][T, p, VMR]`.
+    /// The number of lines: that of the list given to [`LineByLine::new`], culled lines
+    /// included (the length of each [`field`](Self::field)).
+    pub fn n_lines(&self) -> usize {
+        self.fields[0].len()
+    }
+
+    /// The arrays: the field gradients, indexed by `LineField as usize` (each of
+    /// [`n_lines`](Self::n_lines) values), and the state gradient, `[condition][T, p, VMR]`.
+    ///
+    /// The array has one entry per [`LineField`], so its length, `LineField::COUNT`, grows if
+    /// a field is added to [`LineField`] (a breaking change of this signature); index it with
+    /// `LineField as usize` rather than by position, or use [`field`](Self::field).
     pub fn into_parts(self) -> ([Vec<f64>; LineField::COUNT], Vec<f64>) {
         (self.fields, self.state)
     }
@@ -181,18 +192,17 @@ impl LineByLine {
                 continue;
             }
             let ratio = ratios[line.species];
-            let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
-            let (_, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
-            let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+            let j = line_shape_jacobians(&sc, &line.params, &line.constants, ratio);
+            let p = LineProfile::new(line.params.nu, j.shift, &j.q);
             let sums = profile::adjoint_sums(
                 &call.grid[window.clone()],
                 &g[window],
                 &p,
                 self.options.tier,
             );
-            let states = [dq.temperature, dq.pressure, dq.vmr];
-            for (o, d) in out.iter_mut().zip(dl.iter().chain(&states)) {
-                *o = Coefficients::new(&q, d).dot(&sums);
+            let states = [j.state.temperature, j.state.pressure, j.state.vmr];
+            for (o, d) in out.iter_mut().zip(j.line.iter().chain(&states)) {
+                *o = Coefficients::for_profile(&p, d).dot(&sums);
             }
         }
     }

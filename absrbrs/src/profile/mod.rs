@@ -109,12 +109,21 @@ pub(crate) struct Coefficients {
 impl Coefficients {
     /// The coefficients for q and its derivative `dq` with respect to θ.
     pub(crate) fn new(q: &LineShape<f64>, dq: &LineShape<f64>) -> Coefficients {
-        let inv_width = 1.0 / q.doppler_width;
+        Coefficients::from_parts(q.amplitude, 1.0 / q.doppler_width, dq)
+    }
+
+    /// [`new`](Self::new) with the A and 1/σ_D of the line's profile `p` (made from the same
+    /// q, so bitwise the same coefficients), without recomputing 1/σ_D for each θ.
+    pub(crate) fn for_profile(p: &LineProfile, dq: &LineShape<f64>) -> Coefficients {
+        Coefficients::from_parts(p.amplitude, p.inv_width, dq)
+    }
+
+    fn from_parts(amplitude: f64, inv_width: f64, dq: &LineShape<f64>) -> Coefficients {
         Coefficients {
             a: dq.amplitude,
-            b: -q.amplitude * dq.centre * inv_width,
-            c: -q.amplitude * dq.doppler_width * inv_width,
-            d: q.amplitude * dq.y,
+            b: -amplitude * dq.centre * inv_width,
+            c: -amplitude * dq.doppler_width * inv_width,
+            d: amplitude * dq.y,
         }
     }
 

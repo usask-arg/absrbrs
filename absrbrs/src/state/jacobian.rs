@@ -30,6 +30,20 @@ pub(crate) struct StateJacobian {
     pub vmr: LineShape<f64>,
 }
 
+/// q, its pressure shift and its derivatives with respect to the state and to every line
+/// field, from one evaluation of the line state ([`line_shape_jacobians`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineJacobians {
+    /// The shape quantities.
+    pub q: LineShape<f64>,
+    /// The pressure shift ν₀′ − ν₀, cm⁻¹: bitwise that of `state::line_shift`.
+    pub shift: f64,
+    /// ∂q/∂(T, p, VMR).
+    pub state: StateJacobian,
+    /// ∂q/∂(each line field), indexed by `LineField as usize`.
+    pub line: [LineShape<f64>; LineField::COUNT],
+}
+
 /// The intermediates shared by the two Jacobians.
 struct Intermediates {
     q: LineShape<f64>,
@@ -81,6 +95,12 @@ impl Intermediates {
         }
     }
 
+    /// The pressure shift ν₀′ − ν₀, with the arithmetic of `state::line_shift` (the same
+    /// operations on the same operands, so bitwise the same value).
+    fn shift(&self) -> f64 {
+        self.shift_air * self.p_air + self.delta_self * self.p_self
+    }
+
     /// ∂q from ∂A, ∂ν₀′, ∂σ_D and ∂γ_L.
     fn derivative(
         &self,
@@ -106,6 +126,47 @@ pub(crate) fn line_shape_state_jacobian(
     p: PartitionRatio,
 ) -> (LineShape<f64>, StateJacobian) {
     let im = Intermediates::new(c, l, k, p);
+    (im.q, state_jacobian(&im, c, l, p))
+}
+
+/// q and its derivatives with respect to every line field, indexed by `LineField as usize`
+/// (the engine uses [`line_shape_jacobians`]; the tests check the two agree bitwise).
+#[cfg(test)]
+pub(crate) fn line_shape_line_jacobian(
+    c: &StateCondition<f64>,
+    l: &LineParameters<f64>,
+    k: &LineConstants<f64>,
+    p: PartitionRatio,
+) -> (LineShape<f64>, [LineShape<f64>; LineField::COUNT]) {
+    let im = Intermediates::new(c, l, k, p);
+    (im.q, line_jacobian(&im, l))
+}
+
+/// [`line_shape_state_jacobian`], `line_shape_line_jacobian` (test-only) and
+/// `state::line_shift` from one evaluation of the line state: each output is bitwise that of
+/// the separate functions.
+pub(crate) fn line_shape_jacobians(
+    c: &StateCondition<f64>,
+    l: &LineParameters<f64>,
+    k: &LineConstants<f64>,
+    p: PartitionRatio,
+) -> LineJacobians {
+    let im = Intermediates::new(c, l, k, p);
+    LineJacobians {
+        q: im.q,
+        shift: im.shift(),
+        state: state_jacobian(&im, c, l, p),
+        line: line_jacobian(&im, l),
+    }
+}
+
+/// ∂q/∂(T, p, VMR) from the intermediates of q.
+fn state_jacobian(
+    im: &Intermediates,
+    c: &StateCondition<f64>,
+    l: &LineParameters<f64>,
+    p: PartitionRatio,
+) -> StateJacobian {
     let (q, t, x) = (im.q, im.t, c.vmr);
     // (u/T)/expm1(u) → 0 when expm1(u) overflows to ∞; never exp(−u)/(1 − exp(−u)).
     let dln_a_dt =
@@ -128,24 +189,18 @@ pub(crate) fn line_shape_state_jacobian(
         0.0,
         im.p_atm * (im.g_self - im.g_air),
     );
-    (
-        q,
-        StateJacobian {
-            temperature: d_temperature,
-            pressure: d_pressure,
-            vmr: d_vmr,
-        },
-    )
+    StateJacobian {
+        temperature: d_temperature,
+        pressure: d_pressure,
+        vmr: d_vmr,
+    }
 }
 
-/// q and its derivatives with respect to every line field, indexed by `LineField as usize`.
-pub(crate) fn line_shape_line_jacobian(
-    c: &StateCondition<f64>,
+/// ∂q/∂(each line field), indexed by `LineField as usize`, from the intermediates of q.
+fn line_jacobian(
+    im: &Intermediates,
     l: &LineParameters<f64>,
-    k: &LineConstants<f64>,
-    p: PartitionRatio,
-) -> (LineShape<f64>, [LineShape<f64>; LineField::COUNT]) {
-    let im = Intermediates::new(c, l, k, p);
+) -> [LineShape<f64>; LineField::COUNT] {
     let (q, t) = (im.q, im.t);
     // The amplitude per unit S_ref, from the intensity factor of A (so that S_ref = 0 works).
     let unit_amplitude = FRAC_1E4_SQRT_PI * im.intensity / q.doppler_width;
@@ -186,5 +241,5 @@ pub(crate) fn line_shape_line_jacobian(
         };
         jac[field as usize] = im.derivative(da, dc, ds, dg);
     }
-    (q, jac)
+    jac
 }

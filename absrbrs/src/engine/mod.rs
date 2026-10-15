@@ -994,8 +994,15 @@ mod tests {
             worst = worst.max(err);
         };
         for tier in [Tier::Fast, Tier::Accurate] {
-            let options = Options::default().with_tier(tier).with_cutoff(5.0);
+            // The cull drops the 10 lines with S_ref = 5e-23 (line 15 among them), so the kept
+            // lines' list indices differ from their positions.
+            let options = Options::default()
+                .with_tier(tier)
+                .with_cutoff(5.0)
+                .with_cull_below(Some(1e-22));
             let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            assert_eq!(lbl.len(), 30);
+            assert_ne!(lbl.list_index, (0..30).collect::<Vec<_>>());
             let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
             let resolved: Vec<_> = params
                 .iter()
@@ -1064,5 +1071,57 @@ mod tests {
             }
         }
         eprintln!("adjoint vs forward dot products: worst {worst:e} of the term scale");
+    }
+
+    /// More conditions than one batch of the adjoint (130 > `MAX_BATCH` = 64: three batches):
+    /// each condition's state gradient equals that of a call with that condition alone, and
+    /// the field gradients equal the sum of those calls' in condition order, bitwise.
+    #[test]
+    fn the_adjoint_over_batches_equals_one_call_per_condition() {
+        let grid = grid();
+        let n = grid.len();
+        // T ≤ 458.3 K, p ≥ 0.01 Pa, VMR ≤ 0.0325.
+        let conditions: Vec<Condition> = (0..130)
+            .map(|k| {
+                let k = f64::from(k);
+                Condition::new(
+                    200.3 + 2.0 * k,
+                    101_325.0 * (-k / 8.0).exp(),
+                    0.01 * k / 40.0,
+                )
+            })
+            .collect();
+        let g = cotangent(n * conditions.len());
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(5.0);
+            let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            let all = lbl.cross_section_vjp(&grid, &conditions, &g, None).unwrap();
+            let mut sums: [Vec<f64>; LineField::COUNT] =
+                std::array::from_fn(|_| vec![0.0; lbl.list_len()]);
+            for (c, condition) in conditions.iter().enumerate() {
+                let one = lbl
+                    .cross_section_vjp(&grid, &[*condition], &g[c * n..(c + 1) * n], None)
+                    .unwrap();
+                assert_eq!(
+                    bits(one.state()),
+                    bits(&all.state()[3 * c..3 * c + 3]),
+                    "{tier:?}, condition {c}"
+                );
+                for field in LineField::ALL {
+                    for (s, v) in sums[field as usize].iter_mut().zip(one.field(field)) {
+                        *s += v;
+                    }
+                }
+            }
+            for field in LineField::ALL {
+                assert!(all.field(field).iter().any(|&v| v != 0.0), "{field:?}");
+                assert_eq!(
+                    bits(all.field(field)),
+                    bits(&sums[field as usize]),
+                    "{tier:?}, {field:?}"
+                );
+            }
+        }
     }
 }

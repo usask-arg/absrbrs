@@ -670,6 +670,7 @@ fn the_gradient_covers_every_line_of_the_list_and_every_condition() {
         let g = vec![1.0; grid.len() * conditions.len()];
         let gradient = lbl.cross_section_vjp(grid, conditions, &g, None).unwrap();
         assert_eq!(gradient.n_conditions(), conditions.len());
+        assert_eq!(gradient.n_lines(), 6);
         assert!(gradient.state().iter().all(|&v| v == 0.0));
         for field in LineField::ALL {
             assert_eq!(gradient.field(field), [0.0; 6]);

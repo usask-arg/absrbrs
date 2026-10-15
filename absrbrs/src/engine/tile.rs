@@ -9,7 +9,7 @@ use super::{Condition, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
 use crate::profile::{self, Coefficients, LineProfile};
 use crate::state::{
-    LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape, line_shape_line_jacobian,
+    LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape, line_shape_jacobians,
     line_shape_state_jacobian, line_shift,
 };
 
@@ -348,20 +348,26 @@ impl LineByLine {
                 );
                 continue;
             }
-            let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
-            let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             targets.clear();
-            if first < t {
-                let (_, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
+            let (q, dq, p) = if first < t {
+                // One evaluation of the line state for q, its shift and both Jacobians.
+                let j = line_shape_jacobians(&sc, &line.params, &line.constants, ratio);
+                let p = LineProfile::new(line.params.nu, j.shift, &j.q);
                 for term in &terms[first..t] {
-                    let dq = combine(&dl, &layout.weights[term.weights.clone()]);
+                    let dq = combine(&j.line, &layout.weights[term.weights.clone()]);
                     let slice = lines.partition_point(|s| s.param < term.param);
                     // The value index of the window's first point in this tile.
                     let k = term.k_start + (start + window.start - term.window_start);
-                    targets.push((Coefficients::new(&q, &dq), slice, k - lines[slice].start));
+                    let c = Coefficients::for_profile(&p, &dq);
+                    targets.push((c, slice, k - lines[slice].start));
                 }
-            }
-            let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+                (j.q, j.state, p)
+            } else {
+                let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
+                let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+                (q, dq, p)
+            };
+            let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
             if targets.is_empty() {
                 // No parameter term on this line: the state path of `jacobian_task`.

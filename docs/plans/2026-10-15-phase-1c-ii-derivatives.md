@@ -13,7 +13,7 @@ This is phase 1c-ii of `docs/specs/2026-10-14-absrbrs-design.md`, as narrowed by
 **Architecture:** The line-state layer already gives ∂q/∂(every line field) (`line_shape_line_jacobian`); the profile layer already writes each line's derivative as a·K + (b + c·x)·K_x + d·K_y from one kernel triplet. This phase connects the two for line parameters, forward and adjoint.
 - **Line parameters** (`absrbrs/src/engine/params.rs`): a `LineParam` is a sparse combination Σ w₍ₗ,f₎ ∂σ/∂p₍ₗ,f₎ (single, scale, offset or combination). `LineByLine::line_jacobian_layout(grid, params)` resolves the parameters against the calculator (line indices of the original `LineList`, culled lines dropped, scale weights from the fields' values) and stores each parameter's support, the merged union of its lines' windows on the grid, as sorted index segments.
 - **Forward** (`cross_section_jacobian`): the existing (condition, tile) tasks get, besides their slices of σ and the state rows, the contiguous parts of each parameter's values that fall in their tile. Each line's kernel triplet feeds σ, the state rows (the existing arithmetic, so the state block equals `cross_section_state_jacobian` bitwise) and its line-parameter terms.
-- **Adjoint** (`absrbrs/src/engine/adjoint.rs`): tasks are (condition, chunk of 64 lines); each line's window is summed in one piece, in grid order, into G₀ = Σ g K, G₁ = Σ g K_x, G₂ = Σ g x K_x, G₃ = Σ g K_y, and ∂L/∂θ = a G₀ + b G₁ + c G₂ + d G₃ for every field and state direction. Conditions run in batches whose contributions are summed in condition order (fields) and line order (states), so the gradient is bitwise identical for any thread count, any tiling and any batch.
+- **Adjoint** (`absrbrs/src/engine/adjoint.rs`): tasks are (condition, chunk of 16 lines); each line's window is summed in one piece, in grid order, into G₀ = Σ g K, G₁ = Σ g K_x, G₂ = Σ g x K_x, G₃ = Σ g K_y, and ∂L/∂θ = a G₀ + b G₁ + c G₂ + d G₃ for every field and state direction. Conditions run in batches whose contributions are summed in condition order (fields) and line order (states), so the gradient is bitwise identical for any thread count, any tiling and any batch.
 - **Python**: `absrbrs.line_derivatives` holds the constructors, `LineJacobian` (CSC per condition, mapped to the caller's grid order) and `LineGradient`; `LineByLine.cross_section(line_derivatives=...)` and `LineByLine.vjp(...)` call the core without the GIL.
 
 **Tech Stack:**
@@ -4708,7 +4708,7 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
 The tests (design §6, "Determinism", and spec §8.3):
 - forward and adjoint bitwise identical serially and at 1, 2 and 8 threads, both tiers, on a 10-tile grid;
 - tile placement: on slices of the grid that start the tiles at other points, every point of the line block keeps its value bitwise, and the adjoint of a cotangent that is zero outside the slice equals that of the slice bitwise;
-- more conditions than a batch: the adjoint over 40 conditions equals one call per condition (states bitwise; fields bitwise equal to the per-condition gradients summed in condition order);
+- more conditions than a batch: the adjoint over 130 conditions (three batches of at most 64) equals one call per condition (states bitwise; fields bitwise equal to the per-condition gradients summed in condition order);
 - proptests: random line parameters (any kind, indices that may be out of range, weights that may be huge, zero or not finite, no entry), wrong buffer lengths and random cotangents never panic, and wrong lengths, repeated states and invalid parameters are errors; the extreme-input proptest also runs every field of every line and the adjoint.
 
 These hold by construction, so the tests should pass at once; if one fails, the engine is wrong (systematic-debugging), not the test.
@@ -4883,14 +4883,14 @@ fn line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall() {
     }
 }
 
-/// More conditions than one batch of the adjoint: each condition's state gradient equals that
-/// of a call with that condition alone, and the field gradients equal the sum of those calls'
-/// in condition order, bitwise.
+/// More conditions than one batch of the adjoint (130 > `MAX_BATCH` = 64: three batches):
+/// each condition's state gradient equals that of a call with that condition alone, and the
+/// field gradients equal the sum of those calls' in condition order, bitwise.
 #[test]
 fn the_adjoint_over_many_conditions_equals_one_call_per_condition() {
     let grid = grid();
     let n = grid.len();
-    let conditions: Vec<Condition> = (0..40)
+    let conditions: Vec<Condition> = (0..130)
         .map(|k| {
             let k = f64::from(k);
             Condition::new(
@@ -7833,7 +7833,7 @@ The field gradients are summed over the conditions; the state gradients are per 
 cost is that of one kernel triplet per (condition, line, point), like the state Jacobian,
 whatever the number of lines differentiated.
 
-**Work decomposition and determinism.** The tasks are (condition, chunk of 64 lines) pairs; each
+**Work decomposition and determinism.** The tasks are (condition, chunk of 16 lines) pairs; each
 sums every line's whole window in one piece, in grid order. The conditions run in batches (at
 most 64 conditions and 32 MiB of per-(condition, line) contributions), and after each batch the
 contributions are added one term at a time, in condition order into each line's field

@@ -18,8 +18,10 @@ mod dual;
 mod jacobian;
 mod real;
 
+#[cfg(test)]
+pub(crate) use jacobian::line_shape_line_jacobian;
 pub(crate) use jacobian::{
-    PartitionRatio, StateJacobian, line_shape_line_jacobian, line_shape_state_jacobian,
+    PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
 };
 pub(crate) use real::Real;
 
@@ -344,6 +346,27 @@ mod dual_checks {
                         let (qs, js): (_, StateJacobian) =
                             line_shape_state_jacobian(&c, &l, &consts, pr);
                         let (ql, jl) = line_shape_line_jacobian(&c, &l, &consts, pr);
+                        // The fused evaluation equals the separate ones bitwise.
+                        let fused = line_shape_jacobians(&c, &l, &consts, pr);
+                        assert_eq!(fused.shift.to_bits(), line_shift(&c, &l).to_bits());
+                        let separate = [qs, js.temperature, js.pressure, js.vmr].into_iter();
+                        let fused_all = [
+                            fused.q,
+                            fused.state.temperature,
+                            fused.state.pressure,
+                            fused.state.vmr,
+                        ];
+                        for (a, b) in fused_all
+                            .into_iter()
+                            .chain(fused.line)
+                            .zip(separate.chain(jl))
+                        {
+                            for ((what, x), (_, y)) in
+                                components(&a).into_iter().zip(components(&b))
+                            {
+                                assert_eq!(x.to_bits(), y.to_bits(), "fused {what}");
+                            }
+                        }
                         let name = format!("ν₀ = {}, T = {t}, p = {p}, VMR = {vmr}", l.nu);
                         for ((what, v), ((_, vd), ((_, vs), (_, vl)))) in
                             components(&q).into_iter().zip(
