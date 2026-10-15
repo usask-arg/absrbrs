@@ -8,8 +8,8 @@ use absrbrs::{Condition, Error, LineByLine, Options, State, TILE};
 
 /// A small synthetic list: CO₂ (molecule 2) and H₂O (molecule 1) lines near 1000 cm⁻¹, with
 /// n_self and δ_self given for some lines and absent (NaN) for others.
-fn lines() -> LineList {
-    LineList::from_columns(LineColumns {
+fn columns() -> LineColumns {
+    LineColumns {
         molecule: vec![2, 2, 1, 2, 1, 2],
         isotopologue: vec![1, 2, 1, 1, 2, 1],
         nu: vec![1000.0, 1000.3, 999.2, 1003.5, 1001.1, 1012.0],
@@ -22,8 +22,11 @@ fn lines() -> LineList {
         n_self: Some(vec![0.7, f64::NAN, 0.6, f64::NAN, 0.55, 0.7]),
         delta_self: Some(vec![f64::NAN, -0.004, -0.02, f64::NAN, f64::NAN, -0.002]),
         deltap_air: None,
-    })
-    .unwrap()
+    }
+}
+
+fn lines() -> LineList {
+    LineList::from_columns(columns()).unwrap()
 }
 
 /// `new` must fail with `InvalidInput` whose message contains `needle`.
@@ -648,13 +651,19 @@ fn pool(threads: usize) -> rayon::ThreadPool {
         .unwrap()
 }
 
-/// σ and the full Jacobian on `pool`.
+/// σ, the values returned with the Jacobian, and the full Jacobian on `pool`, as bit patterns.
+type Bits = (Vec<u64>, Vec<u64>, Vec<u64>);
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
 fn on_pool(
     lbl: &LineByLine,
     grid: &[f64],
     conditions: &[Condition],
     pool: Option<&rayon::ThreadPool>,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+) -> Bits {
     let n = grid.len() * conditions.len();
     let mut sigma = vec![f64::NAN; n];
     lbl.cross_section(grid, conditions, &mut sigma, pool)
@@ -662,7 +671,7 @@ fn on_pool(
     let (mut out, mut jac) = (vec![f64::NAN; n], vec![f64::NAN; 3 * n]);
     lbl.cross_section_state_jacobian(grid, conditions, &STATES, &mut out, &mut jac, pool)
         .unwrap();
-    (sigma, out, jac)
+    (bits(&sigma), bits(&out), bits(&jac))
 }
 
 /// 20 000 points (10 tiles) from 985 to 1020 cm⁻¹.
@@ -687,45 +696,97 @@ fn results_are_bitwise_identical_for_any_thread_count() {
         let serial = on_pool(&lbl, &grid, &CONDITIONS, None);
         for threads in [1, 2, 8] {
             let parallel = on_pool(&lbl, &grid, &CONDITIONS, Some(&pool(threads)));
-            assert!(parallel == serial, "{tier:?}, {threads} threads");
+            assert_eq!(parallel, serial, "{tier:?}, {threads} threads");
         }
     }
 }
 
+/// The base lines plus two CO₂ lines whose window edges fall exactly on grid points that
+/// start a tile in some of the slices below: ν₀ − W is the grid point `lower` (included) and
+/// ν₀ + W the grid point `upper` (excluded).
+fn lines_with_edges(grid: &[f64], w: f64, lower: usize, upper: usize) -> LineList {
+    // The ν₀ whose f64 shift by `sign * w` lands exactly on `target`.
+    let centre = |target: f64, sign: f64| {
+        let mut nu = target - sign * w;
+        for _ in 0..64 {
+            if nu + sign * w == target {
+                return nu;
+            }
+            nu = if nu + sign * w < target {
+                f64::from_bits(nu.to_bits() + 1)
+            } else {
+                f64::from_bits(nu.to_bits() - 1)
+            };
+        }
+        panic!("no centre for {target}");
+    };
+    let mut c = columns();
+    for nu in [centre(grid[lower], -1.0), centre(grid[upper], 1.0)] {
+        c.molecule.push(2);
+        c.isotopologue.push(1);
+        c.nu.push(nu);
+        c.s_ref.push(2e-20);
+        c.e_lower.push(200.0);
+        c.gamma_air.push(0.07);
+        c.gamma_self.push(0.09);
+        c.n_air.push(0.75);
+        c.delta_air.push(-0.002);
+        if let Some(v) = c.n_self.as_mut() {
+            v.push(f64::NAN);
+        }
+        if let Some(v) = c.delta_self.as_mut() {
+            v.push(f64::NAN);
+        }
+    }
+    LineList::from_columns(c).unwrap()
+}
+
 /// The tiles start at different grid points when the grid starts elsewhere; every point keeps
-/// its value bitwise.
+/// its value bitwise. Both tiers, and a cutoff of 3 cm⁻¹ that puts many window edges inside
+/// tiles; two lines have a window edge exactly on a tile boundary of one of the slices.
 #[test]
 fn results_do_not_depend_on_where_the_tiles_fall() {
     let grid = long_grid();
-    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
-    let (sigma, _, jac) = on_pool(&lbl, &grid, &CONDITIONS, None);
     let n = grid.len();
-    for (start, end) in [
+    let slices = [
         (1, n),
         (777, n),
         (TILE - 1, n),
         (TILE + 5, n - 3),
         (0, 3 * TILE / 2),
+    ];
+    for (tier, cutoff) in [
+        (Tier::Fast, 25.0),
+        (Tier::Accurate, 25.0),
+        (Tier::Fast, 3.0),
     ] {
-        let part = &grid[start..end];
-        let m = part.len();
-        let (s, _, j) = on_pool(&lbl, part, &CONDITIONS, Some(&pool(2)));
-        for c in 0..CONDITIONS.len() {
-            assert_eq!(
-                s[c * m..(c + 1) * m],
-                sigma[c * n + start..c * n + end],
-                "σ, {start}"
-            );
-            for k in 0..3 {
-                let (row, full) = (
-                    (k * CONDITIONS.len() + c) * m,
-                    (k * CONDITIONS.len() + c) * n,
-                );
+        // Tile starts of the slices (TILE + 5) and (TILE - 1), two tiles in.
+        let list = lines_with_edges(&grid, cutoff, 2 * TILE + 5, 2 * TILE - 1);
+        let options = Options::default().with_tier(tier).with_cutoff(cutoff);
+        let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
+        let (sigma, _, jac) = on_pool(&lbl, &grid, &CONDITIONS, None);
+        for (start, end) in slices {
+            let m = end - start;
+            let (s, o, j) = on_pool(&lbl, &grid[start..end], &CONDITIONS, Some(&pool(2)));
+            for c in 0..CONDITIONS.len() {
+                let at = |v: &[u64], len: usize, row: usize, lo: usize| {
+                    v[row * len + lo..][..m].to_vec()
+                };
+                let ctx = format!("{tier:?} W={cutoff} {start}..{end} c={c}");
+                assert_eq!(at(&s, m, c, 0), at(&sigma, n, c, start), "σ, {ctx}");
                 assert_eq!(
-                    j[row..row + m],
-                    jac[full + start..full + end],
-                    "∂σ, {start}"
+                    at(&o, m, c, 0),
+                    at(&sigma, n, c, start),
+                    "σ from jacobian call, {ctx}"
                 );
+                for k in 0..3 {
+                    let row = k * CONDITIONS.len() + c;
+                    assert_eq!(
+                        at(&j, m, row, 0),
+                        at(&jac, n, row, start),
+                        "∂σ, k={k}, {ctx}"
+                    );
+                }
             }
         }
     }

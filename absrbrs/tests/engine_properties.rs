@@ -6,8 +6,10 @@ use absrbrs::lines::{LineColumns, LineField, LineList};
 use absrbrs::partition::{TabulatedPartition, tips2021};
 use absrbrs::{Condition, LineByLine, Options, State};
 use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use std::sync::OnceLock;
 
-/// A double of either sign with a magnitude spread over the decades 10^lo to 10^hi.
+/// A positive double with a magnitude spread over the decades 10^lo to 10^hi.
 fn magnitude(lo: f64, hi: f64) -> impl Strategy<Value = f64> {
     (lo..hi).prop_map(|e: f64| 10f64.powf(e))
 }
@@ -58,13 +60,191 @@ fn condition() -> impl Strategy<Value = Condition> {
     (100.0..1000.0f64, 0.0..2e5f64, 0.0..=1.0f64).prop_map(|(t, p, x)| Condition::new(t, p, x))
 }
 
+/// A magnitude 10^lo to 10^hi with either sign.
+fn signed_magnitude(lo: f64, hi: f64) -> impl Strategy<Value = f64> {
+    (magnitude(lo, hi), any::<bool>()).prop_map(|(m, neg)| if neg { -m } else { m })
+}
+
+/// Finite specials that sit on the edges of the valid ranges.
+fn special() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        Just(0.0),
+        Just(-0.0),
+        Just(1.0),
+        Just(f64::MIN_POSITIVE),
+        Just(f64::MAX),
+        Just(-f64::MAX),
+    ]
+}
+
+/// Mostly `physical`, sometimes a huge finite value, sometimes a special.
+fn mixed(physical: impl Strategy<Value = f64> + 'static) -> impl Strategy<Value = f64> {
+    prop_oneof![
+        10 => physical,
+        1 => signed_magnitude(-300.0, 300.0),
+        1 => special(),
+    ]
+}
+
+fn pool2() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap()
+    })
+}
+
 const STATES: [State; 3] = [State::Temperature, State::Pressure, State::Vmr];
+
+/// A random call: any finite inputs, buffer lengths that may be off, any state list.
+#[derive(Debug)]
+struct Case {
+    lines: LineList,
+    grid: Vec<f64>,
+    conditions: Vec<(f64, f64, f64)>,
+    cutoff: f64,
+    accurate: bool,
+    pooled: bool,
+    /// `None`: the values call. `Some`: indices into `STATES`, possibly repeated or empty.
+    states: Option<Vec<usize>>,
+    out_delta: i64,
+    jac_delta: i64,
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    let grid = (
+        prop_oneof![
+            5 => prop::collection::vec(880.0..1120.0f64, 0..40),
+            3 => prop::collection::vec(mixed(880.0..1120.0f64), 0..40),
+        ],
+        prop_oneof![4 => Just(true), 1 => Just(false)],
+    )
+        .prop_map(|(mut g, sorted)| {
+            if sorted {
+                g.sort_by(f64::total_cmp);
+                g.dedup();
+            }
+            g
+        });
+    let conditions = prop_oneof![
+        5 => prop::collection::vec((100.0..1000.0f64, 0.0..2e5f64, 0.0..=1.0f64), 1..4),
+        3 => prop::collection::vec(
+            (
+                mixed(100.0..1000.0f64),
+                mixed(0.0..2e5f64),
+                mixed(0.0..=1.0f64),
+            ),
+            0..4,
+        ),
+    ];
+    let delta = prop_oneof![9 => Just(0i64), 1 => -2i64..=2];
+    (
+        lines(),
+        grid,
+        conditions,
+        prop_oneof![6 => 1.0..60.0f64, 2 => magnitude(-300.0, 300.0), 1 => special()],
+        any::<bool>(),
+        any::<bool>(),
+        prop::option::of(prop::collection::vec(0usize..3, 0..5)),
+        delta.clone(),
+        delta,
+    )
+        .prop_map(
+            |(lines, grid, conditions, cutoff, accurate, pooled, states, out_delta, jac_delta)| {
+                Case {
+                    lines,
+                    grid,
+                    conditions,
+                    cutoff,
+                    accurate,
+                    pooled,
+                    states,
+                    out_delta,
+                    jac_delta,
+                }
+            },
+        )
+}
+
+/// Runs one call. Returns whether it gave `Ok` with a non-zero output. Wrong buffer lengths and
+/// repeated states must be errors.
+fn exercise(case: &Case) -> Result<bool, TestCaseError> {
+    let tier = if case.accurate {
+        Tier::Accurate
+    } else {
+        Tier::Fast
+    };
+    let options = Options::default().with_tier(tier).with_cutoff(case.cutoff);
+    let Ok(lbl) = LineByLine::new(&case.lines, tips2021(), options) else {
+        return Ok(false);
+    };
+    let conditions: Vec<Condition> = case
+        .conditions
+        .iter()
+        .map(|&(t, p, x)| Condition::new(t, p, x))
+        .collect();
+    let pool = case.pooled.then(pool2);
+    let n = case.grid.len() * conditions.len();
+    let sized = |len: usize, delta: i64| {
+        let len = i64::try_from(len).unwrap() + delta;
+        usize::try_from(len.max(0)).unwrap()
+    };
+    let out_len = sized(n, case.out_delta);
+    let mut out = vec![0.0; out_len];
+    let (result, wrong, nonzero) = match &case.states {
+        None => {
+            let r = lbl.cross_section(&case.grid, &conditions, &mut out, pool);
+            let wrong = out_len != n;
+            (r, wrong, out.iter().any(|&v| v != 0.0))
+        }
+        Some(indices) => {
+            let states: Vec<State> = indices.iter().map(|&i| STATES[i]).collect();
+            let jac_len = sized(n * states.len(), case.jac_delta);
+            let mut jac = vec![0.0; jac_len];
+            let r = lbl.cross_section_state_jacobian(
+                &case.grid,
+                &conditions,
+                &states,
+                &mut out,
+                &mut jac,
+                pool,
+            );
+            let mut distinct = indices.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let wrong =
+                out_len != n || jac_len != n * states.len() || distinct.len() != indices.len();
+            (r, wrong, jac.iter().chain(&out).any(|&v| v != 0.0))
+        }
+    };
+    if wrong {
+        prop_assert!(
+            result.is_err(),
+            "wrong lengths or repeated states gave Ok: {:?}",
+            case
+        );
+    }
+    Ok(result.is_ok() && nonzero)
+}
+
+/// Rounding bound for the linearity test. Scaling S_ref by s rounds it once and the product
+/// `b * s` rounds once more; each of the at most `lines` positive terms at a point is computed
+/// with a handful of roundings that differ between the two runs (at most 2 ε of relative
+/// difference per term, counting both runs), and the two sums of `lines` positive terms differ
+/// by at most 2 (lines - 1) ε/2 in addition. Every term is positive, so the sum is within
+/// `(2 lines + 4) ε` of `b * s` relative to `b * s` itself.
+fn linearity_bound(lines: usize) -> f64 {
+    (2 * lines + 4) as f64 * f64::EPSILON
+}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
-    /// σ(s·S_ref) = s·σ(S_ref): exactly for a power of two, to rounding otherwise (every term
-    /// is positive, so the bound is relative at each point).
+    /// σ(s·S_ref) = s·σ(S_ref): exactly for a power of two (σ and its Jacobian rows), to the
+    /// derived rounding bound otherwise (every term is positive, so the bound is relative at
+    /// each point).
     #[test]
     fn values_are_linear_in_s_ref(
         lines in lines(),
@@ -72,61 +252,80 @@ proptest! {
         conditions in prop::collection::vec(condition(), 1..4),
         scale in 1e-3..1e3f64,
         power in -20i32..20,
+        accurate in any::<bool>(),
     ) {
-        let lbl = LineByLine::new(&lines, tips2021(), Options::default()).unwrap();
+        let tier = if accurate { Tier::Accurate } else { Tier::Fast };
+        let options = Options::default().with_tier(tier);
+        let lbl = LineByLine::new(&lines, tips2021(), options).unwrap();
         let n = grid.len() * conditions.len();
-        let mut base = vec![0.0; n];
+        let (mut base, mut base_jac) = (vec![0.0; n], vec![0.0; 3 * n]);
         lbl.cross_section(&grid, &conditions, &mut base, None).unwrap();
+        let mut scratch = vec![0.0; n];
+        lbl.cross_section_state_jacobian(
+            &grid, &conditions, &STATES, &mut scratch, &mut base_jac, None,
+        ).unwrap();
         let s_ref = lines.column(LineField::SRef).unwrap();
         for (s, exact) in [(scale, false), (2f64.powi(power), true)] {
             let scaled = lines.with_column(LineField::SRef, s_ref.iter().map(|v| v * s).collect())
                 .unwrap();
-            let lbl = LineByLine::new(&scaled, tips2021(), Options::default()).unwrap();
+            let lbl = LineByLine::new(&scaled, tips2021(), options).unwrap();
             let mut out = vec![0.0; n];
             lbl.cross_section(&grid, &conditions, &mut out, None).unwrap();
+            let bound = linearity_bound(lines.len());
             for (o, b) in out.iter().zip(&base) {
                 if exact {
                     prop_assert_eq!(*o, b * s);
                 } else {
-                    prop_assert!((o - b * s).abs() <= 1e-13 * b * s, "{} vs {}", o, b * s);
+                    prop_assert!((o - b * s).abs() <= bound * b * s, "{} vs {}", o, b * s);
+                }
+            }
+            if exact {
+                let mut jac = vec![0.0; 3 * n];
+                lbl.cross_section_state_jacobian(
+                    &grid, &conditions, &STATES, &mut scratch, &mut jac, None,
+                ).unwrap();
+                for (o, b) in jac.iter().zip(&base_jac) {
+                    prop_assert_eq!(*o, b * s);
                 }
             }
         }
     }
+}
 
-    /// Arbitrary finite inputs, valid or not, give results or errors, never a panic.
-    #[test]
-    fn finite_inputs_never_panic(
-        lines in lines(),
-        grid in prop::collection::vec(-1e300..1e300f64, 0..40),
-        conditions in prop::collection::vec(
-            (-1e300..1e300f64, -1e300..1e300f64, -2.0..2.0f64), 0..4
-        ),
-        cutoff in magnitude(-300.0, 300.0),
-        accurate in any::<bool>(),
-        sorted in any::<bool>(),
-    ) {
-        let mut grid = grid;
-        if sorted {
-            grid.sort_by(f64::total_cmp);
-            grid.dedup();
-        }
-        let tier = if accurate { Tier::Accurate } else { Tier::Fast };
-        let options = Options::default().with_tier(tier).with_cutoff(cutoff);
-        let Ok(lbl) = LineByLine::new(&lines, tips2021(), options) else {
-            return Ok(());
-        };
-        let conditions: Vec<Condition> =
-            conditions.into_iter().map(|(t, p, x)| Condition::new(t, p, x)).collect();
-        let n = grid.len() * conditions.len();
-        let (mut out, mut jac) = (vec![0.0; n], vec![0.0; 3 * n]);
-        let _ = lbl.cross_section(&grid, &conditions, &mut out, None);
-        let _ = lbl.cross_section_state_jacobian(&grid, &conditions, &STATES, &mut out, &mut jac, None);
-    }
+/// Arbitrary finite inputs, valid or not, with wrong buffer lengths, repeated states, both
+/// tiers and both pool kinds, give results or errors, never a panic. Over the run a
+/// meaningful fraction of the cases must reach the kernel (`Ok` with a non-zero output).
+#[test]
+fn finite_inputs_never_panic() {
+    let cases = 512;
+    let mut runner = TestRunner::new(Config::with_cases(cases));
+    let reached = std::cell::Cell::new(0u32);
+    runner
+        .run(&case(), |c| {
+            if exercise(&c)? {
+                reached.set(reached.get() + 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let fraction = f64::from(reached.get()) / f64::from(cases);
+    println!(
+        "cases reaching the kernel with non-zero output: {:.3}",
+        fraction
+    );
+    assert!(
+        fraction >= 0.2,
+        "only {fraction} of the cases reach the kernel"
+    );
+}
 
-    /// Valid but extreme inputs (lines anywhere from 10⁻³⁰⁰ to 10³⁰⁰ cm⁻¹, any temperature,
-    /// pressure and cutoff, with a partition table that covers every temperature) never panic:
-    /// the results may overflow to ∞ or NaN, but the call returns.
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// Valid but extreme inputs (lines anywhere from 10⁻³⁰⁰ to 10³⁰⁰ cm⁻¹, grids on both sides
+    /// of zero, two conditions with any temperature and pressure (including p = 0), any
+    /// cutoff, with a partition table that covers every temperature) never panic: the results
+    /// may overflow to ∞ or NaN, but the call returns.
     #[test]
     fn extreme_valid_inputs_never_panic(
         nu in prop::collection::vec(magnitude(-300.0, 300.0), 1..6),
@@ -134,10 +333,15 @@ proptest! {
         widths in (magnitude(-300.0, 300.0), magnitude(-300.0, 300.0)),
         n_air in -5.0..5.0f64,
         delta_air in -1e10..1e10f64,
-        grid in prop::collection::vec(magnitude(-300.0, 300.0), 1..30),
-        t in magnitude(-300.0, 300.0),
-        p in magnitude(-300.0, 300.0),
-        vmr in 0.0..=1.0f64,
+        grid in prop::collection::vec(signed_magnitude(-300.0, 300.0), 1..30),
+        conditions in prop::collection::vec(
+            (
+                magnitude(-300.0, 300.0),
+                prop_oneof![Just(0.0), magnitude(-300.0, 300.0)],
+                prop_oneof![Just(0.0), Just(1.0), 0.0..=1.0f64],
+            ),
+            2..=2,
+        ),
         cutoff in magnitude(-300.0, 300.0),
         accurate in any::<bool>(),
     ) {
@@ -163,8 +367,9 @@ proptest! {
         let mut grid = grid;
         grid.sort_by(f64::total_cmp);
         grid.dedup();
-        let conditions = [Condition::new(t, p, vmr)];
-        let m = grid.len();
+        let conditions: Vec<Condition> =
+            conditions.into_iter().map(|(t, p, x)| Condition::new(t, p, x)).collect();
+        let m = grid.len() * conditions.len();
         let (mut out, mut jac) = (vec![0.0; m], vec![0.0; 3 * m]);
         lbl.cross_section(&grid, &conditions, &mut out, None).unwrap();
         lbl.cross_section_state_jacobian(&grid, &conditions, &STATES, &mut out, &mut jac, None)
