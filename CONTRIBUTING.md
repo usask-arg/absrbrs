@@ -41,7 +41,9 @@ uv run --extra docs sphinx-build -E -W --keep-going -b html docs docs/_build/htm
 uvx --from actionlint-py==1.7.12.25 actionlint   # after changing .github/workflows
 ```
 
-Wall-clock benchmarks of the Faddeeva kernels: `cargo bench -p absrbrs --bench faddeeva`.
+Wall-clock benchmarks of the Faddeeva kernels: `cargo bench -p absrbrs --bench faddeeva`. Of the
+engine on the spec §10.1 workload (about 15 minutes, on an idle machine):
+`cargo bench -p absrbrs --bench engine`; see `docs/plans/phase-1c-i-followups.md` for the protocol.
 
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`

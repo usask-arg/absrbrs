@@ -41,10 +41,11 @@ impl LineProfile {
 }
 
 /// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
-/// length: the line's window within a tile).
+/// length: the line's window within a tile). The value-only kernel equals the full kernel's K
+/// bitwise, so these values equal those of [`add_values_and_derivatives`].
 pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
     for (o, &nu) in out.iter_mut().zip(grid) {
-        *o += p.amplitude * faddeeva::kernel(p.x(nu), p.y, tier).k;
+        *o += p.amplitude * faddeeva::kernel_value(p.x(nu), p.y, tier);
     }
 }
 

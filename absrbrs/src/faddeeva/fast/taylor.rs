@@ -35,3 +35,21 @@ pub(crate) fn w_and_derivative(x: f64, y: f64) -> (Complex64, Complex64) {
     let k_y = (Complex64::new(0.0, 1.0) * d_y).re;
     (w, Complex64::new(k_x, -k_y))
 }
+
+/// The value w of [`w_and_derivative`] alone, with the same arithmetic (so bitwise equal).
+pub(crate) fn w(x: f64, y: f64) -> Complex64 {
+    let mut d = [Complex64::new(0.0, 0.0); ORDER + 1];
+    d[0] = Complex64::new((-x * x).exp(), accurate::w_im(x));
+    d[1] = -2.0 * x * d[0] + Complex64::new(0.0, 2.0 * FRAC_1_SQRT_PI);
+    for k in 1..ORDER {
+        d[k + 1] = -2.0 * x * d[k] - 2.0 * k as f64 * d[k - 1];
+    }
+    let iy = Complex64::new(0.0, y);
+    let mut w = Complex64::new(0.0, 0.0);
+    let mut c = Complex64::new(1.0, 0.0); // (iy)ᵏ/k!
+    for (k, &dk) in d.iter().enumerate() {
+        w += c * dk;
+        c = c * iy / (k + 1) as f64;
+    }
+    w
+}

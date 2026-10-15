@@ -56,6 +56,18 @@ pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
     (w, dw)
 }
 
+/// The value w of [`w_and_derivative`] alone, with the same arithmetic (so bitwise equal).
+pub(crate) fn w(z: Complex64) -> Complex64 {
+    let inv = (L - I * z).inv();
+    let big_z = (L + I * z) * inv;
+    let mut p = Complex64::new(A[0], 0.0);
+    for &a in &A[1..] {
+        p = p * big_z + a;
+    }
+    let inv2 = inv * inv;
+    2.0 * p * inv2 + FRAC_1_SQRT_PI * inv
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

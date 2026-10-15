@@ -184,3 +184,65 @@ fn kernel_into_rejects_mismatched_lengths() {
     );
     assert!(matches!(err, Err(absrbrs::Error::InvalidInput(_))));
 }
+
+/// `kernel_value` and `kernel(…).k` agree bitwise at (x, y), or are both NaN.
+fn same_value(x: f64, y: f64) {
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let (v, k) = (
+            faddeeva::kernel_value(x, y, tier),
+            faddeeva::kernel(x, y, tier).k,
+        );
+        assert!(
+            v.to_bits() == k.to_bits() || (v.is_nan() && k.is_nan()),
+            "({x}, {y}), {tier:?}: {v:e} vs {k:e}"
+        );
+    }
+}
+
+#[test]
+fn kernel_value_equals_the_kernel_bitwise() {
+    // The Arb grid (both signs of x), and both sides of every Fast-tier region edge.
+    for r in load("faddeeva.jsonl") {
+        let y = r.input_f64("y");
+        for x in r.input_f64s("x") {
+            same_value(x, y);
+            same_value(-x, y);
+        }
+    }
+    let next =
+        |v: f64, up: bool| f64::from_bits(if up { v.to_bits() + 1 } else { v.to_bits() - 1 });
+    for edge in [6.0, 8.0, 9.0, 15.0, 27.0, 50.0, 1750.0] {
+        for y in [0.0, 1e-3, 0.01, next(0.01, true), 0.5, 3.0] {
+            let x = (edge * edge - y * y).max(0.0).sqrt();
+            for x in [next(x, false), x, next(x, true), edge] {
+                same_value(x, y);
+            }
+        }
+    }
+    for (x, y) in [
+        (0.0, 0.0),
+        (-0.0, 1.0),
+        (2.0, -0.0),
+        (1.0, -1e-300),
+        (1.0, f64::NAN),
+    ] {
+        same_value(x, y);
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(4096))]
+
+    /// Random points over the validated domain, |x| ≤ 10⁸ and y ≤ 10⁶ (with y = 0).
+    #[test]
+    fn kernel_value_equals_the_kernel_at_random_points(
+        ex in -8.0..8.0f64,
+        negative in proptest::bool::ANY,
+        ey in -30.0..6.0f64,
+        zero_y in proptest::bool::weighted(0.1),
+    ) {
+        let x = if negative { -(10f64.powf(ex)) } else { 10f64.powf(ex) };
+        let y = if zero_y { 0.0 } else { 10f64.powf(ey) };
+        same_value(x, y);
+    }
+}

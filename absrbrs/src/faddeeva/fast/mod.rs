@@ -6,7 +6,7 @@ mod weideman;
 use num_complex::Complex64;
 
 use super::FRAC_1_SQRT_PI;
-use super::cf::{gauss_cf, laplace_cf};
+use super::cf::{gauss_cf, gauss_cf_value, laplace_cf, laplace_cf_value};
 
 /// Near-axis threshold: y ≤ Y_NEAR_AXIS selects the Gauss continued fraction or the Taylor series.
 pub(crate) const Y_NEAR_AXIS: f64 = 0.01;
@@ -88,6 +88,38 @@ pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
         Region::Taylor3 => taylor::w_and_derivative(x, y),
         Region::Weideman24 => weideman::w_and_derivative(z),
     }
+}
+
+/// K = Re w for Re z ≥ 0 and Im z ≥ 0, without the derivative. Each region uses the
+/// arithmetic of [`w_and_derivative`] for the value, so the result is bitwise equal to its
+/// Re w (the value-only kernel of the phase 1c-i design: every region is of the bitwise kind).
+pub(crate) fn k(x: f64, y: f64) -> f64 {
+    let z = Complex64::new(x, y);
+    let (region, r) = region(x, y);
+    match region {
+        Region::GaussCf5 => gauss_cf_value(z, 5).re,
+        Region::Lorentzian => lorentzian_k(y, r),
+        Region::Humlicek1 => humlicek_1_k(x, y),
+        Region::Cf2 => laplace_cf_value(z, 2).re,
+        Region::Cf3 => laplace_cf_value(z, 3).re,
+        Region::Cf4 => laplace_cf_value(z, 4).re,
+        Region::Taylor3 => taylor::w(x, y).re,
+        Region::Weideman24 => weideman::w(z).re,
+    }
+}
+
+/// Re w of [`lorentzian`]: (y/r)·(1/(√π r)).
+fn lorentzian_k(y: f64, r: f64) -> f64 {
+    (y / r) * (FRAC_1_SQRT_PI / r)
+}
+
+/// Re w of [`humlicek_1`]: y(x² + y² + ½)/(√π |D|²).
+fn humlicek_1_k(x: f64, y: f64) -> f64 {
+    let r2 = x * x + y * y;
+    let a = (x - y) * (x + y) - 0.5;
+    let b = 2.0 * x * y;
+    let d2 = a * a + b * b;
+    y * (r2 + 0.5) * (FRAC_1_SQRT_PI / d2)
 }
 
 /// Depth 0: w = i/(√π z), w′ = −i/(√π z²). With r = |z|, c = x/r and s = y/r:
