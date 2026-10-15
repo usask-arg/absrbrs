@@ -124,6 +124,19 @@ impl Coefficients {
     pub(crate) fn term(&self, x: f64, k: faddeeva::Kernel) -> f64 {
         self.a * k.k + (self.b + self.c * x) * k.k_x + self.d * k.k_y
     }
+
+    /// The size of [`term`](Self::term)'s terms, |a·K| + |(b + c·x)·K_x| + |d·K_y|: the scale of
+    /// its rounding errors, for the tests.
+    #[cfg(test)]
+    pub(crate) fn magnitude(&self, x: f64, k: faddeeva::Kernel) -> f64 {
+        (self.a * k.k).abs() + ((self.b + self.c * x) * k.k_x).abs() + (self.d * k.k_y).abs()
+    }
+
+    /// The line's gᵀ ∂σ/∂θ from its adjoint sums G ([`adjoint_sums`]): a·G₀ + b·G₁ + c·G₂ +
+    /// d·G₃.
+    pub(crate) fn dot(&self, g: &[f64; 4]) -> f64 {
+        self.a * g[0] + self.b * g[1] + self.c * g[2] + self.d * g[3]
+    }
 }
 
 /// Calls `f(i, xᵢ, triplet)` at each grid point `grid[i]` of a line's window, in order. The
@@ -144,6 +157,21 @@ pub(crate) fn for_each_triplet(
         let xs = grid[range].iter().map(|&nu| p.x(nu));
         fast::triplets_in_region(region, y, xs, |i, x, k| f(start + i, x, k));
     });
+}
+
+/// The adjoint sums of one line over the grid points `grid` of its window with the weights `g`
+/// (spec §6.4; `g` has the length of `grid`): G₀ = Σ gᵢ K, G₁ = Σ gᵢ K_x, G₂ = Σ gᵢ xᵢ K_x and
+/// G₃ = Σ gᵢ K_y, each summed in grid order, with the triplets of [`for_each_triplet`].
+pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4] {
+    let mut sums = [0.0; 4];
+    for_each_triplet(grid, p, tier, |i, x, k| {
+        let gi = g[i];
+        sums[0] += gi * k.k;
+        sums[1] += gi * k.k_x;
+        sums[2] += gi * x * k.k_x;
+        sums[3] += gi * k.k_y;
+    });
+    sums
 }
 
 /// [`for_each_triplet`], point by point with `faddeeva::kernel`.

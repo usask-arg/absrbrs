@@ -16,6 +16,7 @@ mod state;
 mod test_data;
 
 pub use engine::{
-    Condition, Derivatives, LineByLine, LineJacobianLayout, LineParam, Options, State, TILE,
+    Condition, Derivatives, LineByLine, LineGradient, LineJacobianLayout, LineParam, Options,
+    State, TILE,
 };
 pub use error::{Error, Result};

@@ -197,7 +197,7 @@ impl LineByLine {
     }
 
     /// The line-state input of condition `c`, and its partition ratios by species.
-    fn condition<'a>(
+    pub(super) fn condition<'a>(
         &self,
         call: &'a Call<'_>,
         c: usize,

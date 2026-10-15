@@ -1,6 +1,7 @@
-//! Line-parameter derivatives through the public API: the layout of the line block, the
-//! validation of the parameters, the forward block against the state Jacobian and against
-//! itself, and every field against Richardson-extrapolated finite differences.
+//! Line-parameter derivatives and the adjoint through the public API: the layout of the line
+//! block, the validation of the parameters, the forward block against the state Jacobian and
+//! against itself, every field against Richardson-extrapolated finite differences, and the
+//! adjoint against the forward block.
 
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineField, LineList};
@@ -587,4 +588,140 @@ fn every_field_matches_richardson_finite_differences() {
         "line fields vs Richardson differences: worst {:e} at {}",
         worst.0, worst.1
     );
+}
+
+/// A cotangent that is 1 at one (condition, point) and 0 elsewhere picks that point out of the
+/// forward derivatives: the gradient of every field of every line, and of every state
+/// direction, equals the forward value there, to rounding (the adjoint sums a·G₀ + b·G₁ +
+/// c·G₂ + d·G₃, the forward a·K + (b + c·x)·K_x + d·K_y).
+#[test]
+fn a_unit_cotangent_picks_one_point_of_the_forward_derivatives() {
+    let grid = grid();
+    let n = grid.len();
+    let params = every_field_of_every_line();
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl = calculator(Options::default().with_tier(tier));
+        let (_, state_jac, line_jac, layout) =
+            jacobian(&lbl, &grid, &CONDITIONS, &STATES, &params).unwrap();
+        for (c, i) in [(0, 1000), (1, 1075), (2, 1007), (2, 2047), (0, 2048)] {
+            let mut g = vec![0.0; CONDITIONS.len() * n];
+            g[c * n + i] = 1.0;
+            let gradient = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
+            assert_eq!(gradient.n_conditions(), 3);
+            for (j, (l, field)) in (0..6)
+                .flat_map(|l| LineField::ALL.map(|f| (l, f)))
+                .enumerate()
+            {
+                let row = dense(&layout, &line_jac, j, c);
+                let largest = row.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                let adjoint = gradient.field(field)[l];
+                assert!(
+                    (adjoint - row[i]).abs() <= 1e-13 * largest,
+                    "{tier:?}, ({c}, {i}), line {l}, {field:?}: {adjoint:e} vs {:e}",
+                    row[i]
+                );
+            }
+            for k in 0..3 {
+                let row = &state_jac[(k * CONDITIONS.len() + c) * n..][..n];
+                let largest = row.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                let adjoint = gradient.state()[3 * c + k];
+                assert!(
+                    (adjoint - row[i]).abs() <= 1e-13 * largest,
+                    "{tier:?}, ({c}, {i}), state {k}: {adjoint:e} vs {:e}",
+                    row[i]
+                );
+            }
+            // Only condition c has a non-zero cotangent.
+            for other in (0..3).filter(|&o| o != c) {
+                assert_eq!(gradient.state()[3 * other..3 * other + 3], [0.0; 3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_gradient_covers_every_line_of_the_list_and_every_condition() {
+    // S_ref ≥ 2e-21 keeps lines 0, 1, 4 and 5 of the sorted list.
+    let lbl = calculator(Options::default().with_cull_below(Some(2e-21)));
+    let grid = grid();
+    let g = vec![1.0; 2 * grid.len()];
+    let gradient = lbl
+        .cross_section_vjp(&grid, &CONDITIONS[..2], &g, None)
+        .unwrap();
+    for field in LineField::ALL {
+        let v = gradient.field(field);
+        assert_eq!(v.len(), 6);
+        assert_eq!((v[2], v[3]), (0.0, 0.0), "{field:?}: culled lines");
+    }
+    assert!(gradient.field(LineField::SRef)[0] > 0.0);
+    assert_eq!(gradient.state().len(), 6);
+    let (fields, state) = gradient.clone().into_parts();
+    assert_eq!(
+        fields[LineField::GammaAir as usize],
+        gradient.field(LineField::GammaAir)
+    );
+    assert_eq!(state, gradient.state());
+    // An empty grid, no conditions, a grid beyond every window: zeros of the right shapes.
+    for (grid, conditions) in [
+        (&[][..], &CONDITIONS[..]),
+        (&grid[..], &[][..]),
+        (&[2000.0, 2001.0][..], &CONDITIONS[..1]),
+    ] {
+        let g = vec![1.0; grid.len() * conditions.len()];
+        let gradient = lbl.cross_section_vjp(grid, conditions, &g, None).unwrap();
+        assert_eq!(gradient.n_conditions(), conditions.len());
+        assert!(gradient.state().iter().all(|&v| v == 0.0));
+        for field in LineField::ALL {
+            assert_eq!(gradient.field(field), [0.0; 6]);
+        }
+    }
+}
+
+#[test]
+fn vjp_arguments_are_checked() {
+    let lbl = calculator(Options::default());
+    let grid = [1000.0, 1000.5, 1001.0];
+    let ok = [0.5; 3];
+    type Case<'a> = (&'a [f64], &'a [Condition], &'a [f64], &'a str);
+    let cases: [Case; 6] = [
+        (
+            &grid,
+            &[AIR],
+            &[0.5; 2],
+            "grad has 2 values, but the shape 1 × 3 needs 3",
+        ),
+        (
+            &grid,
+            &[AIR],
+            &[0.5, f64::NAN, 0.5],
+            "grad is not finite: NaN at index 1",
+        ),
+        (
+            &grid,
+            &[AIR],
+            &[0.5, 0.5, f64::INFINITY],
+            "grad is not finite: inf at index 2",
+        ),
+        (
+            &[1000.0, 999.0, 1001.0],
+            &[AIR],
+            &ok,
+            "not strictly increasing",
+        ),
+        (
+            &grid,
+            &[Condition::new(250.0, -1.0, 0.0)],
+            &ok,
+            "pressure -1 Pa",
+        ),
+        (&grid, &[Condition::new(250.0, 1.0, 2.0)], &ok, "vmr 2"),
+    ];
+    for (grid, conditions, g, needle) in cases {
+        invalid(lbl.cross_section_vjp(grid, conditions, g, None), needle);
+    }
+    let hot = Condition::new(1e5, 1e5, 0.0);
+    assert!(matches!(
+        lbl.cross_section_vjp(&grid, &[hot], &ok, None),
+        Err(Error::OutsideTable { .. })
+    ));
 }

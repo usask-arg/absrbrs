@@ -6,6 +6,7 @@
 //! (unshifted) centre and W the cutoff width; the profile is evaluated about the shifted centre
 //! ν₀′. The window does not depend on the state, so σ is smooth in T, p and VMR.
 
+mod adjoint;
 mod params;
 mod tile;
 
@@ -15,6 +16,7 @@ use std::sync::Arc;
 
 use rayon::ThreadPool;
 
+pub use adjoint::LineGradient;
 pub use params::{LineJacobianLayout, LineParam};
 pub use tile::TILE;
 
@@ -670,7 +672,9 @@ mod tests {
     use crate::lines::LineColumns;
     use crate::partition::tips2021;
     use crate::profile::{Coefficients, LineProfile};
-    use crate::state::{StateCondition, line_shape, line_shape_line_jacobian, line_shift};
+    use crate::state::{
+        StateCondition, line_shape, line_shape_line_jacobian, line_shape_state_jacobian, line_shift,
+    };
 
     /// 40 lines of two CO₂ isotopologues and H₂O between 960 and 1040 cm⁻¹, on a grid from 980
     /// to 1020 cm⁻¹: with W = 5 some windows straddle the grid's edges, and some lines lie
@@ -901,5 +905,164 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A deterministic pseudo-random cotangent in [−1, 1), one value per (condition, point).
+    fn cotangent(n: usize) -> Vec<f64> {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        (0..n)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+            })
+            .collect()
+    }
+
+    /// The term scales at one point: Σ over the lines of |a K| + |(b + c x) K_x| + |d K_y|, for
+    /// each state direction (T, p, VMR) and each parameter (`resolved`: its entries).
+    fn term_scales(
+        lbl: &LineByLine,
+        c: &Condition,
+        nu: f64,
+        resolved: &[Vec<(usize, LineField, f64)>],
+    ) -> ([f64; 3], Vec<f64>) {
+        let sc = StateCondition {
+            temperature: c.temperature,
+            pressure: c.pressure,
+            vmr: c.vmr,
+        };
+        let w = lbl.options.cutoff;
+        let (mut states, mut params) = ([0.0; 3], vec![0.0; resolved.len()]);
+        for (l, line) in lbl.lines.iter().enumerate() {
+            let nu0 = line.params.nu;
+            if !(nu0 - w <= nu && nu < nu0 + w) {
+                continue;
+            }
+            let s = lbl.species[line.species];
+            let value = lbl
+                .partition
+                .evaluate(s.molecule, s.isotopologue, c.temperature)
+                .unwrap();
+            let ratio = PartitionRatio {
+                log_q_ratio: s.ln_q_ref - value.q.ln(),
+                dlnq_dt: value.dlnq_dt,
+            };
+            let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
+            let (_, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
+            let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
+            let x = p.x(nu);
+            let k = faddeeva::kernel(x, p.y, lbl.options.tier);
+            for (s, d) in states.iter_mut().zip([dq.temperature, dq.pressure, dq.vmr]) {
+                *s += Coefficients::new(&q, &d).magnitude(x, k);
+            }
+            for (j, entries) in resolved.iter().enumerate() {
+                let weights: Vec<(LineField, f64)> = entries
+                    .iter()
+                    .filter(|e| e.0 == l)
+                    .map(|e| (e.1, e.2))
+                    .collect();
+                if !weights.is_empty() {
+                    let dq = tile::combine(&dl, &weights);
+                    params[j] += Coefficients::new(&q, &dq).magnitude(x, k);
+                }
+            }
+        }
+        (states, params)
+    }
+
+    /// The adjoint against the forward derivatives: ⟨g, J v⟩ = ⟨Jᵀ g, v⟩ for every state
+    /// direction at every condition and every line parameter (v a unit vector), to 1e-12 of
+    /// Σ |g| × the term scale (the sums run in different orders, so they differ by rounding).
+    #[test]
+    fn adjoint_equals_the_forward_derivatives_in_dot_products() {
+        let grid = grid();
+        let params = line_params();
+        let states = [State::Temperature, State::Pressure, State::Vmr];
+        let n = grid.len();
+        let g = cotangent(CONDITIONS.len() * n);
+        let mut worst = 0.0f64;
+        // Where the scale is zero (∂σ/∂VMR at p = 0, a parameter off the grid) both are zero.
+        let mut check = |forward: f64, adjoint: f64, scale: f64, what: &str| {
+            if scale == 0.0 {
+                assert_eq!((forward, adjoint), (0.0, 0.0), "{what}");
+                return;
+            }
+            let err = (forward - adjoint).abs() / scale;
+            assert!(err <= 1e-12, "{what}: {err:e}");
+            worst = worst.max(err);
+        };
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(5.0);
+            let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+            let resolved: Vec<_> = params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| lbl.resolve(j, p).unwrap())
+                .collect();
+            let m = CONDITIONS.len() * n;
+            let (mut out, mut state_jac) = (vec![0.0; m], vec![0.0; 3 * m]);
+            let mut line_jac = vec![0.0; layout.values_len(CONDITIONS.len()).unwrap()];
+            lbl.cross_section_jacobian(
+                &grid,
+                &CONDITIONS,
+                Derivatives::new(&states, &params),
+                &mut out,
+                &mut state_jac,
+                &mut line_jac,
+                None,
+            )
+            .unwrap();
+            let gradient = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
+            let mut forward = vec![0.0; params.len()];
+            let mut scale = vec![0.0; params.len()];
+            for (c, condition) in CONDITIONS.iter().enumerate() {
+                let gc = &g[c * n..(c + 1) * n];
+                let mut state_scale = [0.0; 3];
+                for (i, &nu) in grid.iter().enumerate() {
+                    let (s, p) = term_scales(&lbl, condition, nu, &resolved);
+                    for k in 0..3 {
+                        state_scale[k] += gc[i].abs() * s[k];
+                    }
+                    for (a, b) in scale.iter_mut().zip(&p) {
+                        *a += gc[i].abs() * b;
+                    }
+                }
+                for k in 0..3 {
+                    let row = &state_jac[(k * CONDITIONS.len() + c) * n..][..n];
+                    let fwd: f64 = gc.iter().zip(row).map(|(a, b)| a * b).sum();
+                    let adj = gradient.state()[3 * c + k];
+                    check(
+                        fwd,
+                        adj,
+                        state_scale[k],
+                        &format!("{tier:?}, {condition:?}, state {k}"),
+                    );
+                }
+                for (j, f) in forward.iter_mut().enumerate() {
+                    let values = &line_jac[layout.value_range(j, c)];
+                    let mut points = layout.segments(j).iter().flat_map(|s| s.clone());
+                    *f += values
+                        .iter()
+                        .map(|v| v * gc[points.next().unwrap()])
+                        .sum::<f64>();
+                }
+            }
+            for (j, entries) in resolved.iter().enumerate() {
+                let adj: f64 = entries
+                    .iter()
+                    .map(|&(l, field, w)| w * gradient.field(field)[lbl.list_index[l]])
+                    .sum();
+                check(
+                    forward[j],
+                    adj,
+                    scale[j],
+                    &format!("{tier:?}, parameter {j}"),
+                );
+            }
+        }
+        eprintln!("adjoint vs forward dot products: worst {worst:e} of the term scale");
     }
 }
