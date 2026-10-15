@@ -5,6 +5,7 @@
 //! (unshifted) centre and W the cutoff width; the profile is evaluated about the shifted centre
 //! ν₀′. The window does not depend on the state, so σ is smooth in T, p and VMR.
 
+mod params;
 mod tile;
 
 use std::collections::BTreeMap;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use rayon::ThreadPool;
 
+pub use params::{LineJacobianLayout, LineParam};
 pub use tile::TILE;
 
 use crate::faddeeva::Tier;
@@ -161,6 +163,10 @@ pub struct LineByLine {
     /// The line centres ν₀ of `lines`, sorted (for the binary searches).
     nu: Vec<f64>,
     lines: Vec<EngineLine>,
+    /// The index of each of `lines` in the list it came from (increasing).
+    list_index: Vec<usize>,
+    /// The length of that list, before culling.
+    list_len: usize,
 }
 
 impl fmt::Debug for LineByLine {
@@ -244,6 +250,7 @@ impl LineByLine {
         let mut index = BTreeMap::new();
         let mut kept = Vec::new();
         let mut nu = Vec::new();
+        let mut list_index = Vec::new();
         for i in 0..lines.len() {
             if options
                 .cull_below
@@ -264,6 +271,7 @@ impl LineByLine {
                 }
             };
             nu.push(params.nu);
+            list_index.push(i);
             kept.push(EngineLine {
                 params,
                 constants: LineConstants::new(&params, masses[s]),
@@ -276,6 +284,8 @@ impl LineByLine {
             species,
             nu,
             lines: kept,
+            list_index,
+            list_len: lines.len(),
         })
     }
 

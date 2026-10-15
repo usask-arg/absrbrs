@@ -78,7 +78,7 @@ fn pick(jacobian: &StateJacobian, state: State) -> &LineShape<f64> {
 impl LineByLine {
     /// The lines whose window can reach a grid point in `grid` (sorted, non-empty): the line
     /// at ν₀ reaches ν when ν₀ − W ≤ ν < ν₀ + W.
-    fn candidate_lines(&self, grid: &[f64]) -> Range<usize> {
+    pub(super) fn candidate_lines(&self, grid: &[f64]) -> Range<usize> {
         let w = self.options.cutoff;
         let (first, last) = (grid[0], grid[grid.len() - 1]);
         let lo = self.nu.partition_point(|&nu| nu + w <= first);
@@ -87,7 +87,7 @@ impl LineByLine {
     }
 
     /// The grid indices in a line's window: ν₀ − W ≤ ν < ν₀ + W.
-    fn window(&self, grid: &[f64], nu0: f64) -> Range<usize> {
+    pub(super) fn window(&self, grid: &[f64], nu0: f64) -> Range<usize> {
         let w = self.options.cutoff;
         let a = grid.partition_point(|&nu| nu < nu0 - w);
         let b = grid.partition_point(|&nu| nu < nu0 + w);
