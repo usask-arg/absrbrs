@@ -1,0 +1,199 @@
+"""Brute-force cross sections σ(ν) and their state derivatives for small synthetic line lists.
+
+σ(ν) = Σ A·K(x, y) over the lines whose window holds ν (ν₀ − W ≤ ν < ν₀ + W, ν₀ the unshifted
+centre), with q = (A, ν₀′, σ_D, y) from `line_state.line_shape`, x = (ν − ν₀′)/σ_D and
+K = Re w(x + iy), w(z) = exp(−z²) erfc(−iz). The window test is made in double arithmetic, as
+the engine makes it, so that both select the same terms.
+
+The state derivatives are ∂σ/∂θ = Σ [∂A·K + A·K_x·∂x + A·K_y·∂y] with ∂x = −(∂ν₀′ + x·∂σ_D)/σ_D,
+K_x = Re w′ and K_y = −Im w′ (w′ = −2zw + 2i/√π, formed in Arb). The derivatives of q are
+central differences in Arb with a step of 2^-80 (relative to T, to max(p, 1000 Pa), and
+absolute for VMR) at 512 bits: their truncation error is about 2^-160 relative, far below the
+stored precision. The partition function enters through its values only: Q(296 K), Q(T) and
+d ln Q/dT are inputs of each record (doubles), as the engine receives them; ln(Q(296)/Q(T)) at
+T ± h is ln(Q(296)/Q(T)) ∓ h·d ln Q/dT.
+
+For the Fast-tier derivative bound, each derivative also carries its scale, the sum over the
+lines of |∂A·K| + |A·K_x·∂x| + |A·K_y·∂y| at each point.
+
+One record per condition (case ``condition=<k>``), each with the whole grid, the lines, the
+cutoff and the partition values as inputs, and ``values``, ``d_<state>`` and ``scale_<state>``
+(state = temperature, pressure, vmr) as outputs over the grid.
+"""
+
+from __future__ import annotations
+
+from fractions import Fraction
+
+from flint import acb, arb, ctx
+
+from absrbrs_reference.generators import line_state
+from absrbrs_reference.records import nearest_double, record
+
+PRECISION_BITS = 512
+#: Every stored component is resolved to this many bits, relative to K for the values and to
+#: |w′| for the kernel derivatives (the error metrics of spec §6.2).
+TARGET_BITS = 120
+MAX_BITS = 8192
+STEP = Fraction(1, 2**80)
+
+CUTOFF = 5.0
+#: 995, 995.05, …, 1005 cm⁻¹ (201 points, both edges exact).
+GRID = [995.0] + [995.0 + 0.05 * k for k in range(1, 200)] + [1005.0]
+
+#: Isotopologue masses (g/mol) as in absrbrs's isotopologue table, and the partition model
+#: Q(T) = Q(296 K)·(T/296 K)^n used to make up the partition values.
+ISOTOPOLOGUES = {
+    (2, 1): {"mass": 43.98983, "q_ref": 286.09382, "n": 1.0},
+    (2, 2): {"mass": 44.993185, "q_ref": 576.64, "n": 1.0},
+    (1, 1): {"mass": 18.010565, "q_ref": 174.5813, "n": 1.5},
+}
+
+#: (molecule, isotopologue, ν₀, S_ref, E″, γ_air, γ_self, n_air, n_self, δ_air, δ′_air, δ_self).
+#: With W = 5 on the grid [995, 1005]: line 0 fills the grid but for its last point; lines 1
+#: and 2 straddle the upper and lower edges; line 3's window ends exactly at the first point
+#: (excluded) and line 4's starts exactly at the last point (included); line 5's starts just
+#: beyond the grid. Line 1 has no n_self or δ_self, and line 2 has a δ′_air.
+LINES = [
+    (2, 1, 1000.0, 1e-20, 100.0, 0.07, 0.09, 0.75, 0.7, -0.002, 0.0, -0.003),
+    (2, 2, 1001.3, 3e-22, 500.0, 0.065, 0.085, 0.7, None, -0.003, 0.0, None),
+    (1, 1, 997.55, 2e-21, 300.0, 0.09, 0.4, 0.68, 0.6, -0.01, 2e-5, -0.02),
+    (2, 1, 990.0, 5e-21, 50.0, 0.072, 0.093, 0.74, None, 0.0, 0.0, None),
+    (1, 1, 1010.0, 7e-21, 1200.0, 0.08, 0.35, 0.65, 0.55, -0.005, 0.0, None),
+    (2, 1, 1010.05, 4e-20, 0.0, 0.06, 0.08, 0.72, 0.7, -0.001, 0.0, -0.002),
+]
+COLUMNS = ("molecule", "isotopologue", *line_state.FIELDS)
+
+#: (T K, p Pa, VMR): the reference temperature, p = 0, VMR = 0 and 1, low and high T.
+CONDITIONS = [
+    (296.0, 101325.0, 0.01),
+    (296.0, 0.0, 0.5),
+    (220.0, 5000.0, 0.0),
+    (250.0, 30000.0, 1.0),
+    (150.0, 101325.0, 0.2),
+    (1000.0, 50000.0, 0.05),
+]
+STATES = ("temperature", "pressure", "vmr")
+
+
+def partition_values(temperature: float) -> list[dict]:
+    """Q(296 K), Q(T) and d ln Q/dT of every isotopologue, as doubles (the records' inputs)."""
+    out = []
+    with ctx.workprec(PRECISION_BITS):
+        for (m, i), iso in sorted(ISOTOPOLOGUES.items()):
+            ratio = line_state.exact(temperature) / 296
+            q = line_state.exact(iso["q_ref"]) * ratio ** line_state.exact(iso["n"])
+            out.append(
+                {
+                    "molecule": m,
+                    "isotopologue": i,
+                    "q_ref": iso["q_ref"],
+                    "q": nearest_double(q),
+                    "dlnq_dt": nearest_double(line_state.exact(iso["n"]) / temperature),
+                }
+            )
+    return out
+
+
+def kernel(x: arb, y: arb) -> tuple[arb, arb, arb]:
+    """(K, K_x, K_y) at x + iy, each resolved to TARGET_BITS (see the module docs)."""
+    bits = PRECISION_BITS
+    while bits <= MAX_BITS:
+        with ctx.workprec(bits):
+            z = acb(x, y)
+            w = (-(z * z)).exp() * (-acb(0, 1) * z).erfc()
+            dw = -2 * z * w + 2 * acb(0, 1) / arb.pi().sqrt()
+            k, k_x, k_y = w.real, dw.real, -dw.imag
+            scale = abs(dw).mid()
+            tol = arb(2) ** -TARGET_BITS
+            if k.rad() <= abs(k.mid()) * tol and max(k_x.rad(), k_y.rad()) <= scale * tol:
+                return k, k_x, k_y
+        bits *= 2
+    raise ArithmeticError(f"K({x.str(10)}, {y.str(10)}) not resolved by {MAX_BITS} bits")
+
+
+def lines() -> list[dict]:
+    """The line list, one dict per line (the columns, and the isotopologue's mass)."""
+    out = [dict(zip(COLUMNS, values, strict=True)) for values in LINES]
+    for line in out:
+        line["mass"] = ISOTOPOLOGUES[(line["molecule"], line["isotopologue"])]["mass"]
+    return out
+
+
+def shape_at(
+    t: Fraction,
+    p: Fraction,
+    vmr: Fraction,
+    line: dict,
+    lq: arb,
+    dlq: arb,
+    delta: tuple[Fraction, Fraction, Fraction],
+) -> dict:
+    """q at (T, p, VMR) + delta, where ln(Q(296)/Q(T)) is ``lq`` and d ln Q/dT is ``dlq``."""
+    dt, dp, dx = delta
+    lq_t = lq - dlq * line_state.exact(dt)
+    return line_state.line_shape(t + dt, p + dp, vmr + dx, line, lq_t, line["mass"])
+
+
+def evaluate(
+    lines: list[dict], condition: tuple[float, float, float], partition: list[dict]
+) -> dict[str, list[arb]]:
+    """σ, ∂σ/∂θ and the derivative scales on GRID (see the module docs)."""
+    t, p, vmr = (Fraction(v) for v in condition)
+    n = len(GRID)
+    out = {"values": [arb(0)] * n}
+    out.update({f"d_{s}": [arb(0)] * n for s in STATES})
+    out.update({f"scale_{s}": [arb(0)] * n for s in STATES})
+    steps = {"temperature": t * STEP, "pressure": max(p, Fraction(1000)) * STEP, "vmr": STEP}
+    with ctx.workprec(PRECISION_BITS):
+        for line in lines:
+            key = (line["molecule"], line["isotopologue"])
+            pv = next(v for v in partition if (v["molecule"], v["isotopologue"]) == key)
+            lq = (line_state.exact(pv["q_ref"]) / line_state.exact(pv["q"])).log()
+            dlq = line_state.exact(pv["dlnq_dt"])
+
+            q = shape_at(t, p, vmr, line, lq, dlq, (Fraction(0),) * 3)
+            dq = {}
+            for k, s in enumerate(STATES):
+                h = steps[s]
+                delta = tuple(h if j == k else Fraction(0) for j in range(3))
+                plus = shape_at(t, p, vmr, line, lq, dlq, delta)
+                minus = shape_at(t, p, vmr, line, lq, dlq, tuple(-d for d in delta))
+                two_h = 2 * line_state.exact(h)
+                dq[s] = {name: (plus[name] - minus[name]) / two_h for name in q}
+            for i, nu in enumerate(GRID):
+                # The window test in double arithmetic, as the engine makes it.
+                if not (line["nu"] - CUTOFF <= nu < line["nu"] + CUTOFF):
+                    continue
+                x = (line_state.exact(nu) - q["centre"]) / q["doppler_width"]
+                kk, k_x, k_y = kernel(x, q["y"])
+                a = q["amplitude"]
+                out["values"][i] += a * kk
+                for s in STATES:
+                    d = dq[s]
+                    dx = -(d["centre"] + x * d["doppler_width"]) / q["doppler_width"]
+                    terms = (d["amplitude"] * kk, a * k_x * dx, a * k_y * d["y"])
+                    out[f"d_{s}"][i] += terms[0] + terms[1] + terms[2]
+                    out[f"scale_{s}"][i] += abs(terms[0]) + abs(terms[1]) + abs(terms[2])
+    return out
+
+
+def generate() -> tuple[int, list[dict]]:
+    records = []
+    line_list = lines()
+    for k, condition in enumerate(CONDITIONS):
+        partition = partition_values(condition[0])
+        inputs = {
+            "temperature": condition[0],
+            "pressure": condition[1],
+            "vmr": condition[2],
+            "cutoff": CUTOFF,
+            "grid": GRID,
+            "lines": line_list,
+            "partition": partition,
+        }
+        outputs = evaluate(line_list, condition, partition)
+        records.append(
+            record("cross_section", f"condition={k}", inputs, outputs, label="certified")
+        )
+    return PRECISION_BITS, records

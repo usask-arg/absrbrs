@@ -2,11 +2,12 @@
 
 from collections.abc import Callable
 
-from absrbrs_reference.generators import faddeeva, line_state, weideman
+from absrbrs_reference.generators import cross_section, faddeeva, line_state, weideman
 
 Generator = Callable[[], tuple[int, list[dict]]]
 
 GENERATORS: dict[str, Generator] = {
+    "cross_section": cross_section.generate,
     "faddeeva": faddeeva.generate,
     "line_state": line_state.generate,
     "weideman": weideman.generate,
