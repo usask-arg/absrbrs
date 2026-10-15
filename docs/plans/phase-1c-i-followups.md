@@ -142,8 +142,78 @@ baseline before it and kept only on the gain the plan requires.
   | `co2/jacobian/8t` | 2.580 s → 1.733 s | −32.6% |
 
   (Medians; the before column is the `task6` baseline run, not the Task 6 table.) Both 1-thread
-  value rows gain far more than 5% and no row is slower. Without per-point classification
-  (and its `hypot`), the depth-1 loop, which holds most of the O₂ points, runs one formula.
+  value rows gain far more than 5% and no row is slower. The likely cause (not profiled): each
+  range runs one formula without per-point classification and its `hypot`, so the loops over
+  the far wings (depth 1 and depth 0) are straight-line code.
+- **Weideman even/odd split: kept.** p(Z) = E(Z²) + Z·O(Z²), each half by Horner's rule in
+  Z² (two independent chains of 11 steps instead of one of 23); the value-only `weideman::w`
+  uses the same E and O arithmetic, so it stays bitwise equal to the full kernel's K.
+  `cargo bench -p absrbrs --bench faddeeva -- --baseline task7a 'point/fast/weideman|line/fast'`,
+  against `task7a` saved on an idle machine after the region ranges were committed
+  (`point/fast/weideman` 44.81 ns):
+  - `point/fast/weideman`: −7.5% in the first run and −10.0% in a rerun of that row alone,
+    both with bimodal samples (the rerun's std dev 2.6 ns, against 0.7 ns in `task7a`). As the
+    rerun sat on the threshold, the row was measured interleaved, three times each, without
+    and with the split (`--measurement-time 10`, slopes): 46.21, 46.11, 46.74 ns against
+    37.47, 39.37, 39.36 ns, means 46.35 against 38.73 ns: **−16.4%** (pairs −18.9%, −14.6%,
+    −15.8%), every sample's std dev under 1 ns.
+  - `line/fast*` (12 rows): +0.3% to +2.9% in the first run, none above 3%. A second run
+    gave +0.4% to +2.0%, except `line/fast_value/o2_30km` at +7.2% with a wide interval
+    (4.2% to 11.0%); rerun once, as the rule says, it gave +2.2%. The Weideman region holds
+    under 0.5% of these windows' points, so the split cannot account for a few percent on
+    them; the unchanged `line/jpole*` rows of the same run moved by −11.7% to +4.4%.
+  - The engine (1 thread, the runs below against the region-ranges run above): O₂ values
+    2.207 → 2.228 s, CO₂ values 3.869 → 3.878 s, O₂ Jacobian 8.408 → 8.397 s, CO₂ Jacobian
+    11.53 → 11.57 s, all within 1%: the engine workloads rarely reach the Weideman region.
+  - Accuracy against Arb (`cargo test -p absrbrs --release --test faddeeva_accuracy --test
+    faddeeva_fast_vs_accurate -- --nocapture`): Fast value 4.75e-7 at (15, 0.0316) and
+    derivative 1.79e-6 at (5.6e-7, 0.01), against 1e-6 and 1e-5. Both maxima lie outside
+    the Weideman region, and they are bitwise the same without the split; the Weideman points
+    of the grid stay below them. The Accurate tier's code (`faddeeva/accurate/`, `faddeeva/cf.rs`)
+    is untouched: value 1.8e-14, derivative 6.7e-13, as before. The validation suite
+    (`uv run --locked --directory validation python -m pytest -q`) passes: 293 tests.
+
+After Task 7 (`cargo bench -p absrbrs --bench engine`, run twice on 2026-10-15; each cell the
+lower of the two runs, criterion's estimate):
+
+| List | Values, 1 thread | Values + 3 derivatives, 1 thread | Values, 8 threads | Values + 3 derivatives, 8 threads |
+|---|---|---|---|---|
+| O₂, 100 conditions | 2.228 s | 8.397 s | 0.305 s | 1.175 s |
+| CO₂, 4 conditions | 3.878 s | 11.57 s | 0.591 s | 1.725 s |
+
+Load during these runs: processes of another project ran throughout. In both full runs two
+single-threaded jobs were busy, which slowed the 8-thread rows (O₂ values 0.348 s in both);
+the 1-thread rows agree with the region-ranges run to within 1%. The 8-thread cells above are
+therefore from two later runs of the 8-thread rows alone (`cargo bench -p absrbrs --bench
+engine -- '/8t'`) with one such single-threaded job still running (it did not finish within
+an hour): 0.305 and 0.326 s, 1.175 and 1.229 s, 0.591 and 0.603 s, 1.725 and 1.761 s. The
+region-ranges run, with no other load after its first 1.5 minutes, gave 0.308, 1.126, 0.525
+and 1.733 s.
+
+### Targets after Task 7
+
+- **Derivative cost: missed against both denominators.** `jacobian/1t ÷ values/1t`:
+  - against the value-only values path: O₂ 8.397/2.228 = 3.77×, CO₂ 11.57/3.878 = 2.98×
+    (2.25× and 2.37× after Task 6; the phase 1d goal is ≤ 1.5×);
+  - against the values computed with the full kernel's K (the phase 1c-i target, ≤ 1.5×): O₂
+    8.397/2.791 = 3.01×, CO₂ 11.57/4.091 = 2.83× (1.49× and 1.51× after Task 6). The
+    denominators were measured as in Task 6, but on the Task 7 code: the value loop of
+    `profile::add_values` was changed to `fast::triplets_in_region` with `k.k` for one run of
+    `cargo bench -p absrbrs --bench engine -- --quick 'o2/values/1t'` (which also selects
+    `co2/values/1t`), then reverted.
+
+  The region ranges sped the value path up much more than the derivative path (−67% against
+  −45% for O₂), and with the full kernel's triplet in the value loop the values take only
+  2.79 s against the Jacobian's 8.40 s (O₂), so most of the derivative path's cost is no
+  longer the kernel but the accumulation into the three Jacobian rows. Recorded as a miss for
+  the maintainer; the phase 1d engine work should start from the accumulation.
+- **Parallel efficiency ≥ 80% at 8 threads, `1t ÷ (8 × 8t)`: met, with one background job
+  present.** O₂ values 91.4%, O₂ Jacobian 89.3%, CO₂ values 82.0%, CO₂ Jacobian 83.8% (the
+  table above). With the 8-thread rows of the region-ranges run instead (no other load): O₂
+  values 90.4%, O₂ Jacobian 93.2%, CO₂ values 92.3%, CO₂ Jacobian 83.4%. The 8-thread rows
+  vary by about 7% from run to run on this machine; re-measure on an idle desktop or CI
+  runner in phase 1d.
+
 
 ## Later phases
 

@@ -38,17 +38,39 @@ pub(crate) const A: [f64; N] = [
 
 const I: Complex64 = Complex64::new(0.0, 1.0);
 
+/// p(Z) = Σ aₙ Zⁿ⁻¹ by an even/odd split, p(Z) = E(Z²) + Z·O(Z²), with E and O each by
+/// Horner's rule in W = Z²: two independent chains of 11 steps instead of one of 23. `A` holds
+/// a_N, …, a₁, the coefficients of Z²³, …, Z⁰, so the odd powers are at the even indices.
+/// Returns (E, O, W) for [`w_and_derivative`]'s derivative.
+#[inline]
+fn halves(big_z: Complex64) -> (Complex64, Complex64, Complex64) {
+    let w = big_z * big_z;
+    let (mut e, mut o) = (Complex64::new(A[1], 0.0), Complex64::new(A[0], 0.0));
+    for j in (2..N).step_by(2) {
+        o = o * w + A[j];
+        e = e * w + A[j + 1];
+    }
+    (e, o, w)
+}
+
 /// w(z) ≈ 2 p(Z)/(L − iz)² + 1/(√π (L − iz)), Z = (L + iz)/(L − iz), p(Z) = Σ aₙ Zⁿ⁻¹, and its
-/// derivative.
+/// derivative. p and p′ use the even/odd split of [`halves`]: p′(Z) = O(W) + 2Z (E′(W) + Z O′(W)).
 pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
     let d = L - I * z;
     let inv = d.inv();
     let big_z = (L + I * z) * inv;
-    let (mut p, mut dp) = (Complex64::new(A[0], 0.0), Complex64::new(0.0, 0.0));
-    for &a in &A[1..] {
-        dp = dp * big_z + p;
-        p = p * big_z + a;
+    let w2 = big_z * big_z;
+    let zero = Complex64::new(0.0, 0.0);
+    let (mut e, mut de) = (Complex64::new(A[1], 0.0), zero);
+    let (mut o, mut d_o) = (Complex64::new(A[0], 0.0), zero);
+    for j in (2..N).step_by(2) {
+        d_o = d_o * w2 + o;
+        o = o * w2 + A[j];
+        de = de * w2 + e;
+        e = e * w2 + A[j + 1];
     }
+    let p = e + big_z * o;
+    let dp = o + 2.0 * big_z * (de + big_z * d_o);
     let inv2 = inv * inv;
     let w = 2.0 * p * inv2 + FRAC_1_SQRT_PI * inv;
     let dz = 2.0 * I * L * inv2; // dZ/dz
@@ -60,10 +82,8 @@ pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
 pub(crate) fn w(z: Complex64) -> Complex64 {
     let inv = (L - I * z).inv();
     let big_z = (L + I * z) * inv;
-    let mut p = Complex64::new(A[0], 0.0);
-    for &a in &A[1..] {
-        p = p * big_z + a;
-    }
+    let (e, o, _) = halves(big_z);
+    let p = e + big_z * o;
     let inv2 = inv * inv;
     2.0 * p * inv2 + FRAC_1_SQRT_PI * inv
 }
