@@ -5,9 +5,12 @@
 
 use std::ops::Range;
 
-use super::{Condition, LineByLine};
-use crate::profile::{self, LineProfile};
-use crate::state::{PartitionRatio, StateCondition, line_shape, line_shift};
+use super::{Condition, LineByLine, State};
+use crate::profile::{self, Coefficients, LineProfile};
+use crate::state::{
+    LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape,
+    line_shape_state_jacobian, line_shift,
+};
 
 /// The number of grid points in a tile (the last tile of each row may be shorter): each task
 /// of a call is one (condition, tile) pair. A constant, independent of the thread count, so the
@@ -28,7 +31,6 @@ pub(super) struct Task<'a, const N: usize> {
     pub condition: usize,
     pub start: usize,
     pub out: &'a mut [f64],
-    #[allow(dead_code)] // read by the Jacobian tasks (Task 4)
     pub jac: [&'a mut [f64]; N],
 }
 
@@ -62,6 +64,15 @@ pub(super) fn split<'a, const N: usize>(
         }
     }
     tasks
+}
+
+/// The derivative of q with respect to `state`.
+fn pick(jacobian: &StateJacobian, state: State) -> &LineShape<f64> {
+    match state {
+        State::Temperature => &jacobian.temperature,
+        State::Pressure => &jacobian.pressure,
+        State::Vmr => &jacobian.vmr,
+    }
 }
 
 impl LineByLine {
@@ -126,6 +137,50 @@ impl LineByLine {
                 &p,
                 self.options.tier,
                 &mut out[window],
+            );
+        }
+    }
+
+    /// The Jacobian task: σ and ∂σ/∂θ for the N directions `states` at the task's grid
+    /// points. Its slices of `out` and of the Jacobian are overwritten.
+    pub(super) fn jacobian_task<const N: usize>(
+        &self,
+        call: &Call<'_>,
+        states: &[State; N],
+        task: Task<'_, N>,
+    ) {
+        let Task {
+            condition,
+            start,
+            out,
+            mut jac,
+        } = task;
+        out.fill(0.0);
+        for row in &mut jac {
+            row.fill(0.0);
+        }
+        if out.is_empty() {
+            return;
+        }
+        let grid = &call.grid[start..start + out.len()];
+        let (sc, ratios) = self.condition(call, condition);
+        for line in &self.lines[self.candidate_lines(grid)] {
+            let window = self.window(grid, line.params.nu);
+            if window.is_empty() {
+                continue;
+            }
+            let ratio = ratios[line.species];
+            let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
+            let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
+            let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+            let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
+            profile::add_values_and_derivatives(
+                &grid[window.clone()],
+                &p,
+                &coefficients,
+                self.options.tier,
+                &mut out[window],
+                &mut rows,
             );
         }
     }

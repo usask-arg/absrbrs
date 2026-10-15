@@ -335,6 +335,78 @@ impl LineByLine {
         Ok(())
     }
 
+    /// Cross sections, as [`cross_section`](Self::cross_section), and their derivatives with
+    /// respect to the state directions `states`, into `jac`, row-major
+    /// `[direction][condition][grid point]` (`jac.len()` = `states.len() · conditions.len() ·
+    /// grid.len()`): ∂σ/∂T in m²/(molecule K), ∂σ/∂p in m²/(molecule Pa) and ∂σ/∂VMR in
+    /// m²/molecule. Both buffers are overwritten.
+    ///
+    /// The values equal those of [`cross_section`](Self::cross_section) bitwise, and the row
+    /// of each direction does not depend on the other directions requested.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`cross_section`](Self::cross_section), and [`Error::InvalidInput`] if a
+    /// direction is repeated or `jac` has the wrong length. On error, `out` and `jac` are
+    /// left unchanged.
+    pub fn cross_section_state_jacobian(
+        &self,
+        grid: &[f64],
+        conditions: &[Condition],
+        states: &[State],
+        out: &mut [f64],
+        jac: &mut [f64],
+        pool: Option<&ThreadPool>,
+    ) -> Result<()> {
+        for (k, s) in states.iter().enumerate() {
+            if states[..k].contains(s) {
+                return Err(Error::InvalidInput(format!(
+                    "the state direction {s:?} is requested twice"
+                )));
+            }
+        }
+        let n = [states.len(), conditions.len(), grid.len()];
+        check_len("jac", jac.len(), &n)?;
+        let ratios = self.prepare(grid, conditions, out.len())?;
+        if grid.is_empty() || conditions.is_empty() {
+            return Ok(());
+        }
+        let call = tile::Call {
+            grid,
+            conditions,
+            ratios: &ratios,
+        };
+        match states {
+            [] => {
+                let tasks = tile::split::<0>(out, jac, grid.len());
+                run(pool, tasks, |task| self.values_task(&call, task));
+            }
+            [a] => self.jacobian_tasks(&call, &[*a], out, jac, pool),
+            [a, b] => self.jacobian_tasks(&call, &[*a, *b], out, jac, pool),
+            [a, b, c] => self.jacobian_tasks(&call, &[*a, *b, *c], out, jac, pool),
+            _ => {
+                return Err(Error::InvalidInput(format!(
+                    "at most 3 state directions, not {}",
+                    states.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every Jacobian task of a call, for N directions.
+    fn jacobian_tasks<const N: usize>(
+        &self,
+        call: &tile::Call<'_>,
+        states: &[State; N],
+        out: &mut [f64],
+        jac: &mut [f64],
+        pool: Option<&ThreadPool>,
+    ) {
+        let tasks = tile::split::<N>(out, jac, call.grid.len());
+        run(pool, tasks, |task| self.jacobian_task(call, states, task));
+    }
+
     /// Validates the inputs of a call (the grid, the conditions and the length of `out`) and
     /// returns the partition ratios of every (condition, isotopologue).
     fn prepare(

@@ -13,17 +13,15 @@
 //!
 //! An absent n_self defaults to n_air, and an absent δ_self to δ_air.
 
-// Nothing outside the tests calls into this module yet; test builds still lint dead code.
-#![cfg_attr(not(test), allow(dead_code, unused_imports))] // used by the engine (phase 1c)
-
 #[cfg(test)]
 mod dual;
 mod jacobian;
 mod real;
 
-pub(crate) use jacobian::{
-    PartitionRatio, StateJacobian, line_shape_line_jacobian, line_shape_state_jacobian,
-};
+// The line-parameter Jacobian has no caller outside the tests until phase 1c-ii.
+#[cfg(test)]
+pub(crate) use jacobian::line_shape_line_jacobian;
+pub(crate) use jacobian::{PartitionRatio, StateJacobian, line_shape_state_jacobian};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};

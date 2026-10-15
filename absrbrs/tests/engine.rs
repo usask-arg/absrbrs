@@ -4,7 +4,7 @@
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineList};
 use absrbrs::partition::{TabulatedPartition, tips2021};
-use absrbrs::{Condition, Error, LineByLine, Options, TILE};
+use absrbrs::{Condition, Error, LineByLine, Options, State, TILE};
 
 /// A small synthetic list: CO₂ (molecule 2) and H₂O (molecule 1) lines near 1000 cm⁻¹, with
 /// n_self and δ_self given for some lines and absent (NaN) for others.
@@ -424,4 +424,139 @@ fn the_lower_bound_is_inclusive_at_tile_and_grid_edges() {
     grid.push(1005.0);
     let sigma = values(&lbl, &grid, &[AIR]).unwrap();
     assert_eq!(sigma[TILE], 0.0);
+}
+
+/// σ and the Jacobian for `states` (rows `[direction][condition][point]`).
+fn jacobian(
+    lbl: &LineByLine,
+    grid: &[f64],
+    conditions: &[Condition],
+    states: &[State],
+) -> absrbrs::Result<(Vec<f64>, Vec<f64>)> {
+    let n = grid.len() * conditions.len();
+    let (mut out, mut jac) = (vec![f64::NAN; n], vec![f64::NAN; n * states.len()]);
+    lbl.cross_section_state_jacobian(grid, conditions, states, &mut out, &mut jac, None)?;
+    Ok((out, jac))
+}
+
+/// 3 000 points from 990 to 1015 cm⁻¹, nonuniform: the lines of `lines()` and their wings.
+fn grid() -> Vec<f64> {
+    (0..3000)
+        .map(|i| {
+            let s = f64::from(i) / 2999.0;
+            990.0 + 25.0 * s + 0.4 * (3.0 * s).sin()
+        })
+        .collect()
+}
+
+const STATES: [State; 3] = [State::Temperature, State::Pressure, State::Vmr];
+
+/// Every direction against Richardson-extrapolated central differences of the values, on the
+/// Accurate tier. The error at each point is measured relative to max(|∂σ/∂θ|, 10⁻³ × the
+/// row's largest |∂σ/∂θ|), so that zero crossings of the derivative are not divided by zero.
+#[test]
+fn state_jacobian_matches_richardson_finite_differences() {
+    let options = Options::default().with_tier(Tier::Accurate);
+    let lbl = LineByLine::new(&lines(), tips2021(), options).unwrap();
+    let grid = grid();
+    // TIPS-2021 is a cubic Hermite interpolant on a 1 K grid, C¹ only: each temperature keeps
+    // T ± 2h inside one interval, where the differences converge at their full order.
+    let conditions = [
+        Condition::new(296.3, 101_325.0, 0.3),
+        Condition::new(220.7, 5000.0, 0.5),
+        Condition::new(150.4, 2e5, 0.2),
+        Condition::new(999.6, 1000.0, 0.7),
+    ];
+    let mut worst = 0.0f64;
+    for c in conditions {
+        let (_, jac) = jacobian(&lbl, &grid, &[c], &STATES).unwrap();
+        for (k, state) in STATES.iter().enumerate() {
+            let (h, step): (f64, fn(&mut Condition, f64)) = match state {
+                State::Temperature => (0.01, |c, h| c.temperature += h),
+                State::Pressure => (1e-3 * c.pressure, |c, h| c.pressure += h),
+                _ => (1e-3, |c, h| c.vmr += h),
+            };
+            let at = |h: f64| {
+                let mut shifted = c;
+                step(&mut shifted, h);
+                values(&lbl, &grid, &[shifted]).unwrap()
+            };
+            let central = |h: f64| -> Vec<f64> {
+                let (p, m) = (at(h), at(-h));
+                p.iter().zip(&m).map(|(p, m)| (p - m) / (2.0 * h)).collect()
+            };
+            let (d1, d2) = (central(h), central(h / 2.0));
+            let row = &jac[k * grid.len()..(k + 1) * grid.len()];
+            let largest = row.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for i in 0..grid.len() {
+                let fd = (4.0 * d2[i] - d1[i]) / 3.0;
+                let err = (row[i] - fd).abs() / row[i].abs().max(1e-3 * largest);
+                assert!(err <= 1e-8, "{c:?}, {state:?}, ν = {}: {err:e}", grid[i]);
+                worst = worst.max(err);
+            }
+        }
+    }
+    eprintln!("state Jacobian vs Richardson differences: worst {worst:e}");
+}
+
+#[test]
+fn fewer_directions_give_the_same_rows_bitwise() {
+    let grid = grid();
+    let conditions = [AIR, Condition::new(230.0, 2e4, 0.4)];
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl =
+            LineByLine::new(&lines(), tips2021(), Options::default().with_tier(tier)).unwrap();
+        let n = grid.len() * conditions.len();
+        let sigma = values(&lbl, &grid, &conditions).unwrap();
+        let (out, all) = jacobian(&lbl, &grid, &conditions, &STATES).unwrap();
+        assert_eq!(out, sigma, "{tier:?}: the values of the two paths");
+        let row = |s: State| {
+            let k = STATES.iter().position(|&t| t == s).unwrap();
+            &all[k * n..(k + 1) * n]
+        };
+        let subsets: [&[State]; 7] = [
+            &[State::Temperature],
+            &[State::Pressure],
+            &[State::Vmr],
+            &[State::Vmr, State::Temperature],
+            &[State::Pressure, State::Vmr],
+            &[State::Temperature, State::Pressure],
+            &[State::Vmr, State::Pressure, State::Temperature],
+        ];
+        for states in subsets {
+            let (out, jac) = jacobian(&lbl, &grid, &conditions, states).unwrap();
+            assert_eq!(out, sigma, "{tier:?}, {states:?}: values");
+            for (k, &s) in states.iter().enumerate() {
+                assert_eq!(
+                    &jac[k * n..(k + 1) * n],
+                    row(s),
+                    "{tier:?}, {states:?}: {s:?}"
+                );
+            }
+        }
+        let (out, jac) = jacobian(&lbl, &grid, &conditions, &[]).unwrap();
+        assert!(out == sigma && jac.is_empty());
+    }
+}
+
+#[test]
+fn jacobian_arguments_are_checked() {
+    let lbl = LineByLine::new(&lines(), tips2021(), Options::default()).unwrap();
+    let repeated = [State::Pressure, State::Temperature, State::Pressure];
+    invalid(
+        jacobian(&lbl, &[1000.0], &[AIR], &repeated),
+        "Pressure is requested twice",
+    );
+    let (mut out, mut jac) = (vec![0.0; 2], vec![0.0; 3]);
+    invalid(
+        lbl.cross_section_state_jacobian(
+            &[1000.0, 1001.0],
+            &[AIR],
+            &STATES,
+            &mut out,
+            &mut jac,
+            None,
+        ),
+        "jac has 3 values, but the shape 3 × 1 × 2 needs 6",
+    );
 }
