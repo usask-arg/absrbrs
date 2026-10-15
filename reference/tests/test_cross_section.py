@@ -1,10 +1,12 @@
 """The cross-section reference: tight balls, the windows, and identities of the derivatives."""
 
+import sys
 from itertools import pairwise
 
 from flint import arb, ctx
 
 from absrbrs_reference.generators import cross_section as cs
+from absrbrs_reference.generators import line_state
 
 
 def test_records_cover_the_conditions_and_are_tight():
@@ -106,3 +108,83 @@ def test_kernel_at_the_centre():
         assert k_x == 0 or abs(k_x) < arb(2) ** -120
         # K_y(0, 0) = −2/√π.
         assert abs(k_y + 2 / arb.pi().sqrt()) < arb(2) ** -120
+
+
+def test_line_records_cover_every_field_of_every_line_and_are_tight():
+    bits, records = cs.generate_lines()
+    assert bits == 512
+    assert [r["case"] for r in records] == ["condition=1", "condition=4", "condition=7"]
+    n = len(cs.LINE_GRID)
+    assert n == 150 and cs.LINE_GRID[-1] == 1020.0
+    names = {
+        f"{kind}_{f}[{k}]"
+        for kind in ("d", "scale")
+        for f in line_state.FIELDS
+        for k in range(len(cs.LINES))
+    }
+    for r in records:
+        assert set(r["outputs"]) == names
+        for name, out in r["outputs"].items():
+            assert len(out["hi"]) == n, name
+            for hi, err in zip(out["hi"], out["err"], strict=True):
+                # Below the smallest normal double (the far Gaussian tails at p = 0) a double
+                # cannot hold 100 bits; a zero may carry the radius of the differences of q.
+                tiny = abs(hi) < sys.float_info.min and err < 1e-100
+                assert err <= 2.0**-100 * abs(hi) or tiny, name
+
+
+def test_line_derivative_scales_bound_the_derivatives():
+    _, records = cs.generate_lines()
+    for r in records:
+        for f in line_state.FIELDS:
+            for k in range(len(cs.LINES)):
+                d, scale = r["outputs"][f"d_{f}[{k}]"], r["outputs"][f"scale_{f}[{k}]"]
+                assert all(abs(a) <= b for a, b in zip(d["hi"], scale["hi"], strict=True))
+
+
+def test_only_nu_and_s_ref_act_at_zero_pressure_and_296_k():
+    _, records = cs.generate_lines()
+    at_zero = next(r for r in records if r["inputs"]["pressure"] == 0.0)
+    assert at_zero["inputs"]["temperature"] == 296.0
+    for f in line_state.FIELDS:
+        for k in range(len(cs.LINES)):
+            values = at_zero["outputs"][f"d_{f}[{k}]"]["hi"]
+            if f in ("nu", "s_ref") and k in (0, 1):
+                assert any(v != 0 for v in values), (f, k)
+            else:
+                assert all(v == 0 for v in values), (f, k)
+
+
+def test_the_s_ref_derivative_is_the_line_profile_per_unit_s_ref():
+    lines = cs.lines()
+    condition = cs.CONDITIONS[7]
+    partition = cs.partition_values(condition[0])
+    d = cs.evaluate_lines(lines, condition, partition)
+    with ctx.workprec(cs.PRECISION_BITS):
+        for k in (0, 1, 2):
+            # σ_k on LINE_GRID: σ is linear in S_ref.
+            sigma = cs.evaluate([lines[k]], condition, partition)["values"]
+            on_grid = [sigma[cs.GRID.index(nu)] for nu in cs.LINE_GRID]
+            s_ref = line_state.exact(lines[k]["s_ref"])
+            for v, dv in zip(on_grid, d[f"d_s_ref[{k}]"], strict=True):
+                assert abs(v - s_ref * dv) <= arb(2) ** -150 * abs(v), k
+
+
+def test_absent_self_fields_follow_their_defaults():
+    # Line 1 has neither n_self nor δ_self. With them made present at their defaults, the tied
+    # derivative is the sum of the two partials: ∂/∂n_air (tied) = ∂/∂n_air + ∂/∂n_self.
+    lines = cs.lines()
+    condition = cs.CONDITIONS[4]
+    partition = cs.partition_values(condition[0])
+    tied = cs.evaluate_lines([lines[1]], condition, partition)
+    explicit = dict(lines[1], n_self=lines[1]["n_air"], delta_self=lines[1]["delta_air"])
+    untied = cs.evaluate_lines([explicit], condition, partition)
+    with ctx.workprec(cs.PRECISION_BITS):
+        for own, other in (("n_air", "n_self"), ("delta_air", "delta_self")):
+            for t, u, v in zip(
+                tied[f"d_{own}[0]"], untied[f"d_{own}[0]"], untied[f"d_{other}[0]"], strict=True
+            ):
+                assert abs(t - (u + v)) <= arb(2) ** -150 * (abs(t) + abs(u) + abs(v)), own
+            # The partial at the default is the same either way.
+            for t, u in zip(tied[f"d_{other}[0]"], untied[f"d_{other}[0]"], strict=True):
+                assert abs(t - u) <= arb(2) ** -150 * abs(u), other

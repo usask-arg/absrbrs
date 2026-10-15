@@ -22,6 +22,16 @@ error a kernel meeting its spec can put into ∂σ/∂θ.
 One record per condition (case ``condition=<k>``), each with the whole grid, the lines, the
 cutoff and the partition values as inputs, and ``values``, ``d_<state>`` and ``scale_<state>``
 (state = temperature, pressure, vmr) as outputs over the grid.
+
+The line-field derivatives (`generate_lines`, file ``cross_section_lines.jsonl``) are made the
+same way: ∂σ/∂p for every field p of every line k, with the derivatives of that line's q by
+central differences in Arb with a step of 2^-80 times the larger of |p| and a scale of the
+field (`FIELD_SCALES`). An absent n_self or δ_self is perturbed from its default (the partial
+at the default), and perturbing n_air or δ_air leaves an absent n_self or δ_self following it,
+so ∂/∂n_air and ∂/∂δ_air include the self terms there. The windows stay on the catalogue ν₀
+(the engine's convention for ∂/∂ν₀). Outputs ``d_<field>[<k>]`` and ``scale_<field>[<k>]``, k
+in the order of `LINES`, on the coarser `LINE_GRID` at the three `LINE_CONDITIONS`, one record
+per condition (case ``condition=<k>``, k indexing `CONDITIONS`).
 """
 
 from __future__ import annotations
@@ -120,6 +130,45 @@ CONDITIONS = [
     (260.0, 300.0, 0.1),
 ]
 STATES = ("temperature", "pressure", "vmr")
+
+#: The grid of the line-field derivatives: 995 to 1005 cm⁻¹ every 0.1 (every other point of the
+#: uniform part), the cluster around line 0's centre and the point beyond every window (150
+#: points). It keeps the file small: 120 outputs per record.
+LINE_GRID = [*sorted({*_UNIFORM[::2], *_CLUSTER}), 1020.0]
+#: The conditions of the line-field derivatives (indices into `CONDITIONS`): p = 0 at 296 K, where
+#: only ν₀ and S_ref act (every width, shift and E″ derivative vanishes); 150 K at 1 atm with
+#: VMR 0.2 (pressure broadening, self terms); and 260 K at 300 Pa with VMR 0.1 (a Doppler core,
+#: with T ≠ 296 K for E″ and δ′_air).
+LINE_CONDITIONS = (1, 4, 7)
+#: Each field's step is STEP times the larger of |value| and this.
+FIELD_SCALES = {
+    "nu": Fraction(1),
+    "s_ref": Fraction(1e-25),
+    "e_lower": Fraction(1),
+    "gamma_air": Fraction(1, 100),
+    "gamma_self": Fraction(1, 100),
+    "n_air": Fraction(1),
+    "n_self": Fraction(1),
+    "delta_air": Fraction(1, 1000),
+    "deltap_air": Fraction(1, 10**5),
+    "delta_self": Fraction(1, 1000),
+}
+#: The fields an absent optional field defaults to.
+DEFAULTS = {"n_self": "n_air", "delta_self": "delta_air"}
+#: The components of q that each field enters (spec §5.2); the others have an exactly zero
+#: derivative, which a difference of two equal Arb balls would only bound by their radii.
+ENTERS = {
+    "nu": ("amplitude", "centre", "doppler_width", "y"),
+    "s_ref": ("amplitude",),
+    "e_lower": ("amplitude",),
+    "gamma_air": ("y",),
+    "gamma_self": ("y",),
+    "n_air": ("y",),
+    "n_self": ("y",),
+    "delta_air": ("centre",),
+    "deltap_air": ("centre",),
+    "delta_self": ("centre",),
+}
 
 
 def partition_values(temperature: float) -> list[dict]:
@@ -223,6 +272,84 @@ def evaluate(
                     out[f"d_{s}"][i] += terms[0] + terms[1] + terms[2]
                     out[f"scale_{s}"][i] += abs(terms[0]) + (abs(a * dx) + abs(a * d["y"])) * dw
     return out
+
+
+def perturbed(line: dict, field: str, delta: Fraction) -> dict:
+    """A copy of ``line`` with ``field`` moved by ``delta`` (from its default when absent)."""
+    out = dict(line)
+    value = out[field] if out[field] is not None else out[DEFAULTS[field]]
+    out[field] = Fraction(value) + delta
+    return out
+
+
+def evaluate_lines(
+    lines: list[dict], condition: tuple[float, float, float], partition: list[dict]
+) -> dict[str, list[arb]]:
+    """∂σ/∂p and its scale for every field p of every line, on LINE_GRID (see the module
+    docs)."""
+    t, p, vmr = (Fraction(v) for v in condition)
+    n = len(LINE_GRID)
+    out = {}
+    with ctx.workprec(PRECISION_BITS):
+        for k, line in enumerate(lines):
+            key = (line["molecule"], line["isotopologue"])
+            pv = next(v for v in partition if (v["molecule"], v["isotopologue"]) == key)
+            lq = (line_state.exact(pv["q_ref"]) / line_state.exact(pv["q"])).log()
+            mass = line["mass"]
+            q = line_state.line_shape(t, p, vmr, line, lq, mass)
+            dq = {}
+            for field in line_state.FIELDS:
+                value = line[field] if line[field] is not None else line[DEFAULTS[field]]
+                h = STEP * max(abs(Fraction(value)), FIELD_SCALES[field])
+                plus = line_state.line_shape(t, p, vmr, perturbed(line, field, h), lq, mass)
+                minus = line_state.line_shape(t, p, vmr, perturbed(line, field, -h), lq, mass)
+                two_h = 2 * line_state.exact(h)
+                dq[field] = {
+                    name: (plus[name] - minus[name]) / two_h if name in ENTERS[field] else arb(0)
+                    for name in q
+                }
+            d = {f: [arb(0)] * n for f in line_state.FIELDS}
+            scale = {f: [arb(0)] * n for f in line_state.FIELDS}
+            for i, nu in enumerate(LINE_GRID):
+                # The window test in double arithmetic, on the catalogue ν₀, as the engine.
+                if not (line["nu"] - CUTOFF <= nu < line["nu"] + CUTOFF):
+                    continue
+                x = (line_state.exact(nu) - q["centre"]) / q["doppler_width"]
+                kk, k_x, k_y = kernel(x, q["y"])
+                dw = (k_x * k_x + k_y * k_y).sqrt()
+                a = q["amplitude"]
+                for f in line_state.FIELDS:
+                    dd = dq[f]
+                    dx = -(dd["centre"] + x * dd["doppler_width"]) / q["doppler_width"]
+                    terms = (dd["amplitude"] * kk, a * k_x * dx, a * k_y * dd["y"])
+                    d[f][i] = terms[0] + terms[1] + terms[2]
+                    scale[f][i] = abs(terms[0]) + (abs(a * dx) + abs(a * dd["y"])) * dw
+            for f in line_state.FIELDS:
+                out[f"d_{f}[{k}]"] = d[f]
+                out[f"scale_{f}[{k}]"] = scale[f]
+    return out
+
+
+def generate_lines() -> tuple[int, list[dict]]:
+    records = []
+    line_list = lines()
+    for k in LINE_CONDITIONS:
+        condition = CONDITIONS[k]
+        partition = partition_values(condition[0])
+        inputs = {
+            "temperature": condition[0],
+            "pressure": condition[1],
+            "vmr": condition[2],
+            "cutoff": CUTOFF,
+            "grid": LINE_GRID,
+            "lines": line_list,
+            "partition": partition,
+        }
+        outputs = evaluate_lines(line_list, condition, partition)
+        records.append(
+            record("cross_section_lines", f"condition={k}", inputs, outputs, label="certified")
+        )
+    return PRECISION_BITS, records
 
 
 def generate() -> tuple[int, list[dict]]:

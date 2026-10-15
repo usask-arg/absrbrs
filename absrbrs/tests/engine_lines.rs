@@ -1,6 +1,6 @@
 //! Line-parameter derivatives through the public API: the layout of the line block, the
-//! validation of the parameters, and the forward block against the state Jacobian and against
-//! itself.
+//! validation of the parameters, the forward block against the state Jacobian and against
+//! itself, and every field against Richardson-extrapolated finite differences.
 
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineField, LineList};
@@ -493,4 +493,94 @@ fn a_combination_of_fields_is_the_weighted_sum_of_single_parameters() {
             }
         }
     }
+}
+
+/// The step of the central differences in `field`, absolute: ν₀ moves by 2e-6 cm⁻¹ (x by about
+/// 0.002 in the Doppler core at 300 Pa, and no grid point crosses a window edge: none lies
+/// within 1e-4 cm⁻¹ of one), the shifts by 1e-4 and 1e-6 cm⁻¹ atm⁻¹ (K⁻¹), the exponents by
+/// 1e-3, and the others by 1e-3 of their value (of 100 cm⁻¹ for E″ below 100 cm⁻¹).
+fn step(field: LineField, value: f64) -> f64 {
+    match field {
+        LineField::Nu => 2e-6,
+        LineField::NAir | LineField::NSelf => 1e-3,
+        LineField::DeltaAir | LineField::DeltaSelf => 1e-4,
+        LineField::DeltapAir => 1e-6,
+        LineField::ELower => 1e-3 * value.max(100.0),
+        _ => 1e-3 * value,
+    }
+}
+
+/// Every field of every line against Richardson-extrapolated central differences of the values
+/// on the Accurate tier, the list perturbed with `LineList::with_column`: perturbing an absent
+/// n_self or δ_self makes it present at its default ± h (the partial at the default), and
+/// perturbing n_air or δ_air leaves an absent n_self or δ_self following it (the tie rule).
+/// The error at each point is measured relative to max(|∂σ/∂θ|, 10⁻³ × the row's largest
+/// |∂σ/∂θ|), as for the state directions; a row that is exactly zero (E″ and δ′_air at 296 K)
+/// must have exactly zero differences.
+#[test]
+fn every_field_matches_richardson_finite_differences() {
+    let list = lines();
+    let options = Options::default().with_tier(Tier::Accurate);
+    let lbl = calculator(options);
+    let grid = grid();
+    let n = grid.len();
+    let params = every_field_of_every_line();
+    let (_, _, line_jac, layout) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
+    let mut worst = (0.0f64, String::new());
+    for (j, (l, field)) in (0..6)
+        .flat_map(|l| LineField::ALL.map(|f| (l, f)))
+        .enumerate()
+    {
+        // Line l alone: the other lines do not depend on its fields, and their rounding would
+        // swamp its differences where they are stronger.
+        let nu0 = list.value(LineField::Nu, l);
+        let alone = list.select(None, None, Some((nu0, nu0)));
+        assert_eq!(alone.len(), 1);
+        let value = list.value(field, l);
+        let h = step(field, value);
+        let at = |h: f64| {
+            let shifted = alone.with_column(field, vec![value + h]).unwrap();
+            let lbl = LineByLine::new(&shifted, tips2021(), options.with_cutoff(CUTOFF)).unwrap();
+            let mut out = vec![0.0; n * CONDITIONS.len()];
+            lbl.cross_section(&grid, &CONDITIONS, &mut out, None)
+                .unwrap();
+            out
+        };
+        let central = |h: f64| -> Vec<f64> {
+            let (p, m) = (at(h), at(-h));
+            p.iter().zip(&m).map(|(p, m)| (p - m) / (2.0 * h)).collect()
+        };
+        let (d1, d2) = (central(h), central(h / 2.0));
+        for (c, condition) in CONDITIONS.iter().enumerate() {
+            let row = dense(&layout, &line_jac, j, c);
+            let largest = row.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            for i in 0..n {
+                let fd = (4.0 * d2[c * n + i] - d1[c * n + i]) / 3.0;
+                if largest == 0.0 {
+                    assert_eq!(
+                        fd, 0.0,
+                        "line {l}, {field:?}, {condition:?}, ν = {}",
+                        grid[i]
+                    );
+                    continue;
+                }
+                let err = (row[i] - fd).abs() / row[i].abs().max(1e-3 * largest);
+                assert!(
+                    err <= 1e-8,
+                    "line {l}, {field:?}, {condition:?}, ν = {}: {err:e}",
+                    grid[i]
+                );
+                if err > worst.0 {
+                    worst = (
+                        err,
+                        format!("line {l}, {field:?}, {condition:?}, ν = {}", grid[i]),
+                    );
+                }
+            }
+        }
+    }
+    eprintln!(
+        "line fields vs Richardson differences: worst {:e} at {}",
+        worst.0, worst.1
+    );
 }
