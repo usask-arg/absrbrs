@@ -214,7 +214,7 @@ fn kernel_value_equals_the_kernel_bitwise() {
     for edge in [6.0, 8.0, 9.0, 15.0, 27.0, 50.0, 1750.0] {
         for y in [0.0, 1e-3, 0.01, next(0.01, true), 0.5, 3.0] {
             let x = (edge * edge - y * y).max(0.0).sqrt();
-            for x in [next(x, false), x, next(x, true), edge] {
+            for x in [next(x, false), x, next(x, true), next(edge, false), edge] {
                 same_value(x, y);
             }
         }
@@ -225,6 +225,10 @@ fn kernel_value_equals_the_kernel_bitwise() {
         (2.0, -0.0),
         (1.0, -1e-300),
         (1.0, f64::NAN),
+        (f64::INFINITY, 1.0),
+        (f64::NAN, 1.0),
+        (1.0, f64::INFINITY),
+        (f64::MAX, 0.0),
     ] {
         same_value(x, y);
     }

@@ -6344,8 +6344,8 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 - **§10.2, derivatives (accepted by the maintainer, 2026-10-14).** "Values + 3 state
   derivatives ≤ 1.5 × our own value path" conflicts with optimising the value path on its own
   (see "Targets"). For phase 1c-i the target is: the derivative path costs at most 1.5 × the
-  values computed with the full kernel triplet, and both ratios are reported. Measured: 1.50
-  (Task 6). Phase 1d keeps ≤ 1.5 × the fast (value-only) path as a goal, with sasktran2's own
+  values computed with the full kernel triplet, and both ratios are reported. Measured: 1.49 (O₂) /
+  1.51 (CO₂, missed) (Task 6). Phase 1d keeps ≤ 1.5 × the fast (value-only) path as a goal, with sasktran2's own
   ratio for context and the nightly SIMD option if needed.
 - **§7.1, API names.** `LineByLine::new(&lines, partition, options)` takes the partition
   function by value (`P: PartitionFunction + 'static`; `tips2021()` is passed as is), so that

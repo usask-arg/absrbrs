@@ -5,7 +5,9 @@
 //! Rows: `<list>/<path>/<threads>t`, with path `values` or `jacobian` (values and the three
 //! state derivatives), at 1 and 8 threads. The O₂ list runs all 100 conditions. The CO₂ list
 //! runs every 25th level (4 conditions), because one 100-condition serial call takes about
-//! 5 minutes; the tasks are per condition, so the time per condition is what compares.
+//! 2.8 minutes for values and 6.6 minutes for the Jacobian; the tasks are per condition, so the
+//! time per condition is what compares (but see `docs/plans/phase-1c-i-followups.md`: fewer
+//! tasks change the parallel efficiency).
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -14,7 +16,7 @@ use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineList};
 use absrbrs::partition::tips2021;
 use absrbrs::{Condition, LineByLine, Options, State};
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 
 /// SplitMix64: a small deterministic generator, so the line lists are the same on every run.
 struct Rng(u64);
@@ -106,6 +108,9 @@ fn bench_engine(c: &mut Criterion) {
     let mut group = c.benchmark_group("engine");
     group
         .sample_size(10)
+        // Each sample runs the same number of iterations. Criterion's automatic mode already
+        // chose this for every row (each takes about 1 s or more); set it so it cannot change.
+        .sampling_mode(SamplingMode::Flat)
         .warm_up_time(Duration::from_secs(1))
         .measurement_time(Duration::from_secs(10));
     for (name, lines, band, conditions) in &cases {

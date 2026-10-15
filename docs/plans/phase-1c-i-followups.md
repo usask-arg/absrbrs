@@ -17,8 +17,17 @@ The workload (`absrbrs/benches/engine.rs`): a 10⁵-point grid; synthetic lists 
 lines over 12 950–13 170 cm⁻¹ with 100 conditions (T = 250 + 40 cos(z/15 km) K,
 p = 101 325 exp(−z/7 km) Pa, z = 0–99 km), and of 3 × 10⁴ CO₂-like lines over
 6 170–6 400 cm⁻¹ with every 25th of those conditions (4 conditions: one serial
-100-condition CO₂ call takes several minutes, and the tasks are per condition, so the time
-per condition is what compares).
+100-condition CO₂ call takes about 2.8 minutes for values and 6.6 minutes for the Jacobian,
+25 times the 4-condition rows below, and the tasks are per condition, so the time per
+condition is what compares).
+
+The 4-condition CO₂ list is a departure from spec §10.1 for the parallel-efficiency target:
+a call has 4 × 49 = 196 (condition, tile) tasks instead of 100 × 49 = 4900, so the 8 threads
+have far fewer tasks to balance, and its conditions are 4 levels (0, 25, 50 and 75 km) rather
+than the whole profile, a different mix of line widths and so of Fast-tier regions. Its
+1-thread rows and derivative ratio compare per condition; its 8-thread rows do not stand for
+the spec workload. Phase 1d measures the 100-condition CO₂ list at 8 threads (one values call
+should take about 25 s, so the row is affordable there).
 
 After Task 6 (value-only kernel, point-by-point evaluation):
 
@@ -29,20 +38,43 @@ After Task 6 (value-only kernel, point-by-point evaluation):
 
 ### Targets
 
-- Derivative cost, `jacobian/1t ÷ values/1t`, target ≤ 1.5 (restated for 1c-i as ≤ 1.5 × the
-  full kernel's value path). Against the value-only values path: O₂ 2.25×, CO₂ 2.37× (missed).
-  Against the values path with the full kernel's K (`profile::add_values` temporarily using
-  `faddeeva::kernel(…).k`, `cargo bench -p absrbrs --bench engine -- --quick 'o2/values/1t'`,
-  which also matched the CO₂ row; one run each: O₂ 10.14 s, CO₂ 10.54 s): O₂ 1.49× (met),
-  CO₂ 1.51× (missed, by 0.7%). The value-only kernel stays: it makes the values path 1.51×
-  (O₂) and 1.57× (CO₂) faster, and the ratio misses only because the denominator got smaller.
-- Parallel efficiency, `1t ÷ (8 × 8t)`, target ≥ 80%: O₂ values 89.8%, O₂ Jacobian 83.4%,
-  CO₂ values 85.8% (met); CO₂ Jacobian 76.7% (missed). The 8-thread rows, rerun alone after
-  two minutes idle (`cargo bench -p absrbrs --bench engine -- '/8t'`), gave 0.953, 2.31, 1.019
-  and 2.60 s (O₂ values, O₂ Jacobian, CO₂ values, CO₂ Jacobian): the CO₂ Jacobian miss is
-  reproducible (76.6% on the rerun). Not investigated in Task 6; the CO₂ call has 4 × 49 = 196
-  tasks, each heavy in line state (3 × 10⁴ lines per tile window), so scheduling granularity
-  and memory traffic are candidates.
+The derivative target was restated by the maintainer on 2026-10-14 (the §10.2, derivatives
+deviation in `docs/plans/2026-10-14-phase-1c-i-engine.md`): for phase 1c-i the derivative path
+costs at most 1.5 × the values computed with the full kernel triplet, and both ratios are
+reported; phase 1d keeps ≤ 1.5 × the value-only path as its goal.
+
+- Derivative cost, `jacobian/1t ÷ values/1t`, target ≤ 1.5 × the full kernel's value path.
+  Against the value-only values path: O₂ 2.25×, CO₂ 2.37× (the phase 1d goal; missed).
+  Against the values path with the full kernel's K: O₂ 1.49× (met), CO₂ 1.51× (missed, by
+  0.7%). The full-kernel values were measured by changing `profile::add_values` to
+  `faddeeva::kernel(…).k` for one run of
+  `cargo bench -p absrbrs --bench engine -- --quick 'o2/values/1t'` and then reverting it.
+  Criterion treats that filter as a regular expression matched anywhere in the row name, so it
+  also selected `co2/values/1t` (its "o2/values/1t" is a substring); the one run gave both
+  rows: O₂ 10.14 s, CO₂ 10.54 s. Both ratios sit at the threshold within the noise: each
+  denominator is a single `--quick` run, and between runs the 1-thread rows spread by about
+  0.4% (the 8-thread rows by about 7%). CO₂ is still recorded as a miss. The value-only kernel
+  stays: it makes the values path 1.51× (O₂) and 1.57× (CO₂) faster, and the ratio against it
+  misses only because its denominator got smaller.
+- Parallel efficiency, `1t ÷ (8 × 8t)`, target ≥ 80%:
+  - O₂ values 89.8% and CO₂ values 85.8% (met).
+  - O₂ Jacobian: marginal. 83.4% from the table, 81.9% with the 8-thread rerun below (2.31 s)
+    and 79.1% in the final `task6` baseline run (15.16 s at 1 thread, 2.397 s at 8 threads):
+    79–83% over three runs, with the last run missing.
+  - CO₂ Jacobian 76.7% (missed). The 8-thread rows, rerun alone after two minutes idle
+    (`cargo bench -p absrbrs --bench engine -- '/8t'`), gave 0.953, 2.31, 1.019 and 2.60 s
+    (O₂ values, O₂ Jacobian, CO₂ values, CO₂ Jacobian): the miss is reproducible (76.6% on the
+    rerun; 77.5% in the final baseline run).
+
+  Not investigated in Task 6. Candidates for the misses:
+  - the reduced CO₂ workload above (196 tasks, not 4900, and a different condition mix);
+  - the clock: the performance cores run at a lower clock with all eight busy than with one
+    busy, which lowers every 8-thread efficiency independently of the engine;
+  - scheduling on 8 performance and 4 efficiency cores: rayon's 8 threads are not pinned, and
+    macOS may move one onto an efficiency core while background processes occupy a
+    performance core, so the slowest thread sets the call's time;
+  - the Jacobian tasks' memory traffic (each CO₂ tile computes the state and its Jacobian for
+    about 7 × 10³ lines).
 
 ### Decisions
 
@@ -53,7 +85,10 @@ O₂ 39.0, 39.3 and 39.0%, CO₂ 41.1, 41.9 and 42.0% at the surface, 30 km and 
 Accurate tier's value-only form takes 5.2 to 6.6 ns against 75 to 91 ns (its derivative
 evaluates a depth-16 or depth-20 continued fraction beyond |z| = 6). On the engine, O₂
 values at 1 thread take 6.72 s against 10.14 s with the full kernel's K. Kept: every Fast
-window is more than 10% faster.
+window is more than 10% faster. The 39–42% overstates the gain: the `fast_value` row writes one
+output array, while the `fast` row writes three through `kernel_into`, so part of the
+difference is stores, not arithmetic. The engine numbers (6.72 s against 10.14 s for O₂
+values at 1 thread, 34% less) are the real gain.
 
 Every region of the value-only kernel is bitwise equal to the full kernel's K (none relies on
 the Fast-tier error bound alone): the Lorentzian, Humlíček region I, the depth-2 to 4 Laplace
@@ -76,3 +111,14 @@ Tile size (`cargo bench -p absrbrs --bench engine -- --quick 'values'`, `TILE` e
 2048 is kept.
 
 The `task6` criterion baseline was saved last from the committed state of Task 6, for Task 7.
+
+## Later phases
+
+- **Phase 1d or 1c-ii: one implementation per formula.** The value-only forms
+  (`laplace_cf_value`, `gauss_cf_value`, `fast::k` with `lorentzian_k` and `humlicek_1_k`,
+  `taylor::w`, `weideman::w`) duplicate the value arithmetic of the full forms in
+  `faddeeva/cf.rs`, `fast/mod.rs`, `fast/taylor.rs` and `fast/weideman.rs`; the bitwise tests
+  catch drift but nothing prevents it. Refactor each pair into one const-generic
+  implementation (e.g. `<const DERIVATIVE: bool>`) whose value path is the same code in both
+  instantiations, so the bitwise equality holds by construction. Not done in Task 6 because
+  Task 7 replaces these files by exact text.
