@@ -54,7 +54,9 @@ def test_public_names():
 
 def test_test_hooks_live_outside_the_extension_namespace():
     assert set(_absrbrs.__all__) == {
+        "LineByLine",
         "LineList",
+        "MAX_CROSS_SECTION_VALUES",
         "__version__",
         "faddeeva_w",
         "isotopologue_info",

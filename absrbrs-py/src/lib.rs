@@ -6,6 +6,7 @@
 
 use pyo3::prelude::*;
 
+mod engine;
 mod errors;
 mod lines;
 mod partition;
@@ -21,6 +22,8 @@ fn _absrbrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lines::molecule_id, m)?)?;
     m.add_function(wrap_pyfunction!(lines::isotopologue_info, m)?)?;
     m.add_function(wrap_pyfunction!(partition::tips2021, m)?)?;
+    m.add_class::<engine::PyLineByLine>()?;
+    m.add("MAX_CROSS_SECTION_VALUES", engine::MAX_CROSS_SECTION_VALUES)?;
     testing::register(m)?;
     Ok(())
 }

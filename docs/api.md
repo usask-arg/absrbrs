@@ -16,8 +16,24 @@ once the crate is published. Both follow the {doc}`conventions`.
    pre-release ``0.1.0-alpha.1``, for example, is ``0.1.0a1``).
 ```
 
-The package also re-exports {class}`absrbrs.LineList` and the exceptions of {mod}`absrbrs.errors`,
-and provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
+The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineByLine`,
+{class}`absrbrs.CrossSection`, {class}`absrbrs.LineList` and the exceptions of
+{mod}`absrbrs.errors`, and provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
+
+## Cross sections
+
+```{eval-rst}
+.. automodule:: absrbrs.engine
+   :no-members:
+
+.. autofunction:: absrbrs.cross_section
+
+.. autoclass:: absrbrs.LineByLine
+   :members: cross_section
+
+.. autoclass:: absrbrs.CrossSection
+   :members: derivatives, d, to_xarray
+```
 
 ## `absrbrs.LineList`
 

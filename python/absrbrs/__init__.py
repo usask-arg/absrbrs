@@ -4,6 +4,7 @@ from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _version
 
 from absrbrs import _absrbrs, partition, special
+from absrbrs.engine import CrossSection, LineByLine, cross_section
 from absrbrs.errors import (
     AbsrbrsError,
     InvalidInputError,
@@ -15,12 +16,15 @@ from absrbrs.lines import LineList
 
 __all__ = [
     "AbsrbrsError",
+    "CrossSection",
     "InvalidInputError",
+    "LineByLine",
     "LineList",
     "MissingPartitionFunctionError",
     "OutsideTableError",
     "ParseError",
     "__version__",
+    "cross_section",
     "partition",
     "special",
 ]

@@ -1,0 +1,376 @@
+"""Line-by-line absorption cross sections and their derivatives with respect to the state.
+
+A line at nu_0 contributes to the grid points nu with nu_0 - W <= nu < nu_0 + W, where W is the
+cutoff (25 cm^-1 by default) and nu_0 the unshifted line centre; its Voigt profile is centred on
+the pressure-shifted centre. Cross sections are in m^2/molecule, per molecule of the species
+with every isotopologue at its natural abundance (HITRAN intensities include the abundance).
+The derivatives are with respect to the temperature (K), the total pressure (Pa) and the volume
+mixing ratio, each with the other two held fixed; the VMR derivative includes the
+self-broadening and self-shift terms.
+"""
+
+from __future__ import annotations
+
+import operator
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+from absrbrs import _absrbrs
+from absrbrs._convert import invalid_input, number, numeric, read_only, real, reals
+from absrbrs._convert import molecule as to_molecule
+from absrbrs.lines import LineList
+
+if TYPE_CHECKING:
+    import xarray
+
+__all__ = ["CrossSection", "LineByLine", "cross_section"]
+
+#: The state directions, in the order the derivatives may be requested.
+STATES = ("temperature", "pressure", "vmr")
+_UNITS = {
+    "temperature": "m2 molecule-1 K-1",
+    "pressure": "m2 molecule-1 Pa-1",
+    "vmr": "m2 molecule-1",
+}
+
+PartitionTables = Mapping[tuple[int | str, int], tuple[ArrayLike, ArrayLike]]
+
+
+class CrossSection:
+    """Cross sections on a wavenumber grid for a set of conditions, with their derivatives.
+
+    Returned by :func:`cross_section` and :meth:`LineByLine.cross_section`; every array is
+    read-only.
+
+    Attributes
+    ----------
+    values : numpy.ndarray
+        The cross sections, m^2/molecule, shaped ``condition_shape + (n_grid,)``, where
+        ``condition_shape`` is the broadcast shape of the temperature, pressure and VMR.
+    wavenumber : numpy.ndarray
+        The grid, cm^-1, in the caller's order (the order of the last axis of ``values``).
+    temperature, pressure, vmr : numpy.ndarray
+        The conditions, K, Pa and dimensionless, broadcast to ``condition_shape``.
+    derivatives : tuple of str
+        The names of the derivatives computed, for :meth:`d`.
+    """
+
+    __slots__ = ("_derivatives", "pressure", "temperature", "values", "vmr", "wavenumber")
+
+    def __init__(
+        self,
+        values: NDArray[np.float64],
+        derivatives: dict[str, NDArray[np.float64]],
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+    ) -> None:
+        self.values = values
+        self._derivatives = derivatives
+        self.wavenumber = wavenumber
+        self.temperature = temperature
+        self.pressure = pressure
+        self.vmr = vmr
+
+    @property
+    def derivatives(self) -> tuple[str, ...]:
+        """The names of the derivatives computed, in the order requested."""
+        return tuple(self._derivatives)
+
+    def d(self, name: str) -> NDArray[np.float64]:
+        """The derivative of the cross sections with respect to ``name``.
+
+        Parameters
+        ----------
+        name : str
+            ``"temperature"`` (m^2/(molecule K)), ``"pressure"`` (m^2/(molecule Pa)) or
+            ``"vmr"`` (m^2/molecule).
+
+        Returns
+        -------
+        numpy.ndarray
+            Shaped like :attr:`values`.
+
+        Raises
+        ------
+        KeyError
+            If the derivative was not requested.
+        """
+        try:
+            return self._derivatives[name]
+        except KeyError:
+            requested = ", ".join(map(repr, self._derivatives)) or "none"
+            message = f"derivative {name!r} was not requested (requested: {requested})"
+            raise KeyError(message) from None
+
+    def to_xarray(self) -> xarray.Dataset:
+        """The cross sections as an ``xarray.Dataset``.
+
+        The variables are ``cross_section`` and ``d_<name>`` for each derivative, with dims
+        ``(*condition dims, "wavenumber")``: the condition dims are ``"condition"`` for 1-D
+        conditions and ``"condition_0"``, ``"condition_1"``, ... otherwise (none for scalar
+        conditions). ``wavenumber``, ``temperature``, ``pressure`` and ``vmr`` are
+        coordinates. Every variable carries its ``units``.
+
+        Raises
+        ------
+        ImportError
+            If xarray is not installed (``pip install 'absrbrs[xarray]'``).
+        """
+        try:
+            import xarray
+        except ImportError as error:
+            raise ImportError(
+                "CrossSection.to_xarray needs xarray: pip install 'absrbrs[xarray]'"
+            ) from error
+        ndim = self.temperature.ndim
+        dims = ("condition",) if ndim == 1 else tuple(f"condition_{k}" for k in range(ndim))
+        full = (*dims, "wavenumber")
+        data: dict[str, Any] = {
+            "cross_section": (full, self.values, {"units": "m2 molecule-1"}),
+        }
+        for name, d in self._derivatives.items():
+            data[f"d_{name}"] = (full, d, {"units": _UNITS[name]})
+        coords = {
+            "wavenumber": ("wavenumber", self.wavenumber, {"units": "cm-1"}),
+            "temperature": (dims, self.temperature, {"units": "K"}),
+            "pressure": (dims, self.pressure, {"units": "Pa"}),
+            "vmr": (dims, self.vmr, {"units": "1"}),
+        }
+        return xarray.Dataset(data, coords=coords)
+
+    def __repr__(self) -> str:
+        names = ", ".join(self._derivatives) or "none"
+        return (
+            f"CrossSection(conditions {self.temperature.shape}, {self.wavenumber.size} "
+            f"wavenumbers, derivatives: {names})"
+        )
+
+
+def _tables(
+    partition: PartitionTables | None,
+) -> list[tuple[int, int, NDArray[np.float64], NDArray[np.float64]]]:
+    """The user partition tables as (molecule, isotopologue, T, Q) for the extension."""
+    if partition is None:
+        return []
+    if not isinstance(partition, Mapping):
+        raise TypeError("partition must map (molecule, isotopologue) to (temperature, q)")
+    tables = []
+    for key, value in partition.items():
+        try:
+            molecule, isotopologue = key
+            temperature, q = value
+        except (TypeError, ValueError):
+            raise TypeError(
+                f"partition must map (molecule, isotopologue) to (temperature, q), not "
+                f"{key!r} to {type(value).__name__}"
+            ) from None
+        what = f"the partition table of {key!r}"
+        tables.append(
+            (
+                to_molecule(molecule),
+                number("isotopologue", isotopologue),
+                reals("temperature", f"{what}: temperature", temperature),
+                reals("q", f"{what}: q", q),
+            )
+        )
+    return tables
+
+
+def _conditions(
+    temperature: ArrayLike, pressure: ArrayLike, vmr: ArrayLike
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """The conditions broadcast together, as contiguous float64 copies."""
+    arrays = [
+        np.asarray(numeric(name, value, "iuf", "real numbers"), dtype=np.float64)
+        for name, value in (("temperature", temperature), ("pressure", pressure), ("vmr", vmr))
+    ]
+    try:
+        t, p, x = np.broadcast_arrays(*arrays)
+    except ValueError:
+        shapes = ", ".join(str(a.shape) for a in arrays)
+        raise invalid_input(
+            f"temperature, pressure and vmr do not broadcast together (shapes {shapes})"
+        ) from None
+    return np.array(t), np.array(p), np.array(x)
+
+
+def _derivative_names(derivatives: str | Sequence[str]) -> list[str]:
+    names = [derivatives] if isinstance(derivatives, str) else list(derivatives)
+    for name in names:
+        if not isinstance(name, str):
+            raise TypeError(f"derivative names must be str, not {type(name).__name__}")
+    return names
+
+
+class LineByLine:
+    """A line-by-line cross-section calculator: a line list prepared for repeated evaluation.
+
+    Construction does the per-line work once (culling, isotopologue masses, the partition
+    functions at 296 K); each :meth:`cross_section` call then evaluates the conditions.
+
+    Parameters
+    ----------
+    lines : LineList
+        The lines.
+    tier : {"fast", "accurate"}, optional
+        The accuracy tier of the Faddeeva kernel (see :mod:`absrbrs.special`).
+    cutoff : float, optional
+        The cutoff width W, cm^-1 (finite and positive).
+    cull_below : float, optional
+        If given, the lines with S_ref below it (cm^-1/(molecule cm^-2)) are dropped.
+    partition : dict, optional
+        User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
+        temperatures (K) of a table, for the isotopologues it covers; the others use
+        TIPS-2021. ``molecule`` may be a number or a name. Each table must cover 296 K and
+        the temperatures of every call; it is interpolated in ln Q against ln T.
+
+    Raises
+    ------
+    TypeError
+        If an argument has the wrong type.
+    InvalidInputError
+        If an option or a table is invalid, an isotopologue of the lines has no known mass,
+        or a partition function does not cover 296 K.
+    MissingPartitionFunctionError
+        If an isotopologue has no partition function.
+    """
+
+    __slots__ = ("_inner",)
+
+    def __init__(
+        self,
+        lines: LineList,
+        *,
+        tier: str = "fast",
+        cutoff: float = 25.0,
+        cull_below: float | None = None,
+        partition: PartitionTables | None = None,
+    ) -> None:
+        if not isinstance(lines, LineList):
+            raise TypeError(f"lines must be a LineList, not {type(lines).__name__}")
+        if not isinstance(tier, str):
+            raise TypeError(f"tier must be a str, not {type(tier).__name__}")
+        cull = None if cull_below is None else real("cull_below", cull_below)
+        self._inner = _absrbrs.LineByLine(
+            lines._inner, tier, real("cutoff", cutoff), cull, _tables(partition)
+        )
+
+    def __len__(self) -> int:
+        """The number of lines evaluated (after culling)."""
+        return len(self._inner)
+
+    def cross_section(
+        self,
+        *,
+        wavenumber: ArrayLike,
+        temperature: ArrayLike,
+        pressure: ArrayLike,
+        vmr: ArrayLike,
+        derivatives: str | Sequence[str] = (),
+        num_threads: int = 1,
+    ) -> CrossSection:
+        """Cross sections, and optionally their state derivatives, on a wavenumber grid.
+
+        Parameters
+        ----------
+        wavenumber : array_like
+            The grid, cm^-1: 1-D, finite and without duplicates, in any order (the results
+            follow it).
+        temperature, pressure, vmr : array_like
+            The conditions: temperatures (K, > 0), total pressures (Pa, >= 0) and volume
+            mixing ratios (0 to 1), broadcast together; the conditions are the broadcast
+            elements in C order.
+        derivatives : str or sequence of str, optional
+            Any of ``"temperature"``, ``"pressure"`` and ``"vmr"``, each at most once.
+        num_threads : int, optional
+            The number of threads. The results are bitwise identical for any value; each
+            thread count uses a pool that is created on first use and kept.
+
+        Returns
+        -------
+        CrossSection
+
+        Raises
+        ------
+        TypeError
+            If an argument has the wrong type.
+        InvalidInputError
+            If the grid has duplicates or non-finite values, a condition is invalid, a
+            derivative is unknown or repeated, ``num_threads`` is not 1 to 1024, or the
+            outputs would exceed ``MAX_CROSS_SECTION_VALUES`` values.
+        OutsideTableError
+            If a temperature is outside an isotopologue's partition-function table.
+        MemoryError
+            If the outputs cannot be allocated.
+        """
+        nu = reals("wavenumber", "wavenumber", wavenumber)
+        t, p, x = _conditions(temperature, pressure, vmr)
+        names = _derivative_names(derivatives)
+        threads = operator.index(num_threads)
+        if threads < 1:
+            raise invalid_input(f"num_threads must be 1 to 1024, not {threads}")
+        order = None if np.all(nu[1:] > nu[:-1]) else np.argsort(nu, kind="stable")
+        grid = nu if order is None else np.ascontiguousarray(nu[order])
+        if order is not None and np.any(grid[1:] == grid[:-1]):
+            raise invalid_input("the wavenumber grid has duplicate values")
+        values, jac = self._inner.cross_section(
+            grid, t.ravel(), p.ravel(), x.ravel(), names, threads
+        )
+        shape = (*t.shape, nu.size)
+
+        def caller_order(a: NDArray[np.float64]) -> NDArray[np.float64]:
+            if order is None:
+                return read_only(a)
+            out = np.empty_like(a)
+            out[..., order] = a
+            return read_only(out)
+
+        values = caller_order(values.reshape(shape))
+        jac = jac.reshape((len(names), *shape))
+        derivative = {name: caller_order(jac[k]) for k, name in enumerate(names)}
+        return CrossSection(
+            values,
+            derivative,
+            read_only(nu.copy()),
+            read_only(t),
+            read_only(p),
+            read_only(x),
+        )
+
+
+def cross_section(
+    lines: LineList,
+    *,
+    wavenumber: ArrayLike,
+    temperature: ArrayLike,
+    pressure: ArrayLike,
+    vmr: ArrayLike,
+    tier: str = "fast",
+    cutoff: float = 25.0,
+    cull_below: float | None = None,
+    derivatives: str | Sequence[str] = (),
+    partition: PartitionTables | None = None,
+    num_threads: int = 1,
+) -> CrossSection:
+    """Cross sections of ``lines``, and optionally their state derivatives.
+
+    A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=...,
+    partition=...).cross_section(wavenumber=..., ...)``. Build a :class:`LineByLine` once to
+    evaluate the same lines repeatedly. See :class:`LineByLine` and
+    :meth:`LineByLine.cross_section` for the parameters, the return value and the
+    exceptions.
+    """
+    lbl = LineByLine(lines, tier=tier, cutoff=cutoff, cull_below=cull_below, partition=partition)
+    return lbl.cross_section(
+        wavenumber=wavenumber,
+        temperature=temperature,
+        pressure=pressure,
+        vmr=vmr,
+        derivatives=derivatives,
+        num_threads=num_threads,
+    )

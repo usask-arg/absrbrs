@@ -31,6 +31,11 @@ pub struct PyLineList {
 }
 
 impl PyLineList {
+    /// The core line list.
+    pub fn inner(&self) -> &lines::LineList {
+        &self.inner
+    }
+
     fn wrap(py: Python<'_>, result: absrbrs::Result<lines::LineList>) -> PyResult<PyLineList> {
         result
             .map(|inner| PyLineList { inner })

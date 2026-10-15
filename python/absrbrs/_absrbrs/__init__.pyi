@@ -8,6 +8,8 @@ from numpy.typing import NDArray
 from . import _testing as _testing
 
 __all__ = [
+    "MAX_CROSS_SECTION_VALUES",
+    "LineByLine",
     "LineList",
     "__version__",
     "faddeeva_w",
@@ -18,6 +20,7 @@ __all__ = [
 ]
 
 __version__: Final[str]
+MAX_CROSS_SECTION_VALUES: Final[int]
 
 def faddeeva_w(
     z: NDArray[np.complex128], tier: str
@@ -71,3 +74,24 @@ def isotopologue_info(molecule: int, isotopologue: int) -> _IsotopologueInfo: ..
 def tips2021(
     molecule: int, isotopologue: int, temperature: NDArray[np.float64]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+@final
+class LineByLine:
+    def __new__(
+        cls,
+        lines: LineList,
+        tier: str,
+        cutoff: float,
+        cull_below: float | None,
+        partition: list[tuple[int, int, NDArray[np.float64], NDArray[np.float64]]],
+    ) -> LineByLine: ...
+    def __len__(self) -> int: ...
+    def cross_section(
+        self,
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        derivatives: list[str],
+        num_threads: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
