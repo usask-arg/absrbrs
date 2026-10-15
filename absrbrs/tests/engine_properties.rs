@@ -1,10 +1,10 @@
 //! Invariants of the engine under random inputs (spec §8.3): σ is linear in S_ref, and no
-//! finite input panics.
+//! finite input panics, with or without line parameters, nor in the adjoint.
 
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineField, LineList};
 use absrbrs::partition::{TabulatedPartition, tips2021};
-use absrbrs::{Condition, LineByLine, Options, State};
+use absrbrs::{Condition, Derivatives, LineByLine, LineParam, Options, State};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use std::sync::OnceLock;
@@ -325,7 +325,8 @@ proptest! {
     /// Valid but extreme inputs (lines anywhere from 10⁻³⁰⁰ to 10³⁰⁰ cm⁻¹, grids on both sides
     /// of zero, two conditions with any temperature and pressure (including p = 0), any
     /// cutoff, with a partition table that covers every temperature) never panic: the results
-    /// may overflow to ∞ or NaN, but the call returns.
+    /// may overflow to ∞ or NaN, but the call returns. Also with every field of every line
+    /// as a parameter, and in the adjoint.
     #[test]
     fn extreme_valid_inputs_never_panic(
         nu in prop::collection::vec(magnitude(-300.0, 300.0), 1..6),
@@ -374,5 +375,145 @@ proptest! {
         lbl.cross_section(&grid, &conditions, &mut out, None).unwrap();
         lbl.cross_section_state_jacobian(&grid, &conditions, &STATES, &mut out, &mut jac, None)
             .unwrap();
+        let params: Vec<LineParam> = (0..n)
+            .flat_map(|l| LineField::ALL.map(|f| LineParam::single(l, f)))
+            .collect();
+        let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+        let mut line_jac = vec![0.0; layout.values_len(conditions.len()).unwrap()];
+        let derivatives = Derivatives::new(&STATES, &params);
+        lbl.cross_section_jacobian(
+            &grid, &conditions, derivatives, &mut out, &mut jac, &mut line_jac, None,
+        )
+        .unwrap();
+        lbl.cross_section_vjp(&grid, &conditions, &vec![1.0; m], None).unwrap();
     }
+}
+
+/// A random line parameter: any of the four kinds, with line indices that are mostly small
+/// (the lists have up to 12 lines) but may be out of range, sometimes no entry, and weights
+/// that may be huge, zero or not finite.
+fn line_param() -> impl Strategy<Value = LineParam> {
+    let line = prop_oneof![9 => 0usize..3, 1 => 0usize..14];
+    let field = (0..LineField::COUNT).prop_map(|k| LineField::ALL[k]);
+    let lines = prop_oneof![
+        9 => prop::collection::btree_set(line.clone(), 1..4)
+            .prop_map(|s| s.into_iter().collect::<Vec<_>>()),
+        1 => Just(vec![]),
+    ];
+    let weight = prop_oneof![
+        8 => -10.0..10.0f64,
+        1 => mixed(-10.0..10.0f64),
+        1 => prop_oneof![Just(f64::NAN), Just(f64::INFINITY)],
+    ];
+    let entries = prop::collection::btree_map((line.clone(), 0..LineField::COUNT), weight, 0..4)
+        .prop_map(|m| {
+            m.into_iter()
+                .map(|((l, f), w)| (l, LineField::ALL[f], w))
+                .collect()
+        });
+    prop_oneof![
+        (line, field.clone()).prop_map(|(l, f)| LineParam::single(l, f)),
+        (field.clone(), lines.clone()).prop_map(|(f, lines)| LineParam::scale(f, lines)),
+        (field, lines).prop_map(|(f, lines)| LineParam::offset(f, lines)),
+        entries.prop_map(LineParam::combination),
+    ]
+}
+
+/// Runs a random call of `cross_section_jacobian` with line parameters, then of
+/// `cross_section_vjp`. Returns whether the forward call gave `Ok` with a non-zero line block.
+/// Wrong lengths, repeated states and invalid parameters must be errors.
+fn exercise_lines(
+    case: &Case,
+    params: &[LineParam],
+    line_delta: i64,
+    cotangent: &[f64],
+) -> Result<bool, TestCaseError> {
+    let tier = if case.accurate {
+        Tier::Accurate
+    } else {
+        Tier::Fast
+    };
+    let options = Options::default().with_tier(tier).with_cutoff(case.cutoff);
+    let Ok(lbl) = LineByLine::new(&case.lines, tips2021(), options) else {
+        return Ok(false);
+    };
+    let conditions: Vec<Condition> = case
+        .conditions
+        .iter()
+        .map(|&(t, p, x)| Condition::new(t, p, x))
+        .collect();
+    let pool = case.pooled.then(pool2);
+    let states: Vec<State> = case.states.iter().flatten().map(|&i| STATES[i]).collect();
+    let n = case.grid.len() * conditions.len();
+    let layout = lbl.line_jacobian_layout(&case.grid, params);
+    let line_len = layout
+        .as_ref()
+        .ok()
+        .and_then(|l| l.values_len(conditions.len()))
+        .unwrap_or(0);
+    let sized = |len: usize, delta: i64| {
+        usize::try_from((i64::try_from(len).unwrap() + delta).max(0)).unwrap()
+    };
+    let (mut out, mut state_jac, mut line_jac) = (
+        vec![0.0; sized(n, case.out_delta)],
+        vec![0.0; sized(n * states.len(), case.jac_delta)],
+        vec![0.0; sized(line_len, line_delta)],
+    );
+    let result = lbl.cross_section_jacobian(
+        &case.grid,
+        &conditions,
+        Derivatives::new(&states, params),
+        &mut out,
+        &mut state_jac,
+        &mut line_jac,
+        pool,
+    );
+    let mut distinct = states.clone();
+    distinct.sort_by_key(|s| *s as usize);
+    distinct.dedup();
+    let wrong = layout.is_err()
+        || out.len() != n
+        || state_jac.len() != n * states.len()
+        || line_jac.len() != line_len
+        || distinct.len() != states.len();
+    if wrong {
+        prop_assert!(result.is_err(), "gave Ok: {:?}, {:?}", case, params);
+    }
+    let mut g = cotangent.to_vec();
+    g.resize(n, 0.5);
+    let _ = lbl.cross_section_vjp(&case.grid, &conditions, &g, pool);
+    Ok(result.is_ok() && line_jac.iter().any(|&v| v != 0.0))
+}
+
+/// Arbitrary finite inputs with random line parameters (valid or not), buffer lengths that may
+/// be off and arbitrary cotangents give results or errors, never a panic, in the forward call
+/// and in the adjoint. Over the run a meaningful fraction of the cases must reach the kernel
+/// with line parameters (`Ok` with a non-zero line block).
+#[test]
+fn line_derivatives_and_the_adjoint_never_panic() {
+    let cases = 512;
+    let mut runner = TestRunner::new(Config::with_cases(cases));
+    let reached = std::cell::Cell::new(0u32);
+    let strategy = (
+        case(),
+        prop::collection::vec(line_param(), 1..4),
+        prop_oneof![9 => Just(0i64), 1 => -2i64..=2],
+        prop::collection::vec(mixed(-1.0..1.0f64), 0..200),
+    );
+    runner
+        .run(&strategy, |(c, params, line_delta, cotangent)| {
+            if exercise_lines(&c, &params, line_delta, &cotangent)? {
+                reached.set(reached.get() + 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let fraction = f64::from(reached.get()) / f64::from(cases);
+    println!("cases reaching the kernel with line parameters: {fraction:.3}");
+    // 0.11 to 0.17 over seven runs (the seed is random): the bound is about 5 standard
+    // deviations below.
+    assert!(
+        fraction >= 0.05,
+        "only {fraction} of the cases reach the kernel"
+    );
 }

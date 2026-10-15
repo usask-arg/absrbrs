@@ -1,13 +1,13 @@
 //! Line-parameter derivatives and the adjoint through the public API: the layout of the line
 //! block, the validation of the parameters, the forward block against the state Jacobian and
-//! against itself, every field against Richardson-extrapolated finite differences, and the
-//! adjoint against the forward block.
+//! against itself, every field against Richardson-extrapolated finite differences, the
+//! adjoint against the forward block, and the determinism of both.
 
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineField, LineList};
 use absrbrs::partition::tips2021;
 use absrbrs::{
-    Condition, Derivatives, Error, LineByLine, LineJacobianLayout, LineParam, Options, State,
+    Condition, Derivatives, Error, LineByLine, LineJacobianLayout, LineParam, Options, State, TILE,
 };
 
 /// Six CO₂ (molecule 2) and H₂O (molecule 1) lines near 1000 cm⁻¹, given unsorted. Sorted by ν₀
@@ -725,4 +725,180 @@ fn vjp_arguments_are_checked() {
         lbl.cross_section_vjp(&grid, &[hot], &ok, None),
         Err(Error::OutsideTable { .. })
     ));
+}
+
+fn pool(threads: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+}
+
+/// 20 000 points (10 tiles) from 985 to 1020 cm⁻¹.
+fn long_grid() -> Vec<f64> {
+    (0..20_000)
+        .map(|i| 985.0 + 35.0 * f64::from(i) / 19_999.0)
+        .collect()
+}
+
+/// Every field of every line, a scale over every line and an offset over three.
+fn many_params() -> Vec<LineParam> {
+    let mut params = every_field_of_every_line();
+    params.push(LineParam::scale(LineField::GammaAir, 0..6));
+    params.push(LineParam::offset(LineField::Nu, [0, 2, 5]));
+    params
+}
+
+/// The forward blocks and the adjoint on `pool`, as bit patterns.
+fn on_pool(
+    lbl: &LineByLine,
+    grid: &[f64],
+    g: &[f64],
+    pool: Option<&rayon::ThreadPool>,
+) -> [Vec<u64>; 5] {
+    let params = many_params();
+    let layout = lbl.line_jacobian_layout(grid, &params).unwrap();
+    let n = grid.len() * CONDITIONS.len();
+    let (mut out, mut state_jac) = (vec![0.0; n], vec![0.0; 3 * n]);
+    let mut line_jac = vec![0.0; layout.values_len(CONDITIONS.len()).unwrap()];
+    lbl.cross_section_jacobian(
+        grid,
+        &CONDITIONS,
+        Derivatives::new(&STATES, &params),
+        &mut out,
+        &mut state_jac,
+        &mut line_jac,
+        pool,
+    )
+    .unwrap();
+    let gradient = lbl.cross_section_vjp(grid, &CONDITIONS, g, pool).unwrap();
+    let (fields, state) = gradient.into_parts();
+    let fields: Vec<f64> = fields.concat();
+    [
+        bits(&out),
+        bits(&state_jac),
+        bits(&line_jac),
+        bits(&fields),
+        bits(&state),
+    ]
+}
+
+/// A cotangent with values of both signs, one per (condition, point).
+fn cotangent(n: usize) -> Vec<f64> {
+    (0..n)
+        .map(|i| ((i as f64) * 0.618_033_988_749_895).fract() - 0.4)
+        .collect()
+}
+
+#[test]
+fn line_blocks_and_the_adjoint_are_bitwise_identical_for_any_thread_count() {
+    let grid = long_grid();
+    let g = cotangent(grid.len() * CONDITIONS.len());
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let lbl = calculator(Options::default().with_tier(tier));
+        let serial = on_pool(&lbl, &grid, &g, None);
+        for threads in [1, 2, 8] {
+            let parallel = on_pool(&lbl, &grid, &g, Some(&pool(threads)));
+            assert_eq!(parallel, serial, "{tier:?}, {threads} threads");
+        }
+    }
+}
+
+/// The tiles start at different grid points when the grid starts elsewhere. The line block
+/// keeps its value at every point bitwise; so does the adjoint for a cotangent that is zero
+/// outside the slice, since each line's window is summed in one piece, in grid order (adding
+/// the zeros changes no bit).
+#[test]
+fn line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall() {
+    let grid = long_grid();
+    let n = grid.len();
+    let params = many_params();
+    let lbl = calculator(Options::default());
+    let full = lbl.line_jacobian_layout(&grid, &params).unwrap();
+    let (_, _, line_jac, _) = jacobian(&lbl, &grid, &CONDITIONS, &[], &params).unwrap();
+    for (start, end) in [
+        (1, n),
+        (777, n),
+        (TILE - 1, n - 3),
+        (TILE + 5, 3 * TILE / 2),
+    ] {
+        let slice = &grid[start..end];
+        let (_, _, sliced, layout) = jacobian(&lbl, slice, &CONDITIONS, &[], &params).unwrap();
+        for c in 0..CONDITIONS.len() {
+            for j in 0..params.len() {
+                let whole = dense(&full, &line_jac, j, c);
+                let part = dense(&layout, &sliced, j, c);
+                assert_eq!(
+                    bits(&part),
+                    bits(&whole[start..end]),
+                    "{start}..{end}, c = {c}, j = {j}"
+                );
+            }
+        }
+        let g_slice = cotangent(slice.len() * CONDITIONS.len());
+        let mut g_full = vec![0.0; n * CONDITIONS.len()];
+        for c in 0..CONDITIONS.len() {
+            g_full[c * n + start..c * n + end]
+                .copy_from_slice(&g_slice[c * slice.len()..(c + 1) * slice.len()]);
+        }
+        let a = lbl
+            .cross_section_vjp(slice, &CONDITIONS, &g_slice, None)
+            .unwrap();
+        let b = lbl
+            .cross_section_vjp(&grid, &CONDITIONS, &g_full, None)
+            .unwrap();
+        for field in LineField::ALL {
+            assert_eq!(
+                bits(a.field(field)),
+                bits(b.field(field)),
+                "{start}..{end}, {field:?}"
+            );
+        }
+        assert_eq!(bits(a.state()), bits(b.state()), "{start}..{end}: state");
+    }
+}
+
+/// More conditions than one batch of the adjoint (130 > `MAX_BATCH` = 64: three batches):
+/// each condition's state gradient equals that of a call with that condition alone, and the
+/// field gradients equal the sum of those calls' in condition order, bitwise.
+#[test]
+fn the_adjoint_over_many_conditions_equals_one_call_per_condition() {
+    let grid = grid();
+    let n = grid.len();
+    let conditions: Vec<Condition> = (0..130)
+        .map(|k| {
+            let k = f64::from(k);
+            Condition::new(
+                200.3 + 2.0 * k,
+                101_325.0 * (-k / 8.0).exp(),
+                0.01 * k / 40.0,
+            )
+        })
+        .collect();
+    let g = cotangent(n * conditions.len());
+    let lbl = calculator(Options::default());
+    let all = lbl.cross_section_vjp(&grid, &conditions, &g, None).unwrap();
+    let mut sums = [[0.0; 6]; LineField::COUNT];
+    for (c, condition) in conditions.iter().enumerate() {
+        let one = lbl
+            .cross_section_vjp(&grid, &[*condition], &g[c * n..(c + 1) * n], None)
+            .unwrap();
+        assert_eq!(
+            bits(one.state()),
+            bits(&all.state()[3 * c..3 * c + 3]),
+            "condition {c}"
+        );
+        for field in LineField::ALL {
+            for (s, v) in sums[field as usize].iter_mut().zip(one.field(field)) {
+                *s += v;
+            }
+        }
+    }
+    for field in LineField::ALL {
+        assert_eq!(
+            bits(all.field(field)),
+            bits(&sums[field as usize]),
+            "{field:?}"
+        );
+    }
 }
