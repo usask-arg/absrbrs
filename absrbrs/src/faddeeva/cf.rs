@@ -26,6 +26,21 @@ pub(crate) fn laplace_cf(z: Complex64, depth: u32) -> (Complex64, Complex64) {
     )
 }
 
+/// The value of [`laplace_cf`] alone, with the same arithmetic (so bitwise equal to its w).
+pub(crate) fn laplace_cf_value(z: Complex64, depth: u32) -> Complex64 {
+    let mut f = z;
+    for k in (1..=depth).rev() {
+        let a = 0.5 * f64::from(k);
+        f = z - a * f.inv();
+    }
+    I * FRAC_1_SQRT_PI * f.inv()
+}
+
+/// The value of [`gauss_cf`] alone, with the same arithmetic (so bitwise equal to its w).
+pub(crate) fn gauss_cf_value(z: Complex64, depth: u32) -> Complex64 {
+    laplace_cf_value(z, depth) + (-(z * z)).exp()
+}
+
 /// exp(−z²) plus the continued fraction, and its derivative: keeps the Gaussian core that the
 /// asymptotic expansion lacks. exp(−z²) overflows for y above about 26.6: small y only.
 pub(crate) fn gauss_cf(z: Complex64, depth: u32) -> (Complex64, Complex64) {

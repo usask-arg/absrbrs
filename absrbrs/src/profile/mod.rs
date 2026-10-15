@@ -1,0 +1,380 @@
+//! The profile layer (spec §6.4): one line's contribution over the grid points of its window,
+//! from its shape quantities q = (A, ν₀′, σ_D, y). The reduced offset is formed as
+//! x = ((ν − ν₀) − Δ)/σ_D with Δ = ν₀′ − ν₀ (see [`LineProfile::x`]), not as (ν − ν₀′)/σ_D.
+
+use std::ops::Range;
+
+use crate::faddeeva::fast::{self, Region};
+use crate::faddeeva::{self, Tier};
+use crate::state::LineShape;
+
+/// The inputs of one line's profile at one condition.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineProfile {
+    /// The unshifted centre ν₀, cm⁻¹.
+    pub nu0: f64,
+    /// The pressure shift ν₀′ − ν₀, cm⁻¹ (`state::line_shift`).
+    pub shift: f64,
+    /// 1/σ_D, cm.
+    pub inv_width: f64,
+    /// A, m²/molecule.
+    pub amplitude: f64,
+    /// y = γ_L/σ_D.
+    pub y: f64,
+}
+
+impl LineProfile {
+    /// The profile of a line at ν₀ = `nu0` with shift `shift` and shape `q`.
+    pub(crate) fn new(nu0: f64, shift: f64, q: &LineShape<f64>) -> LineProfile {
+        LineProfile {
+            nu0,
+            shift,
+            inv_width: 1.0 / q.doppler_width,
+            amplitude: q.amplitude,
+            y: q.y,
+        }
+    }
+
+    /// x = ((ν − ν₀) − shift)/σ_D at the grid point `nu`. Every path computes x with this
+    /// function, so the values and the Jacobian see the same x.
+    #[inline]
+    pub(crate) fn x(&self, nu: f64) -> f64 {
+        ((nu - self.nu0) - self.shift) * self.inv_width
+    }
+}
+
+/// The ranges of `grid` (a line's window, in order) over which the Fast tier's region does not
+/// change, with `f(region, range)` called for each. The region depends on |x| for the line's
+/// y only, and |x| falls, then rises, along the window, so each region is one range on each
+/// side of the centre, found by binary search with the kernel's own classification.
+///
+/// This assumes that the classification is monotone in |x| at fixed y: that `f64::hypot` is
+/// monotone (non-decreasing) in x for fixed y, so that each |z| threshold of `fast::region` is
+/// crossed once, and that x = `LineProfile::x(ν)` is non-decreasing in ν (it is: IEEE
+/// subtraction and multiplication by a positive 1/σ_D are monotone). `hypot` is a platform
+/// libm call; `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks the assumption
+/// at every threshold on each CI platform.
+fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
+    let region_at = |nu: f64| {
+        let x = p.x(nu);
+        fast::region(if x < 0.0 { -x } else { x }, y).0
+    };
+    let centre = grid.partition_point(|&nu| p.x(nu) < 0.0);
+    for side in [0..centre, centre..grid.len()] {
+        let mut i = side.start;
+        while i < side.end {
+            let region = region_at(grid[i]);
+            let end = i + grid[i..side.end].partition_point(|&nu| region_at(nu) == region);
+            f(region, i..end);
+            i = end;
+        }
+    }
+}
+
+/// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
+/// length: the line's window within a tile). The Fast tier runs one loop per region range
+/// ([`fast_ranges`]); the Accurate tier runs point by point. Either way each point uses the
+/// value-only kernel's arithmetic, which equals the full kernel's K bitwise, so these values
+/// equal those of [`add_values_and_derivatives`].
+pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
+    if tier != Tier::Fast {
+        return add_values_pointwise(grid, p, tier, out);
+    }
+    let y = p.y + 0.0;
+    fast_ranges(grid, p, y, |region, range| {
+        let (grid, out) = (&grid[range.clone()], &mut out[range]);
+        let xs = grid.iter().map(|&nu| p.x(nu));
+        fast::values_in_region(region, y, xs, |i, k| out[i] += p.amplitude * k);
+    });
+}
+
+/// [`add_values`], point by point with `faddeeva::kernel_value`.
+fn add_values_pointwise(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
+    for (o, &nu) in out.iter_mut().zip(grid) {
+        *o += p.amplitude * faddeeva::kernel_value(p.x(nu), p.y, tier);
+    }
+}
+
+/// The coefficients of one line's derivative with respect to one state direction θ (spec
+/// §6.4, without the pedestal term): ∂σ/∂θ = a·K + (b + c·x)·K_x + d·K_y, with a = ∂A/∂θ,
+/// b = −A (∂ν₀′/∂θ)/σ_D, c = −A (∂σ_D/∂θ)/σ_D and d = A ∂y/∂θ.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Coefficients {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+}
+
+impl Coefficients {
+    /// The coefficients for q and its derivative `dq` with respect to θ.
+    pub(crate) fn new(q: &LineShape<f64>, dq: &LineShape<f64>) -> Coefficients {
+        let inv_width = 1.0 / q.doppler_width;
+        Coefficients {
+            a: dq.amplitude,
+            b: -q.amplitude * dq.centre * inv_width,
+            c: -q.amplitude * dq.doppler_width * inv_width,
+            d: q.amplitude * dq.y,
+        }
+    }
+}
+
+/// Adds A·K(xᵢ, y) to `out[i]`, and a·K + (b + c·xᵢ)·K_x + d·K_y to `jac[k][i]` for each of the
+/// N directions, at each grid point `grid[i]` (every slice has the length of `grid`). The
+/// directions are independent, so the result for one direction does not depend on N. The
+/// Fast tier runs one loop per region range, the Accurate tier point by point; both are
+/// bitwise equal to `faddeeva::kernel` at each point.
+pub(crate) fn add_values_and_derivatives<const N: usize>(
+    grid: &[f64],
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    tier: Tier,
+    out: &mut [f64],
+    jac: &mut [&mut [f64]; N],
+) {
+    if tier != Tier::Fast {
+        return add_values_and_derivatives_pointwise(grid, p, coefficients, tier, out, jac);
+    }
+    let y = p.y + 0.0;
+    fast_ranges(grid, p, y, |region, range| {
+        let start = range.start;
+        let xs = grid[range.clone()].iter().map(|&nu| p.x(nu));
+        fast::triplets_in_region(region, y, xs, |i, x, k| {
+            accumulate(start + i, x, k, p, coefficients, out, jac);
+        });
+    });
+}
+
+/// [`add_values_and_derivatives`], point by point with `faddeeva::kernel`.
+fn add_values_and_derivatives_pointwise<const N: usize>(
+    grid: &[f64],
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    tier: Tier,
+    out: &mut [f64],
+    jac: &mut [&mut [f64]; N],
+) {
+    for (i, &nu) in grid.iter().enumerate() {
+        let x = p.x(nu);
+        accumulate(
+            i,
+            x,
+            faddeeva::kernel(x, p.y, tier),
+            p,
+            coefficients,
+            out,
+            jac,
+        );
+    }
+}
+
+/// Adds point `i`'s terms, with the triplet `k` at x.
+#[inline]
+fn accumulate<const N: usize>(
+    i: usize,
+    x: f64,
+    k: faddeeva::Kernel,
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    out: &mut [f64],
+    jac: &mut [&mut [f64]; N],
+) {
+    out[i] += p.amplitude * k.k;
+    for (row, c) in jac.iter_mut().zip(coefficients) {
+        row[i] += c.a * k.k + (c.b + c.c * x) * k.k_x + c.d * k.k_y;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A line at 1000 cm⁻¹ with σ_D = 10^`width` cm⁻¹, y = 0 or 10^`y`, a small shift, and a
+    /// sorted grid of up to 400 points within ±2000 σ_D of it (every Fast-tier region).
+    fn case() -> impl Strategy<Value = (LineProfile, Vec<f64>)> {
+        (
+            -4.0..-1.0f64,
+            prop::option::weighted(0.9, -8.0..4.0f64),
+            -1e-3..1e-3f64,
+            prop::collection::vec(-2000.0..2000.0f64, 1..400),
+        )
+            .prop_map(|(width, y, shift, xs)| {
+                let sigma = 10f64.powf(width);
+                let p = LineProfile {
+                    nu0: 1000.0,
+                    shift,
+                    inv_width: 1.0 / sigma,
+                    amplitude: 1.5e-23,
+                    y: y.map_or(0.0, |y| 10f64.powf(y)),
+                };
+                let mut grid: Vec<f64> = xs.iter().map(|x| 1000.0 + x * sigma).collect();
+                grid.sort_by(f64::total_cmp);
+                grid.dedup();
+                (p, grid)
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// The region ranges give every point the value of point-by-point evaluation, bitwise.
+        #[test]
+        fn region_ranges_equal_pointwise_values((p, grid) in case()) {
+            let (mut ranged, mut pointwise) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
+            add_values(&grid, &p, Tier::Fast, &mut ranged);
+            add_values_pointwise(&grid, &p, Tier::Fast, &mut pointwise);
+            prop_assert_eq!(ranged, pointwise);
+        }
+
+        /// The same for the values and derivatives of the Jacobian path.
+        #[test]
+        fn region_ranges_equal_pointwise_derivatives((p, grid) in case()) {
+            let c = Coefficients { a: 0.3, b: -1.7, c: 0.9, d: 2.2 };
+            let n = grid.len();
+            let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
+            let (mut a1, mut b1, mut a2, mut b2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+            let coefficients = [c, Coefficients { a: -1.0, ..c }];
+            add_values_and_derivatives(&grid, &p, &coefficients, Tier::Fast, &mut o1, &mut [&mut a1, &mut b1]);
+            add_values_and_derivatives_pointwise(&grid, &p, &coefficients, Tier::Fast, &mut o2, &mut [&mut a2, &mut b2]);
+            prop_assert_eq!(o1, o2);
+            prop_assert_eq!(a1, a2);
+            prop_assert_eq!(b1, b2);
+        }
+    }
+
+    /// The next double `n` ulps above (n > 0) or below (n < 0) a positive v.
+    fn ulps(v: f64, n: i64) -> f64 {
+        f64::from_bits(v.to_bits().wrapping_add_signed(n))
+    }
+
+    /// The first x ≥ 0 with `x.hypot(y) >= r` (y < r), by bisection on the bit patterns.
+    fn crossing(r: f64, y: f64) -> f64 {
+        let (mut lo, mut hi) = (0u64, r.to_bits());
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if f64::from_bits(mid).hypot(y) >= r {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        f64::from_bits(hi)
+    }
+
+    /// The assumption of [`fast_ranges`], at every |z| threshold of the Fast tier and a spread
+    /// of y: `hypot` is non-decreasing in x over ±64 ulps of each crossing; and on grids placed
+    /// at each threshold (the |z| crossings under `hypot`, and the near-axis x edges) ± a few
+    /// ulps, on both sides of the centre, the region ranges equal point-by-point evaluation
+    /// bitwise, for the values and for the derivatives. Deterministic, and cheap enough to run
+    /// on every CI platform, where `hypot` comes from the platform's libm.
+    #[test]
+    fn thresholds_are_monotone_and_ranges_bitwise_exact() {
+        use crate::faddeeva::fast::{
+            R_CF2, R_CF3, R_CF4, R_HUMLICEK1, R_LORENTZIAN, X_GAUSS_MAX, X_TAYLOR_GAUSS,
+            Y_NEAR_AXIS,
+        };
+        let radii = [R_CF4, R_CF3, R_CF2, R_HUMLICEK1, R_LORENTZIAN];
+        let mut ys = vec![0.0, -0.0, 5e-324, 1e-300, 1e-8, 0.005];
+        for e in [Y_NEAR_AXIS, R_CF4, R_CF3, R_CF2, R_HUMLICEK1] {
+            ys.extend((-2..=2).map(|k| ulps(e, k)));
+        }
+        ys.extend((0..120).map(|i| 10f64.powf(-9.0 + 12.3 * f64::from(i) / 119.0)));
+        // x = ν exactly, so the grid places x where we want it.
+        let line = |y: f64| LineProfile {
+            nu0: 0.0,
+            shift: 0.0,
+            inv_width: 1.0,
+            amplitude: 1.0,
+            y,
+        };
+        let coefficients = [
+            Coefficients {
+                a: 0.3,
+                b: -1.7,
+                c: 0.9,
+                d: 2.2,
+            },
+            Coefficients {
+                a: -1.0,
+                b: 0.4,
+                c: -0.6,
+                d: 1.1,
+            },
+            Coefficients {
+                a: 0.0,
+                b: 1.0,
+                c: 0.0,
+                d: -0.5,
+            },
+        ];
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let mut points = 0;
+        for &y in &ys {
+            let mut xs = vec![0.0];
+            for e in [X_TAYLOR_GAUSS, X_GAUSS_MAX] {
+                xs.extend((-4..=4).map(|k| ulps(e, k)));
+            }
+            for r in radii.into_iter().filter(|&r| y.abs() < r) {
+                let x0 = crossing(r, y.abs());
+                let scan: Vec<f64> = (-64..=64).map(|k| ulps(x0, k)).collect();
+                for w in scan.windows(2) {
+                    assert!(
+                        w[0].hypot(y) <= w[1].hypot(y),
+                        "hypot not monotone at x = {:e}, y = {y:e}",
+                        w[0]
+                    );
+                }
+                xs.extend((-4..=4).map(|k| ulps(x0, k)));
+                let analytic = ((r - y) * (r + y)).sqrt();
+                xs.extend((-4..=4).map(|k| ulps(analytic, k)));
+            }
+            let mut grid: Vec<f64> = xs.iter().flat_map(|&x| [-x, x]).collect();
+            grid.sort_by(f64::total_cmp);
+            grid.dedup_by(|a, b| a.to_bits() == b.to_bits());
+            points += grid.len();
+            let (p, n) = (line(y), grid.len());
+            let (mut ranged, mut pointwise) = (vec![0.0; n], vec![0.0; n]);
+            add_values(&grid, &p, Tier::Fast, &mut ranged);
+            add_values_pointwise(&grid, &p, Tier::Fast, &mut pointwise);
+            assert_eq!(bits(&ranged), bits(&pointwise), "values, y = {y:e}");
+            let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
+            let (mut j1, mut j2) = (
+                [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
+                [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
+            );
+            {
+                let [a, b, c] = &mut j1;
+                add_values_and_derivatives(
+                    &grid,
+                    &p,
+                    &coefficients,
+                    Tier::Fast,
+                    &mut o1,
+                    &mut [a, b, c],
+                );
+            }
+            {
+                let [a, b, c] = &mut j2;
+                add_values_and_derivatives_pointwise(
+                    &grid,
+                    &p,
+                    &coefficients,
+                    Tier::Fast,
+                    &mut o2,
+                    &mut [a, b, c],
+                );
+            }
+            assert_eq!(bits(&o1), bits(&o2), "Jacobian path values, y = {y:e}");
+            assert_eq!(
+                bits(&o1),
+                bits(&ranged),
+                "values against the Jacobian path's K, y = {y:e}"
+            );
+            for k in 0..3 {
+                assert_eq!(bits(&j1[k]), bits(&j2[k]), "derivative {k}, y = {y:e}");
+            }
+        }
+        assert!(points > 10_000, "{points} points");
+    }
+}

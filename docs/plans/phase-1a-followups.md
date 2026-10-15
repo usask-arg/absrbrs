@@ -130,7 +130,9 @@ and the TIPS notice file and the safe `.QTpy` conversion, under the Licence gate
   num-integer, rawpointer, rustc-hash and portable-atomic-util (MIT or Apache-2.0), num-complex,
   thiserror, and the rest of the lockfile's runtime tree. Phase 1b adds serde_json, now a core
   dependency, with serde_core and itoa (MIT or Apache-2.0), memchr (Unlicense or MIT) and zmij
-  (MIT). Their licences require reproducing the
+  (MIT). Phase 1c-i adds rayon and rayon-core, with crossbeam-deque, crossbeam-epoch,
+  crossbeam-utils and either (all MIT or Apache-2.0), in the core and the binding. Their
+  licences require reproducing the
   copyright and permission notices in binary redistributions. Before the first wheel is published,
   add a generated notice file for the bundled crates (for example with `cargo-about`), list it in
   `pyproject.toml` `license-files`, and add a paragraph to `THIRD_PARTY.md`; or record an explicit

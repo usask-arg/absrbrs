@@ -5,8 +5,8 @@ mod weideman;
 
 use num_complex::Complex64;
 
-use super::FRAC_1_SQRT_PI;
-use super::cf::{gauss_cf, laplace_cf};
+use super::cf::{gauss_cf, gauss_cf_value, laplace_cf, laplace_cf_value};
+use super::{FRAC_1_SQRT_PI, Kernel};
 
 /// Near-axis threshold: y ≤ Y_NEAR_AXIS selects the Gauss continued fraction or the Taylor series.
 pub(crate) const Y_NEAR_AXIS: f64 = 0.01;
@@ -88,6 +88,107 @@ pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
         Region::Taylor3 => taylor::w_and_derivative(x, y),
         Region::Weideman24 => weideman::w_and_derivative(z),
     }
+}
+
+/// K = Re w for Re z ≥ 0 and Im z ≥ 0, without the derivative. Each region uses the
+/// arithmetic of [`w_and_derivative`] for the value, so the result is bitwise equal to its
+/// Re w (the value-only kernel of the phase 1c-i design: every region is of the bitwise kind).
+pub(crate) fn k(x: f64, y: f64) -> f64 {
+    let z = Complex64::new(x, y);
+    let (region, r) = region(x, y);
+    match region {
+        Region::GaussCf5 => gauss_cf_value(z, 5).re,
+        Region::Lorentzian => lorentzian_k(y, r),
+        Region::Humlicek1 => humlicek_1_k(x, y),
+        Region::Cf2 => laplace_cf_value(z, 2).re,
+        Region::Cf3 => laplace_cf_value(z, 3).re,
+        Region::Cf4 => laplace_cf_value(z, 4).re,
+        Region::Taylor3 => taylor::w(x, y).re,
+        Region::Weideman24 => weideman::w(z).re,
+    }
+}
+
+/// Calls `f(i, K)` for each x = `xs[i]` (all in `region` at y once reflected to |x|), with K by
+/// that region's arithmetic in [`k`]: bitwise equal to `faddeeva::kernel_value(x, y, Fast)` for
+/// y ≥ 0 (already `+ 0.0`). The loop runs one formula, without per-point classification.
+pub(crate) fn values_in_region(
+    region: Region,
+    y: f64,
+    xs: impl Iterator<Item = f64>,
+    mut f: impl FnMut(usize, f64),
+) {
+    macro_rules! each {
+        (|$a:ident| $k:expr) => {
+            for (i, x) in xs.enumerate() {
+                let $a = if x < 0.0 { -x } else { x };
+                f(i, $k);
+            }
+        };
+    }
+    match region {
+        Region::GaussCf5 => each!(|a| gauss_cf_value(Complex64::new(a, y), 5).re),
+        Region::Lorentzian => each!(|a| lorentzian_k(y, a.hypot(y))),
+        Region::Humlicek1 => each!(|a| humlicek_1_k(a, y)),
+        Region::Cf2 => each!(|a| laplace_cf_value(Complex64::new(a, y), 2).re),
+        Region::Cf3 => each!(|a| laplace_cf_value(Complex64::new(a, y), 3).re),
+        Region::Cf4 => each!(|a| laplace_cf_value(Complex64::new(a, y), 4).re),
+        Region::Taylor3 => each!(|a| taylor::w(a, y).re),
+        Region::Weideman24 => each!(|a| weideman::w(Complex64::new(a, y)).re),
+    }
+}
+
+/// Calls `f(i, x, triplet)` for each x = `xs[i]` (all in `region` at y once reflected to |x|),
+/// with the triplet by that region's arithmetic in [`w_and_derivative`]: bitwise equal to
+/// `faddeeva::kernel(x, y, Fast)` for y ≥ 0 (already `+ 0.0`).
+pub(crate) fn triplets_in_region(
+    region: Region,
+    y: f64,
+    xs: impl Iterator<Item = f64>,
+    mut f: impl FnMut(usize, f64, Kernel),
+) {
+    macro_rules! each {
+        (|$a:ident| $w:expr) => {
+            for (i, x) in xs.enumerate() {
+                let $a = if x < 0.0 { -x } else { x };
+                let (w, dw): (Complex64, Complex64) = $w;
+                // As `faddeeva::w`: w′(−x + iy) = −conj(w′(x + iy)) negates Re w′ only.
+                let k_x = if x < 0.0 { -dw.re } else { dw.re };
+                f(
+                    i,
+                    x,
+                    Kernel {
+                        k: w.re,
+                        k_x,
+                        k_y: -dw.im,
+                    },
+                );
+            }
+        };
+    }
+    match region {
+        Region::GaussCf5 => each!(|a| gauss_cf(Complex64::new(a, y), 5)),
+        Region::Lorentzian => each!(|a| lorentzian(a, y, a.hypot(y))),
+        Region::Humlicek1 => each!(|a| humlicek_1(a, y)),
+        Region::Cf2 => each!(|a| laplace_cf(Complex64::new(a, y), 2)),
+        Region::Cf3 => each!(|a| laplace_cf(Complex64::new(a, y), 3)),
+        Region::Cf4 => each!(|a| laplace_cf(Complex64::new(a, y), 4)),
+        Region::Taylor3 => each!(|a| taylor::w_and_derivative(a, y)),
+        Region::Weideman24 => each!(|a| weideman::w_and_derivative(Complex64::new(a, y))),
+    }
+}
+
+/// Re w of [`lorentzian`]: (y/r)·(1/(√π r)).
+fn lorentzian_k(y: f64, r: f64) -> f64 {
+    (y / r) * (FRAC_1_SQRT_PI / r)
+}
+
+/// Re w of [`humlicek_1`]: y(x² + y² + ½)/(√π |D|²).
+fn humlicek_1_k(x: f64, y: f64) -> f64 {
+    let r2 = x * x + y * y;
+    let a = (x - y) * (x + y) - 0.5;
+    let b = 2.0 * x * y;
+    let d2 = a * a + b * b;
+    y * (r2 + 0.5) * (FRAC_1_SQRT_PI / d2)
 }
 
 /// Depth 0: w = i/(√π z), w′ = −i/(√π z²). With r = |z|, c = x/r and s = y/r:

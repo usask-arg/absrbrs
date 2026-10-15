@@ -14,6 +14,12 @@ pub(crate) use w_im::w_im;
 use super::FRAC_1_SQRT_PI;
 use super::cf::{gauss_cf, laplace_cf};
 
+/// K = Re w(z) for Re z ≥ 0 and Im z ≥ 0: Johnson's value, as in [`w_and_derivative`],
+/// without the derivative.
+pub(crate) fn k(z: Complex64) -> f64 {
+    w::w(z).re
+}
+
 /// w(z) and w′(z) for Re z ≥ 0 and Im z ≥ 0.
 ///
 /// The value is Johnson's. The derivative uses the identity w′ = −2zw + 2i/√π for |z| < 6,

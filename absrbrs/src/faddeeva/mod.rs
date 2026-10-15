@@ -7,7 +7,7 @@
 
 mod accurate;
 mod cf;
-mod fast;
+pub(crate) mod fast;
 
 pub use num_complex::Complex64;
 
@@ -75,6 +75,21 @@ pub fn kernel(x: f64, y: f64, tier: Tier) -> Kernel {
         k: w.re,
         k_x: dw.re,
         k_y: -dw.im,
+    }
+}
+
+/// K = Re w(x + iy) alone, for y ≥ 0: bitwise equal to `kernel(x, y, tier).k`, at a lower cost
+/// (the derivative is not computed). For y < 0 or NaN, the result is NaN.
+pub fn kernel_value(x: f64, y: f64, tier: Tier) -> f64 {
+    if y.is_nan() || y < 0.0 {
+        return f64::NAN;
+    }
+    // As in `w`: K is even in x, and `+ 0.0` turns y = −0.0 into +0.0.
+    let x = if x < 0.0 { -x } else { x };
+    let y = y + 0.0;
+    match tier {
+        Tier::Fast => fast::k(x, y),
+        Tier::Accurate => accurate::k(Complex64::new(x, y)),
     }
 }
 

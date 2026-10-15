@@ -105,4 +105,8 @@ impl PartitionFunction for TabulatedPartition {
             dlnq_dt: dlnq_dlnt / temperature,
         })
     }
+
+    fn temperature_range(&self, molecule: u16, isotopologue: u16) -> Option<(f64, f64)> {
+        self.tables.get(&(molecule, isotopologue)).map(|t| t.range)
+    }
 }

@@ -30,7 +30,7 @@
 
 use std::hint::black_box;
 
-use absrbrs::faddeeva::{Complex64, Tier, kernel, kernel_into};
+use absrbrs::faddeeva::{Complex64, Tier, kernel, kernel_into, kernel_value};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
 /// sasktran2's J-pole constants (rust/sasktran2-rs/src/math/errorfunctions/optimized.rs):
@@ -138,6 +138,16 @@ fn bench_lines(c: &mut Criterion) {
                     b.iter(|| {
                         kernel_into(black_box(&x), y, tier, &mut k, &mut kx, &mut ky).unwrap();
                         black_box((&mut k, &mut kx, &mut ky));
+                    })
+                });
+            }
+            for (tier_name, tier) in [("fast", Tier::Fast), ("accurate", Tier::Accurate)] {
+                group.bench_function(format!("{tier_name}_value/{line}_{cond}"), |b| {
+                    b.iter(|| {
+                        for (o, &xi) in k.iter_mut().zip(black_box(&x)) {
+                            *o = kernel_value(xi, y, tier);
+                        }
+                        black_box(&mut k);
                     })
                 });
             }

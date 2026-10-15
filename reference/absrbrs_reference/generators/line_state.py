@@ -66,14 +66,16 @@ def exact(x: float | Fraction) -> arb:
 
 
 def line_shape(
-    temperature: float,
-    pressure: float,
-    vmr: float,
+    temperature: float | Fraction,
+    pressure: float | Fraction,
+    vmr: float | Fraction,
     line: dict[str, float | None],
-    log_q_ratio: float,
+    log_q_ratio: float | arb,
     mass: float,
 ) -> dict[str, arb]:
-    """q as Arb balls at the current working precision."""
+    """q as Arb balls at the current working precision. The state and ``log_q_ratio`` may be
+    exact rationals or Arb balls as well as doubles (the cross-section generator perturbs them).
+    """
     t, p, x = exact(temperature), exact(pressure), exact(vmr)
     nu, s_ref, e_lower = exact(line["nu"]), exact(line["s_ref"]), exact(line["e_lower"])
     gamma_air, gamma_self = exact(line["gamma_air"]), exact(line["gamma_self"])
@@ -91,7 +93,8 @@ def line_shape(
     p_air = (1 - x) * p_atm
     stim = (-(c2 * nu / t)).expm1() / (-(c2 * nu / t_ref)).expm1()
     boltz = (-(c2 * e_lower) * (1 / t - 1 / t_ref)).exp()
-    intensity = exact(log_q_ratio).exp() * boltz * stim
+    lq = log_q_ratio if isinstance(log_q_ratio, arb) else exact(log_q_ratio)
+    intensity = lq.exp() * boltz * stim
     m = exact(Fraction(mass) / 1000 / N_A)  # kg
     sigma_d = nu / exact(C) * (2 * exact(K_B) * t / m).sqrt()
     ratio = t_ref / t

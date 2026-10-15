@@ -4,13 +4,16 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod engine;
 pub mod error;
 pub mod faddeeva;
 pub mod io;
 pub mod lines;
 pub mod partition;
+mod profile;
 mod state;
 #[cfg(test)]
 mod test_data;
 
+pub use engine::{Condition, LineByLine, Options, State, TILE};
 pub use error::{Error, Result};

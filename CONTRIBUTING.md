@@ -27,6 +27,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p absrbrs --no-deps --document-private-ite
 cargo check --workspace --target s390x-unknown-linux-gnu   # rustup target add s390x-unknown-linux-gnu
 cargo test --workspace
 cargo test -p absrbrs --bench faddeeva   # runs each benchmark once; timing is not checked
+cargo test -p absrbrs --bench engine --locked   # likewise, for the engine benchmarks
 cargo +1.85.0 check --workspace --lib   # the MSRV: rustup toolchain install 1.85.0
 cargo package -p absrbrs                # add --allow-dirty while changes are uncommitted
 uv run ruff check .
@@ -37,17 +38,19 @@ uv run --directory reference python -m pytest
 uv run --directory reference python -m absrbrs_reference generate   # then: git status reference/data
 uv run --directory prototypes/faddeeva python -m pytest
 uv run --directory validation python -m pytest   # Faddeeva tiers against Arb; TIPS-2021 against HAPI
+cargo +1.99.0 clippy --workspace --all-targets -- -D warnings   # the newest lints, as CI's latest stable
 uv run --extra docs sphinx-build -E -W --keep-going -b html docs docs/_build/html
 uvx --from actionlint-py==1.7.12.25 actionlint   # after changing .github/workflows
 ```
 
-Wall-clock benchmarks of the Faddeeva kernels: `cargo bench -p absrbrs --bench faddeeva`.
+Wall-clock benchmarks of the Faddeeva kernels: `cargo bench -p absrbrs --bench faddeeva`. Of the
+engine on the spec §10.1 workload (about 15 minutes, on an idle machine):
+`cargo bench -p absrbrs --bench engine`; see `docs/plans/phase-1c-i-followups.md` for the protocol.
 
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`
 there (the reference-backed integration tests are not published). The pre-commit hooks
-(whitespace, end-of-file, YAML and TOML checks, Markdown formatting) run locally only, not in
-CI.
+(whitespace, end-of-file, YAML and TOML checks) run locally only, not in CI.
 
 The documentation build downloads the Python and numpy inventories; see
 `docs/installation.md` for building it offline.

@@ -7,7 +7,8 @@ use pyo3::prelude::*;
 
 use crate::errors::{borrow, invalid, reserved};
 
-fn tier(py: Python<'_>, name: &str) -> PyResult<Tier> {
+/// The tier called `name` ("fast" or "accurate").
+pub fn tier(py: Python<'_>, name: &str) -> PyResult<Tier> {
     match name {
         "fast" => Ok(Tier::Fast),
         "accurate" => Ok(Tier::Accurate),

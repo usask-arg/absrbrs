@@ -13,17 +13,15 @@
 //!
 //! An absent n_self defaults to n_air, and an absent δ_self to δ_air.
 
-// Nothing outside the tests calls into this module yet; test builds still lint dead code.
-#![cfg_attr(not(test), allow(dead_code, unused_imports))] // used by the engine (phase 1c)
-
 #[cfg(test)]
 mod dual;
 mod jacobian;
 mod real;
 
-pub(crate) use jacobian::{
-    PartitionRatio, StateJacobian, line_shape_line_jacobian, line_shape_state_jacobian,
-};
+// The line-parameter Jacobian has no caller outside the tests until phase 1c-ii.
+#[cfg(test)]
+pub(crate) use jacobian::line_shape_line_jacobian;
+pub(crate) use jacobian::{PartitionRatio, StateJacobian, line_shape_state_jacobian};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};
@@ -43,9 +41,10 @@ pub(crate) const N_A: f64 = 6.022_140_76e23;
 /// 10⁻⁴/√π: the cm² to m² conversion and the Voigt normalisation.
 const FRAC_1E4_SQRT_PI: f64 = 1e-4 * crate::faddeeva::FRAC_1_SQRT_PI;
 
-/// An atmospheric condition.
+/// An atmospheric condition, generic over the scalar so that the tests can seed dual numbers.
+/// (The engine's public [`crate::Condition`] is its f64 counterpart.)
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Condition<R> {
+pub(crate) struct StateCondition<R> {
     /// Temperature T, K.
     pub temperature: R,
     /// Total pressure p, Pa.
@@ -104,6 +103,28 @@ impl LineParameters<f64> {
     }
 }
 
+/// The per-line constants of [`line_shape`] that do not depend on the condition, computed once
+/// per line by the engine (`LineByLine::new`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineConstants<R> {
+    /// (ν₀/c)√(2k_B/m), cm⁻¹ K^(−1/2): σ_D = `doppler`·√T.
+    pub doppler: R,
+    /// expm1(−c₂ν₀/T_ref), the stimulated-emission factor at T_ref (negative).
+    pub stim_ref: R,
+}
+
+impl<R: Real> LineConstants<R> {
+    /// The constants of line `l`, whose isotopologue has mass `mass` (g/mol).
+    pub(crate) fn new(l: &LineParameters<R>, mass: f64) -> LineConstants<R> {
+        let f = R::from_f64;
+        // 2k_B/m with m = mass·10⁻³/N_A kg.
+        LineConstants {
+            doppler: l.nu / f(C_LIGHT) * f(2.0 * K_B * N_A * 1e3 / mass).sqrt(),
+            stim_ref: (-(f(C2) * l.nu / f(T_REF))).exp_m1(),
+        }
+    }
+}
+
 /// The shape quantities q of one line at one condition: σ(ν) = A·K(x, y) with
 /// x = (ν − ν₀′)/σ_D. Also used for derivatives of q, component by component.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -120,25 +141,29 @@ pub(crate) struct LineShape<R> {
 
 /// The intensity factor f = S(T)/S_ref (see the module docs). Shared by [`line_shape`] and the
 /// S_ref derivative, so the two agree bitwise.
-fn intensity_factor<R: Real>(t: R, nu: R, e_lower: R, log_q_ratio: R) -> R {
+fn intensity_factor<R: Real>(
+    t: R,
+    l: &LineParameters<R>,
+    k: &LineConstants<R>,
+    log_q_ratio: R,
+) -> R {
     let f = R::from_f64;
-    let tr = f(T_REF);
-    let stim = (-(f(C2) * nu / t)).exp_m1() / (-(f(C2) * nu / tr)).exp_m1();
-    (log_q_ratio - f(C2) * e_lower * (f(1.0) / t - f(1.0) / tr)).exp() * stim
+    let stim = (-(f(C2) * l.nu / t)).exp_m1() / k.stim_ref;
+    (log_q_ratio - f(C2) * l.e_lower * (f(1.0) / t - f(1.0) / f(T_REF))).exp() * stim
 }
 
-/// q for one line at one condition (see the module docs for the formulas). `log_q_ratio` is
-/// ln(Q(T_ref)/Q(T)) and `mass` the isotopologue mass in g/mol.
+/// q for one line at one condition (see the module docs for the formulas). `k` holds the line's
+/// constants ([`LineConstants::new`]) and `log_q_ratio` is ln(Q(T_ref)/Q(T)).
 ///
 /// Preconditions: T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1 (the engine checks them). q stays
 /// finite for ν₀ ≳ 1e-280 cm⁻¹, although [`LineList`] accepts any ν₀ > 0: A and y grow like
 /// 1/ν₀ (σ_D → 0), so below that their true values overflow. (The ν₀ derivatives, which grow
 /// like 1/ν₀², overflow likewise below about 1e-150 cm⁻¹.)
 pub(crate) fn line_shape<R: Real>(
-    c: &Condition<R>,
+    c: &StateCondition<R>,
     l: &LineParameters<R>,
+    k: &LineConstants<R>,
     log_q_ratio: R,
-    mass: f64,
 ) -> LineShape<R> {
     let f = R::from_f64;
     let p = c.pressure / f(ATM);
@@ -146,20 +171,32 @@ pub(crate) fn line_shape<R: Real>(
     let p_air = (f(1.0) - c.vmr) * p;
     let t = c.temperature;
     let tr = f(T_REF);
-    let intensity = intensity_factor(t, l.nu, l.e_lower, log_q_ratio);
-    // 2k_B/m with m = mass·10⁻³/N_A kg.
-    let sigma_d = l.nu / f(C_LIGHT) * (f(2.0 * K_B * N_A * 1e3 / mass) * t).sqrt();
+    let intensity = intensity_factor(t, l, k, log_q_ratio);
+    let sigma_d = k.doppler * t.sqrt();
     let ratio = tr / t;
     let n_self = l.n_self.unwrap_or(l.n_air);
-    let delta_self = l.delta_self.unwrap_or(l.delta_air);
     let gamma =
         ratio.powf(l.n_air) * l.gamma_air * p_air + ratio.powf(n_self) * l.gamma_self * p_self;
     LineShape {
         amplitude: f(FRAC_1E4_SQRT_PI) * l.s_ref * intensity / sigma_d,
-        centre: l.nu + (l.delta_air + l.deltap_air * (t - tr)) * p_air + delta_self * p_self,
+        centre: l.nu + line_shift(c, l),
         doppler_width: sigma_d,
         y: gamma / sigma_d,
     }
+}
+
+/// The pressure shift ν₀′ − ν₀ = (δ_air + δ′_air (T − T_ref)) p_air + δ_self p_self, cm⁻¹.
+///
+/// The profile layer forms ν − ν₀′ as (ν − ν₀) − shift: ν − ν₀ is exact when ν and ν₀ are
+/// within a factor of two, so x keeps its relative accuracy far from the centre, where
+/// ν − ν₀′ formed from a rounded ν₀′ would carry an error of up to ulp(ν₀)/2.
+pub(crate) fn line_shift<R: Real>(c: &StateCondition<R>, l: &LineParameters<R>) -> R {
+    let f = R::from_f64;
+    let p = c.pressure / f(ATM);
+    let p_self = c.vmr * p;
+    let p_air = (f(1.0) - c.vmr) * p;
+    let delta_self = l.delta_self.unwrap_or(l.delta_air);
+    (l.delta_air + l.deltap_air * (c.temperature - f(T_REF))) * p_air + delta_self * p_self
 }
 
 #[cfg(test)]
@@ -271,12 +308,12 @@ mod dual_checks {
                 for p in PRESSURES {
                     for vmr in VMRS {
                         cases += 1;
-                        let c = Condition {
+                        let c = StateCondition {
                             temperature: t,
                             pressure: p,
                             vmr,
                         };
-                        let cd = Condition {
+                        let cd = StateCondition {
                             temperature: D::variable(t, 0),
                             pressure: D::variable(p, 1),
                             vmr: D::variable(vmr, 2),
@@ -287,11 +324,15 @@ mod dual_checks {
                             log_q_ratio: LOG_Q_RATIO,
                             dlnq_dt: DLNQ_DT,
                         };
-                        let q = line_shape(&c, &l, LOG_Q_RATIO, mass);
-                        let qd = line_shape(&cd, &dual_line(&l, false), lq, mass);
+                        // The dual run computes its constants from the dual line, so that the
+                        // ν₀ derivative flows through them.
+                        let consts = LineConstants::new(&l, mass);
+                        let ld = dual_line(&l, false);
+                        let q = line_shape(&c, &l, &consts, LOG_Q_RATIO);
+                        let qd = line_shape(&cd, &ld, &LineConstants::new(&ld, mass), lq);
                         let (qs, js): (_, StateJacobian) =
-                            line_shape_state_jacobian(&c, &l, pr, mass);
-                        let (ql, jl) = line_shape_line_jacobian(&c, &l, pr, mass);
+                            line_shape_state_jacobian(&c, &l, &consts, pr);
+                        let (ql, jl) = line_shape_line_jacobian(&c, &l, &consts, pr);
                         let name = format!("ν₀ = {}, T = {t}, p = {p}, VMR = {vmr}", l.nu);
                         for ((what, v), ((_, vd), ((_, vs), (_, vl)))) in
                             components(&q).into_iter().zip(
@@ -317,7 +358,10 @@ mod dual_checks {
                                 );
                             }
                         }
-                        let qt = tied.then(|| line_shape(&cd, &dual_line(&l, true), lq, mass));
+                        let qt = tied.then(|| {
+                            let lt = dual_line(&l, true);
+                            line_shape(&cd, &lt, &LineConstants::new(&lt, mass), lq)
+                        });
                         for field in LineField::ALL {
                             let k = 3 + field as usize;
                             // The partial at the default needs the run with the default seeded.
@@ -412,7 +456,7 @@ mod reference {
                 None => panic!("{}: no input {name}", r["case"]),
             };
             let get = |name: &str| input(name).unwrap_or_else(|| panic!("input {name} is null"));
-            let c = Condition {
+            let c = StateCondition {
                 temperature: get("temperature"),
                 pressure: get("pressure"),
                 vmr: get("vmr"),
@@ -429,7 +473,8 @@ mod reference {
                 deltap_air: get("deltap_air"),
                 delta_self: input("delta_self"),
             };
-            let q = line_shape(&c, &l, get("log_q_ratio"), get("mass"));
+            let consts = LineConstants::new(&l, get("mass"));
+            let q = line_shape(&c, &l, &consts, get("log_q_ratio"));
             let actual = [q.amplitude, q.centre, q.doppler_width, q.y];
             let names = ["amplitude", "centre", "doppler_width", "y"];
             for (k, (name, v)) in names.into_iter().zip(actual).enumerate() {

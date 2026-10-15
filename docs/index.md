@@ -4,13 +4,13 @@ Molecular absorption cross sections with first-class linearization, written in R
 Python interface.
 
 ```{note}
-absrbrs is in early development: phase 1b (line lists, partition functions and the
-line-state layer, with `absrbrs.LineList` and `absrbrs.partition`) is complete, and phase 1c,
-the cross-section engine, is next; there is still no cross-section API. It is not published on
-PyPI or crates.io; see {doc}`installation` to build it.
+absrbrs is in early development: phase 1c-i (cross sections and their temperature,
+pressure and VMR derivatives, with `absrbrs.cross_section` and `absrbrs.LineByLine`) is
+complete, and phase 1c-ii (line-parameter derivatives and the adjoint) is next. It is not
+published on PyPI or crates.io; see {doc}`installation` to build it.
 ```
 
-absrbrs will compute line-by-line absorption cross sections from spectroscopic line lists.
+absrbrs computes line-by-line absorption cross sections from spectroscopic line lists.
 Every cross section is designed to come with its Jacobian: with respect to temperature,
 pressure and volume mixing ratio, and on request with respect to the line parameters. The
 line-shape kernels are designed to have bounded accuracy, validated against
@@ -31,6 +31,7 @@ conventions
 theory/faddeeva
 theory/partition-functions
 theory/line-state
+theory/cross-sections
 ```
 
 ```{toctree}

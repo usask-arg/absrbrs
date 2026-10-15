@@ -28,6 +28,43 @@ pub trait PartitionFunction: Send + Sync {
         isotopologue: u16,
         temperature: f64,
     ) -> Result<PartitionValue>;
+
+    /// The first and last temperatures (K) of an isotopologue's table, or `None` if there is
+    /// none or the range is not known. Used in error messages only; the default is `None`.
+    fn temperature_range(&self, molecule: u16, isotopologue: u16) -> Option<(f64, f64)> {
+        let _ = (molecule, isotopologue);
+        None
+    }
+}
+
+impl<P: PartitionFunction + ?Sized> PartitionFunction for &P {
+    fn evaluate(
+        &self,
+        molecule: u16,
+        isotopologue: u16,
+        temperature: f64,
+    ) -> Result<PartitionValue> {
+        (**self).evaluate(molecule, isotopologue, temperature)
+    }
+
+    fn temperature_range(&self, molecule: u16, isotopologue: u16) -> Option<(f64, f64)> {
+        (**self).temperature_range(molecule, isotopologue)
+    }
+}
+
+impl<P: PartitionFunction + ?Sized> PartitionFunction for std::sync::Arc<P> {
+    fn evaluate(
+        &self,
+        molecule: u16,
+        isotopologue: u16,
+        temperature: f64,
+    ) -> Result<PartitionValue> {
+        (**self).evaluate(molecule, isotopologue, temperature)
+    }
+
+    fn temperature_range(&self, molecule: u16, isotopologue: u16) -> Option<(f64, f64)> {
+        (**self).temperature_range(molecule, isotopologue)
+    }
 }
 
 /// Returns `OutsideTable` unless `temperature` lies in `[t_first, t_last]` (so NaN is outside).

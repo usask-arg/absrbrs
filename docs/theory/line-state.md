@@ -6,8 +6,8 @@ quantities the Voigt line shape needs, q = (A, ν₀′, σ_D, y), so that the l
 σ(ν) = A · K(x, y), with x = (ν − ν₀′)/σ_D,
 
 and K the Voigt kernel of {doc}`faddeeva`. It also gives the closed-form derivatives of q with
-respect to the state and to the line parameters. The layer is crate-private until the
-cross-section engine of phase 1c uses it; this page records its formulas as implemented
+respect to the state and to the line parameters. The layer is crate-private and used by the
+cross-section engine ({doc}`cross-sections`); this page records its formulas as implemented
 (`absrbrs/src/state/`).
 
 ## Inputs and units
@@ -83,8 +83,11 @@ The factor 10⁻⁴ converts cm² to m², and 1/(√π σ_D) normalises the Voig
 
 ### Preconditions
 
-T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1. The layer does not check them; its caller, the
-phase 1c engine, will.
+T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1. The layer does not check them. ν₀ > 0 is enforced
+by `LineList`, and the engine relies on that; the engine checks the others (the mass in
+`LineByLine::new`, T and VMR on every call). The engine computes the per-line constants
+(ν₀/c)√(2k_B/m) and expm1(−c₂ν₀/T_ref) once per line, and the shift ν₀′ − ν₀ separately, so
+that the profile can form ν − ν₀′ without the rounding of ν₀′ ({doc}`cross-sections`).
 
 Small ν₀: `LineList` accepts any ν₀ > 0 (the readers skip records with ν₀ ≤ 0), but A and y
 grow like 1/ν₀ as σ_D → 0, so q stays finite only for ν₀ ≳ 10⁻²⁸⁰ cm⁻¹; below that their true

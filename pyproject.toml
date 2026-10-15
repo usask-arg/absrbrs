@@ -43,7 +43,14 @@ Documentation = "https://usask-arg.github.io/absrbrs/"
 Repository = "https://github.com/usask-arg/absrbrs"
 
 [dependency-groups]
-dev = ["maturin>=1.9.4,<2.0", "pytest>=8", "mypy>=1.13", "ruff>=0.8", "pre-commit>=4"]
+dev = [
+    "maturin>=1.9.4,<2.0",
+    "pytest>=8",
+    "mypy>=1.13",
+    "ruff>=0.8",
+    "pre-commit>=4",
+    "xarray>=2024.7",
+]
 
 [tool.uv]
 # uv rebuilds the (editable, release-profile) install only when a cache key changes; listing
