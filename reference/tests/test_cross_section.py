@@ -23,12 +23,12 @@ def test_records_cover_the_conditions_and_are_tight():
 def test_grid_is_increasing_and_covers_the_gaussian():
     grid = cs.GRID
     assert all(a < b for a, b in pairwise(grid))
-    assert len(grid) == 428
+    assert len(grid) == 631
     assert grid[0] == 995.0 and grid[-2] == 1005.0 and grid[-1] == 1020.0
-    # 227 points within 0.035 cm⁻¹ of line 0's centre: the 49 of the cluster, as close as 5e-4
-    # apart, and the 178 of the two hard-spot bands not already in it.
+    # 430 points within 0.035 cm⁻¹ of line 0's centre: the 49 of the cluster, as close as 5e-4
+    # apart, and the 381 of the three hard-spot bands not already in it.
     cluster = [nu for nu in grid if abs(nu - 1000.0) <= 0.035]
-    assert len(cluster) == 227
+    assert len(cluster) == 430
 
 
 def test_grid_samples_the_hard_spots_of_the_kernel_derivatives():
@@ -41,6 +41,11 @@ def test_grid_samples_the_hard_spots_of_the_kernel_derivatives():
     # Condition 6, line 0 (ν₀′ ≈ 1000, σ_D ≈ 1.116e-3): 0.85 ≲ |x| ≲ 1.0, near K_y's zero.
     x = [nu for nu in grid if 0.000949 <= abs(nu - 1000.0) <= 0.001121]
     assert len(x) >= 2 * 34
+    # Conditions 6 and 7, line 0: |x| ≈ 5.2 to 6.1, just inside |z| = 6, every 1e-5 cm⁻¹, with
+    # the review's worst points of that region.
+    edge = [nu for nu in grid if 0.0057999 <= abs(nu - 1000.0) <= 0.0068001]
+    assert len(edge) >= 2 * 101
+    assert all(nu in grid for nu in (999.993472, 999.993778, 1000.006216))
 
 
 def test_windows_at_the_grid_edges():

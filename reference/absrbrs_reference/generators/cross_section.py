@@ -43,7 +43,7 @@ STEP = Fraction(1, 2**80)
 CUTOFF = 5.0
 #: 995, 995.05, …, 1005 cm⁻¹ (201 points, both edges exact), a dense cluster around line 0's
 #: centre (1000 ± 5e-4·j for j ≤ 12, then ± 0.006 to 0.035 in 12 steps: |x| from 0 to about 30
-#: at p = 0, where σ_D ≈ 1.1e-3 cm⁻¹), the two hard spots of the kernels' derivatives (below)
+#: at p = 0, where σ_D ≈ 1.1e-3 cm⁻¹), the hard spots of the kernels' derivatives (below)
 #: and one point beyond every window (above 1010.05 + 5).
 _UNIFORM = [995.0] + [995.0 + 0.05 * k for k in range(1, 200)] + [1005.0]
 _OFFSETS = [5e-4 * j for j in range(1, 13)] + [0.006 + 0.029 * k / 12 for k in range(1, 13)]
@@ -68,7 +68,18 @@ _BAND_Z = _band("999.99545", "999.99685", "0.000025") + _band(
 _BAND_X = _band("999.99888", "999.99905", "0.000005") + _band(
     "1000.00095", "1000.00112", "0.000005"
 )
-GRID = [*sorted({*_UNIFORM, *_CLUSTER, *_BAND_Z, *_BAND_X}), 1020.0]
+#: Line 0 just inside |z| = 6 at small and moderate y (conditions 6 and 7: σ_D ≈ 1.116e-3 and
+#: 1.046e-3 cm⁻¹), |ν − 1000| from 0.0058 to 0.0068 on both sides every 1e-5 cm⁻¹ (|x| from
+#: about 5.2 to 6.1), and three points of the review's finer sweep: the Accurate kernel's
+#: identity w′ = −2zw + 2i/√π cancels most there, and ∂σ/∂p has its largest errors.
+_BAND_EDGE = [
+    *_band("999.99320", "999.99420", "0.00001"),
+    *_band("1000.00580", "1000.00680", "0.00001"),
+    999.993472,
+    999.993778,
+    1000.006216,
+]
+GRID = [*sorted({*_UNIFORM, *_CLUSTER, *_BAND_Z, *_BAND_X, *_BAND_EDGE}), 1020.0]
 
 #: Isotopologue masses (g/mol) as in absrbrs's isotopologue table, and the partition model
 #: Q(T) = Q(296 K)·(T/296 K)^n used to make up the partition values.

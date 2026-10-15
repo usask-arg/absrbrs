@@ -1,5 +1,5 @@
 //! Cross sections against brute-force Arb sums (reference/data/cross_section.jsonl): six
-//! synthetic lines of CO₂ and H₂O on a 428-point grid with W = 5 cm⁻¹, at eight conditions.
+//! synthetic lines of CO₂ and H₂O on a 631-point grid with W = 5 cm⁻¹, at eight conditions.
 
 mod common;
 
@@ -249,8 +249,13 @@ struct Worst {
 /// derivatives (spec §6.2), but it forms w′ = −2zw + 2i/√π for |z| < 6, an identity that
 /// cancels for roughly 3 < |z| < 6 (spec §6.1 says not to): there K_y loses digits (at x ≈ −3.0,
 /// y ≈ 4.49, 2.4e-13 relative to K_y and 1e-13 of |w′|, where the Fast tier is at 2e-16). This
-/// is the known limit of the tier, deferred to phase 1d. The grid samples it in the band
-/// 5.5 ≲ |z| ≲ 6.5 of condition 2 and in the wings of the low-pressure conditions 6 and 7.
+/// is the known limit of the tier, deferred to phase 1d.
+///
+/// The loss is largest just inside |z| = 6 at small and moderate y, on ∂σ/∂p: the worst here is
+/// 8.9e-13 (condition 7, 260 K and 300 Pa, ν = 1000.006216, |x| ≈ 5.9), sampled by the grid's
+/// band at |x| ≈ 5.2–6.1 of conditions 6 and 7; a finer sweep in review found 9.2e-13 at 220 K,
+/// 500 Pa, ν = 1000.00572. The margin to the bound is therefore only about 1.1×. Any change to
+/// the kernels (Tasks 6 and 7) must rerun this test; the phase 1d kernel fix removes the limit.
 #[test]
 fn accurate_state_derivatives_match_arb() {
     let w = worst_derivative_error(Tier::Accurate);

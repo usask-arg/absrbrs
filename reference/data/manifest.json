@@ -6,7 +6,7 @@
       "precision_bits": 512,
       "python_flint": "0.9.0",
       "records": 8,
-      "sha256": "adb4a3dbe3466e3cbe45a2205d8c63abed5ce8f1be6a221fb51932d68d6cee93"
+      "sha256": "3eba907bb2a0acb4c3a53cf979b0c24ba6f95a1cc11379bef825f9935bc50881"
     },
     "faddeeva.jsonl": {
       "flint": "3.6.0",

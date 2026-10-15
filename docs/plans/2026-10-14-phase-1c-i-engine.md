@@ -2525,8 +2525,8 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
   - derivatives, both tiers: |∂σ − ref| ≤ tol · max(S_θ, 10⁻³ · max over the row of S_θ), with the term scale S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′(z)|) at the point (the `scale_*` outputs) and tol = 1e-12 (Accurate), 1e-5 (Fast). The kernel tiers bound the errors of K_x and K_y relative to |w′| (spec §6.2), not to |K_x|, |K_y| or the sum, so S_θ is the scale their bounds imply: the per-line terms can cancel (∂σ/∂T near 296 K: there max(|ref|, 10⁻³ of the row's largest |ref|), the metric first planned, failed at 1.3e-11 for an error of 1.9e-15 of the terms), and K_y crosses zero (near |x| ≈ 0.92 at small y, where a per-term scale |d K_y| failed the Fast bound at 1.3e-5). The floor keeps the far wings from dividing by a vanishing scale;
   - where the scale is exactly zero (∂σ/∂VMR at p = 0, and beyond every window), the derivative must be exactly zero.
   - The Accurate kernel forms w′ = −2zw + 2i/√π for |z| < 6, which cancels for roughly 3 < |z| < 6 (spec §6.1 says not to) and loses digits in K_y (2.4e-13 relative to K_y at x ≈ −3.0, y ≈ 4.49). It meets the bound above; its replacement, and a strict two-part bound, are phase 1d (see the Task 9 follow-ups).
-  - The reference grid (428 points) samples both hard spots: 5.5 ≲ |z| ≲ 6.5 for line 0 at 220 K and 5000 Pa (condition 2), every 2.5e-5 cm⁻¹, and 0.85 ≲ |x| ≲ 1.0 at 10 Pa (condition 6), every 5e-6 cm⁻¹, including the review's worst points ν = 1000.00365 and 999.998965.
-  Measured: Accurate 5.1e-13 (condition 6, ∂σ/∂p, ν = 999.994, |z| ≈ 5.4; 3.9e-13 at ν = 1000.00365 in condition 2), Fast 4.2e-7 (condition 6, ∂σ/∂p, ν = 1000).
+  - The reference grid (631 points) samples the hard spots: 5.5 ≲ |z| ≲ 6.5 for line 0 at 220 K and 5000 Pa (condition 2), every 2.5e-5 cm⁻¹; 0.85 ≲ |x| ≲ 1.0 at 10 Pa (condition 6), every 5e-6 cm⁻¹; and |ν − 1000| from 0.0058 to 0.0068 (|x| ≈ 5.2–6.1, just inside |z| = 6) for conditions 6 and 7, every 1e-5 cm⁻¹ — including the review's points ν = 1000.00365, 999.998965, 999.993472, 999.993778 and 1000.006216.
+  Measured: Accurate 8.9e-13 (condition 7, ∂σ/∂p, ν = 1000.006216, |x| ≈ 5.9; 8.8e-13 at ν = 999.993472 in condition 6; a finer sweep in review found 9.2e-13 at 220 K, 500 Pa, ν = 1000.00572). **The margin to the 1e-12 bound is only about 1.1×:** any kernel change in Tasks 6–7 must rerun `accurate_state_derivatives_match_arb`, and the phase 1d kernel fix removes the limit. Fast 4.2e-7 (condition 6, ∂σ/∂p, ν = 1000).
 - **Finite differences** (Accurate tier): Richardson extrapolation of central differences, (4D(h/2) − D(h))/3, with h = 0.01 K, 10⁻³·p and 10⁻³ in VMR; the same max(|∂σ|, 10⁻³ of the row) metric at 1e-8 (measured 3.0e-9). The temperatures are not integers: TIPS-2021 is a cubic Hermite interpolant on a 1 K grid, only C¹ at the nodes, and at a node the central differences lose their order (measured: 3e-7 at T = 296.0 against 8e-11 at 296.3). Do not move the conditions onto nodes.
 
 - [ ] **Step 1: Write the failing tests**
@@ -2857,8 +2857,13 @@ struct Worst {
 /// derivatives (spec §6.2), but it forms w′ = −2zw + 2i/√π for |z| < 6, an identity that
 /// cancels for roughly 3 < |z| < 6 (spec §6.1 says not to): there K_y loses digits (at x ≈ −3.0,
 /// y ≈ 4.49, 2.4e-13 relative to K_y and 1e-13 of |w′|, where the Fast tier is at 2e-16). This
-/// is the known limit of the tier, deferred to phase 1d. The grid samples it in the band
-/// 5.5 ≲ |z| ≲ 6.5 of condition 2 and in the wings of the low-pressure conditions 6 and 7.
+/// is the known limit of the tier, deferred to phase 1d.
+///
+/// The loss is largest just inside |z| = 6 at small and moderate y, on ∂σ/∂p: the worst here is
+/// 8.9e-13 (condition 7, 260 K and 300 Pa, ν = 1000.006216, |x| ≈ 5.9), sampled by the grid's
+/// band at |x| ≈ 5.2–6.1 of conditions 6 and 7; a finer sweep in review found 9.2e-13 at 220 K,
+/// 500 Pa, ν = 1000.00572. The margin to the bound is therefore only about 1.1×. Any change to
+/// the kernels (Tasks 6 and 7) must rerun this test; the phase 1d kernel fix removes the limit.
 #[test]
 fn accurate_state_derivatives_match_arb() {
     let w = worst_derivative_error(Tier::Accurate);
@@ -3266,7 +3271,7 @@ Run:
 ```bash
 cargo test -p absrbrs --test engine --test cross_section_reference -- --nocapture
 ```
-Expected: PASS. The output includes `state Jacobian vs Richardson differences: worst 3.0e-9`, `Accurate derivatives vs Arb: worst 5.1e-13 at condition=6, ∂σ/∂pressure, ν = 999.994` and `Fast derivatives vs Arb: worst 4.2e-7 at condition=6, ∂σ/∂pressure, ν = 1000` (or close).
+Expected: PASS. The output includes `state Jacobian vs Richardson differences: worst 3.0e-9`, `Accurate derivatives vs Arb: worst 8.9e-13 at condition=7, ∂σ/∂pressure, ν = 1000.006216` and `Fast derivatives vs Arb: worst 4.2e-7 at condition=6, ∂σ/∂pressure, ν = 1000` (or close).
 
 - [ ] **Step 4: Run every check**
 
@@ -6219,12 +6224,12 @@ bitwise.
 
 Against brute-force Arb sums (`reference/data/cross_section.jsonl`: six lines of CO₂ and H₂O
 with windows that straddle both grid edges, eight conditions including p = 0, VMR = 0 and 1,
-150 K, 1000 K and low pressures (10 Pa, 300 Pa), on 428 points with dense bands at the
+150 K, 1000 K and low pressures (10 Pa, 300 Pa), on 631 points with dense bands at the
 kernels' hard spots):
 
 | Tier | Values (relative) | Derivatives (of the term scale S_θ) | Target |
 |---|---|---|---|
-| Accurate | 7.8 × 10⁻¹⁴ | 5.1 × 10⁻¹³ | 10⁻¹² |
+| Accurate | 7.8 × 10⁻¹⁴ | 8.9 × 10⁻¹³ (margin about 1.1×) | 10⁻¹² |
 | Fast | 3.9 × 10⁻⁷ | 4.2 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 Every line's contribution to σ is positive, so the kernel's value bound carries over to the
@@ -6234,7 +6239,9 @@ row's largest S_θ): the kernels bound the errors of K_x and K_y relative to |w�
 derivative terms can cancel (∂σ/∂T near 296 K) or vanish (K_y crosses zero), so neither
 |∂σ/∂θ| nor the per-term magnitudes bound the error a kernel meeting its spec can make. The
 Accurate tier's worst derivative errors are where its kernel forms w′ = −2zw + 2i/√π
-(3 < |z| < 6), which loses digits; its replacement is planned for phase 1d.
+(3 < |z| < 6), which loses digits, most just inside |z| = 6 at small and moderate y on ∂σ/∂p
+(8.9 × 10⁻¹³ at 260 K, 300 Pa; 9.2 × 10⁻¹³ at 220 K, 500 Pa in a finer sweep): the margin to
+the target is only about 1.1×. Its replacement is planned for phase 1d.
 Richardson-extrapolated central differences of the Accurate values agree with the
 analytic derivatives to 3 × 10⁻⁹ (relative to max(|∂σ/∂θ|, 10⁻³ of the row's largest)).
 ````
@@ -6392,9 +6399,11 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 ## Measured
 
 - **Accuracy against Arb** (`absrbrs/tests/cross_section_reference.rs`): Accurate values
-  7.8e-14 (condition 1, p = 0: the Gaussian tail), derivatives 5.1e-13 of the term scale
-  (condition 6, ∂σ/∂p, ν = 999.994, |z| ≈ 5.4; 3.9e-13 at ν = 1000.00365 in condition 2)
-  (target 1e-12); Fast values 3.9e-7 (target 1e-6), derivatives 4.2e-7 of the term scale
+  7.8e-14 (condition 1, p = 0: the Gaussian tail), derivatives 8.9e-13 of the term scale
+  (condition 7, 260 K, 300 Pa, ∂σ/∂p, ν = 1000.006216, |x| ≈ 5.9, just inside the |z| < 6
+  identity; a finer review sweep found 9.2e-13 at 220 K, 500 Pa) (target 1e-12): **a margin
+  of only about 1.1×.** Any kernel change in Tasks 6–7 must rerun
+  `accurate_state_derivatives_match_arb`; the phase 1d kernel fix removes the limit. Fast values 3.9e-7 (target 1e-6), derivatives 4.2e-7 of the term scale
   (target 1e-5).
 - **Finite differences** (Accurate, Richardson): 3.0e-9 (target 1e-8). At integer
   temperatures, which are TIPS-2021 nodes, the interpolant is only C¹ and the differences lose
