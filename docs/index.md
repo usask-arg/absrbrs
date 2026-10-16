@@ -28,6 +28,14 @@ conventions
 
 ```{toctree}
 :maxdepth: 1
+:caption: Examples
+
+examples/o2-a-band
+examples/co2-near-ir
+```
+
+```{toctree}
+:maxdepth: 1
 :caption: Theory
 
 theory/faddeeva
