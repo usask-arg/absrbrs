@@ -54,6 +54,25 @@ All notable changes to absrbrs are recorded here. The format follows
   optional `xarray` extra.
 - Brute-force Arb cross sections with state derivatives in `reference/`; criterion benchmarks
   of the spec §10.1 workload; a theory page on cross sections.
+- `absrbrs::LineParam` (one field of one line, a scale or an offset of a field over a set of
+  lines, or explicit weights), `LineByLine::line_jacobian_layout` and `LineJacobianLayout` (the
+  window-sparse layout of the line-parameter block), and `LineByLine::list_len`.
+- `LineByLine::cross_section_jacobian` with `Derivatives`: the state and line-parameter
+  derivatives in one pass, the line block stored on the merged windows of each parameter's
+  lines.
+- The adjoint: `LineByLine::cross_section_vjp` and `LineGradient`, the gradient of a scalar of
+  the cross sections with respect to every line field and the state, bitwise identical for any
+  thread count and tiling.
+- `absrbrs.line_param`, `absrbrs.line_scale`, `absrbrs.line_offset`,
+  `absrbrs.line_combination` (giving an `absrbrs.LineParam`), `line_derivatives=` on
+  `cross_section` and `LineByLine.cross_section`, `CrossSection.line_jacobian`
+  (`absrbrs.LineJacobian`, with `toarray()` and `to_scipy()`), `LineByLine.vjp` and
+  `absrbrs.LineGradient`; the limit `absrbrs.MAX_LINE_PARAMETER_ENTRIES` (2**24 line-field
+  entries per call, which bounds the memory of the line parameters' layout); an optional
+  `scipy` extra.
+- Arb reference values of the line-field derivatives (`reference/data/cross_section_lines.jsonl`);
+  benchmarks of the adjoint and of the line block; theory sections on the line-parameter
+  derivatives and the adjoint.
 
 ### Changed
 
@@ -61,3 +80,5 @@ All notable changes to absrbrs are recorded here. The format follows
   (including `dyn PartitionFunction`), so `tips2021()` (a `&'static Tips2021`) can be passed
   to `LineByLine::new` as is. A downstream impl of the trait for a reference or an `Arc` of
   its own type now conflicts with these blanket impls.
+- `absrbrs.CrossSection.derivatives` lists the line parameters after the state directions, and
+  `absrbrs.MAX_CROSS_SECTION_VALUES` counts the stored values of the line block.

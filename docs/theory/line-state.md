@@ -149,7 +149,9 @@ the term correctly becomes 0.
 | δ′_air | 0 | (T − T_ref) p_air | 0 | 0 |
 | δ_self | 0 | p_self | 0 | 0 |
 
-∂A/∂S_ref is computed from f directly rather than as A/S_ref, so it is right for S_ref = 0.
+∂A/∂S_ref is computed from f directly rather than as A/S_ref, so it is right for S_ref = 0; f
+is the intensity factor computed for A itself (`line_shape_and_intensity`), not a second
+evaluation.
 
 ## Validation
 

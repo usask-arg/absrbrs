@@ -1,9 +1,10 @@
 # Cross sections
 
 The engine sums the profiles of the lines of a line list on a wavenumber grid, for a set of
-atmospheric conditions, and differentiates the sum with respect to the state. This page records
-what it computes and how (`absrbrs/src/engine/` and `absrbrs/src/profile/`); the line-state
-quantities come from {doc}`line-state` and the kernel from {doc}`faddeeva`.
+atmospheric conditions, and differentiates the sum with respect to the state and to the line
+parameters, forward and by the adjoint. This page records what it computes and how
+(`absrbrs/src/engine/` and `absrbrs/src/profile/`); the line-state quantities come from
+{doc}`line-state` and the kernel from {doc}`faddeeva`.
 
 ## The sum
 
@@ -67,6 +68,74 @@ directions, and the directions are independent, so the row of a direction does n
 which others were requested; the values of the Jacobian path equal those of the values path
 bitwise.
 
+## Line-parameter derivatives
+
+A line parameter θ is a sparse linear combination of per-line fields,
+
+∂σ/∂θ = Σ₍ₗ,f₎ w₍ₗ,f₎ ∂σ/∂p₍ₗ,f₎,
+
+with the lines named by their index in the line list the calculator was built from (lines
+removed by culling contribute zero). The constructors give one field of one line (w = 1), a
+factor s on one field of a set of lines at s = 1 (w = the fields' values: the change per unit
+relative change), an offset on one field of a set of lines (w = 1), or explicit weights. Each
+line of θ adds a·K + (b + c·x)·K_x + d·K_y with the coefficients of the state derivatives,
+computed from Σ_f w ∂q/∂f over the line's entries (the closed forms of {doc}`line-state`), so
+a parameter costs one term per line and point, whatever its number of fields. The optional
+fields follow the line state's rule: with n_self absent, ∂/∂n_air includes the self term and
+∂/∂n_self is the partial at n_self = n_air (likewise δ_self and δ_air); a scale on an absent
+field takes its default as the weight.
+
+**Window-sparse storage.** The windows sit on the unshifted ν₀ and do not depend on the
+condition, so a parameter is non-zero only on the merged union of its lines' windows on the
+grid, the same at every condition: its segments. `LineByLine::line_jacobian_layout` computes
+them before the call. The block is row-major [condition][parameter][value], each parameter's
+values contiguous over its segments: per condition, the compressed-sparse-column form of the
+n_grid × n_params matrix. One S_ref parameter per line of the O₂ benchmark list (10³ lines,
+W = 25 cm⁻¹ on a 220 cm⁻¹ band, 10⁵ points) stores about 2.1 × 10⁷ values per condition,
+against 10⁸ dense.
+
+**ν₀ and the window.** Moving ν₀ moves the line's window, so σ jumps where a grid point crosses
+a window edge. The ν₀ derivative is that of the profile inside the window and ignores those
+jumps, the usual convention for truncated profiles; finite differences agree with it for steps
+that move no grid point across an edge. The intensity cull uses the catalogue S_ref and is
+fixed for a call, so the S_ref derivative has no cull term.
+
+**One call.** `cross_section_jacobian` computes σ, the state derivatives and the line block in
+one pass: each point's kernel triplet feeds all three. It computes the layout of its
+parameters itself, as `line_jacobian_layout` does. The (condition, tile) tasks below get the
+contiguous part of each parameter's values that falls in their tile, and the line state of a
+line with parameter terms is evaluated once per task for q, the state derivatives and the
+line-field derivatives together. The values and the state block equal those of
+`cross_section_state_jacobian` bitwise, and the line block equals a naive dense sum over the
+lines in sorted order bitwise.
+
+## The adjoint
+
+For a scalar L with g = ∂L/∂σ at every (condition, grid point), `cross_section_vjp` gives the
+gradient with respect to every field of every line and to the state at every condition. For
+each (condition, line) it sums over the line's window
+
+G₀ = Σ g K, G₁ = Σ g K_x, G₂ = Σ g x K_x, G₃ = Σ g K_y,
+
+and then, for every θ (each field, T, p and VMR),
+
+∂L/∂θ = a_θ G₀ + b_θ G₁ + c_θ G₂ + d_θ G₃,
+
+which is ∂L/∂q · ∂q/∂θ with ∂L/∂q = (G₀, −A G₁/σ_D, −A G₂/σ_D, A G₃) for q = (A, ν₀′, σ_D, y).
+The field gradients are summed over the conditions; the state gradients are per condition. The
+cost is that of one kernel triplet per (condition, line, point), like the state Jacobian,
+whatever the number of lines differentiated.
+
+**Work decomposition and determinism.** The tasks are (condition, chunk of 16 lines) pairs; each
+evaluates the line state of its lines once (q and both Jacobians of q together) and sums every
+line's whole window in one piece, in grid order. The conditions run in batches (at most 64
+conditions and 32 MiB of per-(condition, line) contributions), and after each batch the
+contributions are added one term at a time, in condition order into each line's field
+gradients and in line order into each condition's state gradients. The gradient is therefore
+bitwise identical for any thread count and any batch or chunk size, and does not depend on
+where the tiles fall: summing per tile and combining the partial sums in tile order, as first
+designed, would make it depend on the tiles.
+
 ## Work decomposition and determinism
 
 - **Construction** (`LineByLine::new`) drops the culled lines and stores, per line, its
@@ -128,3 +197,19 @@ the target is only about 1.1×. Its replacement is planned for phase 1d.
 Richardson-extrapolated central differences of the Accurate values agree with the
 analytic derivatives to 3.0 × 10⁻⁹ (relative to max(|∂σ/∂θ|, 10⁻³ of the row's largest);
 target 10⁻⁸).
+
+The line-parameter derivatives are checked the same way. Against Arb
+(`reference/data/cross_section_lines.jsonl`: every field of the six lines on a 153-point grid at
+three of the conditions, p = 0, 150 K at 1 atm and 260 K at 300 Pa), relative to the term
+scale of each line and field:
+
+| Tier | Line-field derivatives (of the term scale) | Target |
+|---|---|---|
+| Accurate | 9.15 × 10⁻¹³ (γ_air of line 0, 260 K, 300 Pa, ν = 1000.006216; a margin of about 1.1×, as for the state derivatives) | 10⁻¹² |
+| Fast | 4.8 × 10⁻⁷ (E″ of line 2, 150 K, 1 atm) | 10⁻⁵ |
+
+Richardson differences of every field of every line agree to 3.7 × 10⁻⁹ (target 10⁻⁸), each
+line perturbed alone so that the rounding of the stronger lines does not swamp its
+differences. The adjoint agrees with the forward derivatives in dot products,
+⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 1.4 × 10⁻¹⁵ of Σ |g| times the term scale, for every state direction
+and line parameter, on both tiers (target 10⁻¹²).
