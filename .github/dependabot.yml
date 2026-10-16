@@ -26,6 +26,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # hitran-api (the docs examples' HITRAN fetch) is pinned exactly, as in validation/: a new
+    # version needs a deliberate review.
+    ignore:
+      - dependency-name: hitran-api
     groups:
       python:
         patterns: ["*"]

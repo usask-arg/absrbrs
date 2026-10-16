@@ -8,7 +8,9 @@ whenever the Rust sources have changed::
 Intersphinx downloads the Python and numpy inventories. Without network access that download
 fails with a warning, which ``-W`` makes fatal: set ``ABSRBRS_DOCS_OFFLINE=1`` to skip it.
 References to Python and numpy objects are then rendered as plain text, while references to
-absrbrs objects are still checked.
+absrbrs objects are still checked. The examples download their HITRAN lines from hitran.org
+(``docs/examples/_hitran.py``), which ``ABSRBRS_DOCS_OFFLINE`` does not skip; see
+``docs/installation.md``.
 """
 
 import builtins

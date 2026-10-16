@@ -73,6 +73,12 @@ All notable changes to absrbrs are recorded here. The format follows
 - Arb reference values of the line-field derivatives (`reference/data/cross_section_lines.jsonl`);
   benchmarks of the adjoint and of the line block; theory sections on the line-parameter
   derivatives and the adjoint.
+- An "Examples" section in the documentation: the O₂ A-band through a standard atmosphere (σ,
+  ∂σ/∂T, Fast against Accurate, a vertical optical depth) and CO₂ at 1.6 µm and 2.0 µm (σ,
+  ∂σ/∂p, ∂σ/∂VMR, `to_xarray()`), executed on every build with HITRAN lines downloaded with
+  HAPI at build time (never stored in the repository or the site). The documentation build
+  now needs network access to hitran.org; `ABSRBRS_DOCS_HITRAN_CACHE` reuses the downloads
+  across local builds. `hitran-api==1.3.0.0` is added to the `docs` extra.
 
 ### Changed
 
