@@ -10,6 +10,12 @@ includes the self-broadening term and the one with respect to ``n_self`` is the 
 A line contributes on its window ``nu_0 - W <= nu < nu_0 + W`` about the unshifted ``nu_0``,
 which does not move with it: the ``nu`` derivative is that of the profile inside the window,
 without the jumps where a grid point crosses a window edge.
+
+Units: a derivative is in m^2/molecule per HITRAN unit of its fields (cm^-1 for ``nu`` and
+``e_lower``, cm^-1/(molecule cm^-2) for ``s_ref``, cm^-1 atm^-1 for the widths and shifts,
+cm^-1 atm^-1 K^-1 for ``deltap_air``; the exponents ``n_air`` and ``n_self`` are
+dimensionless), times its weights; that of a :func:`~absrbrs.line_scale` is per unit
+relative change of the field (m^2/molecule).
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from absrbrs._convert import invalid_input, read_only
+from absrbrs._convert import invalid_input, read_only, real
 
 if TYPE_CHECKING:
     import scipy.sparse  # type: ignore[import-untyped]
@@ -37,6 +43,9 @@ __all__ = [
     "line_param",
     "line_scale",
 ]
+
+#: The largest line index (the extension takes them as uint64).
+_LINE_MAX = int(np.iinfo(np.uint64).max)
 
 #: The line fields, in the order of the extension's gradient arrays.
 FIELDS = (
@@ -67,7 +76,16 @@ def _line(line: int) -> int:
     index = operator.index(line)
     if index < 0:
         raise invalid_input(f"line index {index} is negative")
+    if index > _LINE_MAX:
+        raise invalid_input(f"line index {index} is too large")
     return index
+
+
+def _index(what: str, value: int) -> int:
+    """An int index (not a bool)."""
+    if isinstance(value, bool | np.bool_):
+        raise TypeError(f"{what} must be an int, not a bool")
+    return operator.index(value)
 
 
 def _name(name: str | None, default: str) -> str:
@@ -125,6 +143,12 @@ class LineParam:
     def name(self) -> str:
         """The parameter's name."""
         return self._name
+
+    def _entries(self) -> int:
+        """The number of (line, field) entries, without resolving a mask."""
+        if self._lines.dtype == np.bool_:
+            return int(np.count_nonzero(self._lines))
+        return int(self._lines.size)
 
     def _spec(self, n_lines: int) -> tuple[str, list[str], NDArray[np.uint64], NDArray[np.float64]]:
         """The parameter for the extension, its lines resolved for a list of ``n_lines``."""
@@ -259,7 +283,7 @@ def line_combination(
             raise TypeError(f"weights must map (line, field) to a weight, not {key!r}") from None
         lines.append(_line(line))
         fields.append(_field(field))
-        values.append(float(weight))
+        values.append(real(f"the weight of {key!r}", weight))
     entries = ", ".join(f"{f}[{n}]" for n, f in zip(lines, fields, strict=True))
     return LineParam._new(
         "combination",
@@ -276,8 +300,12 @@ class LineJacobian:
     Parameter ``j`` is non-zero only on the merged windows of its lines. Its values at a
     condition are ``values[..., indptr[j]:indptr[j + 1]]``, at the grid points
     ``indices[indptr[j]:indptr[j + 1]]`` (indices into the caller's grid): per condition, the
-    compressed-sparse-column form of the ``n_grid x n_params`` matrix. Every array is
-    read-only.
+    compressed-sparse-column form of the ``n_grid x n_params`` matrix. The indices of a
+    parameter are increasing for an increasing grid, and in no particular order otherwise
+    (they follow the sorted grid). A parameter whose lines are all culled or have no grid
+    point in their windows has no values (``indptr[j] == indptr[j + 1]``). The values are in
+    m^2/molecule per unit of the parameter (see :mod:`absrbrs.line_derivatives`). Every
+    array is read-only.
 
     Attributes
     ----------
@@ -317,7 +345,8 @@ class LineJacobian:
 
     @property
     def indices(self) -> NDArray[np.intp]:
-        """The grid index of each value (in the caller's order of the grid)."""
+        """The grid index of each value (in the caller's order of the grid; within a
+        parameter, increasing only if the grid is)."""
         return self._indices
 
     @property
@@ -372,9 +401,12 @@ class LineJacobian:
                 f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
             )
         n_params, n_grid = shape[-2:]
-        flat = np.zeros((math.prod(shape[:-2]), n_params * n_grid))
+        n_conditions = math.prod(shape[:-2])
+        flat = np.zeros((n_conditions, n_params * n_grid))
         params = np.repeat(np.arange(n_params), np.diff(self._indptr))
-        flat[:, params * n_grid + self._indices] = self._values.reshape(-1, self._indices.size)
+        flat[:, params * n_grid + self._indices] = self._values.reshape(
+            n_conditions, self._indices.size
+        )
         return read_only(flat.reshape(shape))
 
     def to_scipy(self, condition: int | tuple[int, ...] | None = None) -> scipy.sparse.csr_array:
@@ -392,9 +424,11 @@ class LineJacobian:
         ImportError
             If scipy is not installed (``pip install 'absrbrs[scipy]'``).
         IndexError
-            If the condition is out of range.
+            If the condition is out of range, or a tuple whose length is not the number of
+            dimensions of ``condition_shape``.
         TypeError
-            If ``condition`` is left out but there is not exactly one condition.
+            If ``condition`` is not an int or a tuple of ints (a bool is not an index), or is
+            left out but there is not exactly one condition.
         """
         try:
             import scipy.sparse
@@ -402,19 +436,34 @@ class LineJacobian:
             raise ImportError(
                 "LineJacobian.to_scipy needs scipy: pip install 'absrbrs[scipy]'"
             ) from error
-        values = self._values.reshape(-1, self._indices.size)
+        condition_shape = self._values.shape[:-1]
+        n_conditions = math.prod(condition_shape)
+        values = self._values.reshape(n_conditions, self._indices.size)
         if condition is None:
-            if values.shape[0] != 1:
+            if n_conditions != 1:
                 raise TypeError(
-                    f"there are {values.shape[0]} conditions: give the condition to convert"
+                    f"there are {n_conditions} conditions: give the condition to convert"
                 )
             k = 0
         elif isinstance(condition, tuple):
-            k = int(np.ravel_multi_index(condition, self._values.shape[:-1]))
+            if len(condition) != len(condition_shape):
+                raise IndexError(
+                    f"condition {condition} has {len(condition)} indices, but the conditions "
+                    f"have shape {condition_shape}"
+                )
+            index = []
+            for i, n in zip(condition, condition_shape, strict=True):
+                i = _index("a condition index", i)
+                if not -n <= i < n:
+                    raise IndexError(
+                        f"condition {condition} is out of range for the shape {condition_shape}"
+                    )
+                index.append(i % n)
+            k = int(np.ravel_multi_index(index, condition_shape)) if index else 0
         else:
-            k = operator.index(condition)
-            if not -values.shape[0] <= k < values.shape[0]:
-                raise IndexError(f"condition {k} is out of range for {values.shape[0]}")
+            k = _index("condition", condition)
+            if not -n_conditions <= k < n_conditions:
+                raise IndexError(f"condition {k} is out of range for {n_conditions}")
         shape = (self._n_grid, len(self._names))
         csc = scipy.sparse.csc_array((values[k], self._indices, self._indptr), shape=shape)
         return csc.tocsr()

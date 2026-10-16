@@ -18,7 +18,8 @@ once the crate is published. Both follow the {doc}`conventions`.
 
 The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineByLine`,
 {class}`absrbrs.CrossSection`, {data}`absrbrs.MAX_CROSS_SECTION_VALUES`,
-{data}`absrbrs.MAX_THREADS`, {class}`absrbrs.LineList`, the line-parameter constructors and
+{data}`absrbrs.MAX_LINE_PARAMETER_ENTRIES`, {data}`absrbrs.MAX_THREADS`,
+{class}`absrbrs.LineList`, the line-parameter constructors and
 classes of {mod}`absrbrs.line_derivatives` and the exceptions of {mod}`absrbrs.errors`, and
 provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
 
@@ -42,9 +43,20 @@ provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
    :type: int
    :value: 268435456
 
-   The most values (the cross sections and every requested derivative together) one call may
-   return: 2**28 (2 GiB of float64). Larger requests raise ``InvalidInputError`` before
-   anything is allocated.
+   The most values (the cross sections and every requested derivative together, the line
+   derivatives counting their stored values) one call may return: 2**28 (2 GiB of float64).
+   Larger requests raise ``InvalidInputError`` before anything is allocated.
+
+.. py:data:: MAX_LINE_PARAMETER_ENTRIES
+   :module: absrbrs
+   :type: int
+   :value: 16777216
+
+   The most (line, field) entries the line parameters of one call may have together (a mask
+   counts its True values): 2**24. The extension resolves them into a layout of about 100
+   bytes per entry, so this bounds that memory (about 1.6 GiB) to the order of
+   ``MAX_CROSS_SECTION_VALUES``. Larger requests raise ``InvalidInputError`` before any mask
+   is resolved.
 
 .. py:data:: MAX_THREADS
    :module: absrbrs

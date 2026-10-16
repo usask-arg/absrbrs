@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
+    "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
     "CrossSection",
     "LineByLine",
@@ -41,6 +42,13 @@ __all__ = [
 #: derivatives counting their stored values) one call may return: 2**28 (2 GiB of float64).
 #: Larger requests raise ``InvalidInputError`` before anything is allocated.
 MAX_CROSS_SECTION_VALUES: Final[int] = _absrbrs.MAX_CROSS_SECTION_VALUES
+
+#: The most (line, field) entries the line parameters of one call may have together (a mask
+#: counts its True values): 2**24. The extension resolves them into a layout of about 100
+#: bytes per entry, so this bounds that memory (about 1.6 GiB) to the order of
+#: :data:`MAX_CROSS_SECTION_VALUES`. Larger requests raise ``InvalidInputError`` before any
+#: mask is resolved.
+MAX_LINE_PARAMETER_ENTRIES: Final[int] = _absrbrs.MAX_LINE_PARAMETER_ENTRIES
 
 #: The most threads a call may use (``num_threads``).
 MAX_THREADS: Final[int] = _absrbrs.MAX_THREADS
@@ -287,13 +295,16 @@ def _derivative_names(derivatives: str | Sequence[str]) -> list[str]:
     return names
 
 
-def _line_params(params: Sequence[LineParam]) -> list[LineParam]:
+def _line_params(line_derivatives: LineParam | Sequence[LineParam]) -> list[LineParam]:
     """The requested line parameters, checked: LineParams with distinct names that are not
-    those of the state directions."""
-    if isinstance(params, LineParam):
-        params = [params]
-    params = list(params)
+    those of the state directions, with at most :data:`MAX_LINE_PARAMETER_ENTRIES` entries
+    together (counted before any mask is resolved)."""
+    if isinstance(line_derivatives, LineParam):
+        params = [line_derivatives]
+    else:
+        params = list(line_derivatives)
     names: set[str] = set()
+    entries = 0
     for param in params:
         if not isinstance(param, LineParam):
             raise TypeError(f"line derivatives must be LineParams, not {type(param).__name__}")
@@ -302,6 +313,12 @@ def _line_params(params: Sequence[LineParam]) -> list[LineParam]:
         if param.name in names:
             raise invalid_input(f"the line parameter name {param.name!r} is used twice")
         names.add(param.name)
+        entries += param._entries()
+    if entries > MAX_LINE_PARAMETER_ENTRIES:
+        raise invalid_input(
+            f"the line parameters have {entries} entries, more than "
+            f"MAX_LINE_PARAMETER_ENTRIES = {MAX_LINE_PARAMETER_ENTRIES}"
+        )
     return params
 
 
@@ -396,7 +413,7 @@ class LineByLine:
         pressure: ArrayLike,
         vmr: ArrayLike,
         derivatives: str | Sequence[str] = (),
-        line_derivatives: Sequence[LineParam] = (),
+        line_derivatives: LineParam | Sequence[LineParam] = (),
         num_threads: int = 1,
     ) -> CrossSection:
         """Cross sections, and optionally their derivatives, on a wavenumber grid.
@@ -415,9 +432,11 @@ class LineByLine:
             (the flat index into the broadcast shape, as in ``numpy.ravel``).
         derivatives : str or sequence of str, optional
             Any of ``"temperature"``, ``"pressure"`` and ``"vmr"``, each at most once.
-        line_derivatives : sequence of LineParam, optional
+        line_derivatives : LineParam or sequence of LineParam, optional
             Line parameters (:func:`absrbrs.line_param`, :func:`absrbrs.line_scale`, ...),
-            with distinct names other than the state directions. Their derivatives are in
+            with distinct names other than the state directions and at most
+            :data:`absrbrs.MAX_LINE_PARAMETER_ENTRIES` (line, field) entries together. Their
+            derivatives (m^2/molecule per unit of the parameter) are in
             :attr:`CrossSection.line_jacobian` and through :meth:`CrossSection.d`.
         num_threads : int, optional
             The number of threads, 1 to :data:`absrbrs.MAX_THREADS`. The results are bitwise
@@ -436,10 +455,13 @@ class LineByLine:
             If the grid has duplicates or non-finite values, a condition is invalid, a
             derivative is unknown or repeated, a line parameter is invalid (a line index out
             of range, a mask of the wrong length, a weight that is not finite, a (line, field)
-            given twice, no entry) or its name is repeated or a state direction,
-            ``num_threads`` is not 1 to :data:`absrbrs.MAX_THREADS`, or the outputs would
-            exceed :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (checked before anything is
-            allocated).
+            given twice, no entry; these errors name the parameter by its position in
+            ``line_derivatives``, as ``line parameter 0``) or its name is repeated or a state
+            direction, the line parameters have more than
+            :data:`absrbrs.MAX_LINE_PARAMETER_ENTRIES` entries, ``num_threads`` is not 1 to
+            :data:`absrbrs.MAX_THREADS`, or the outputs would exceed
+            :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (the line derivatives counting
+            their stored values; checked before anything is allocated).
         OutsideTableError
             If a temperature is outside an isotopologue's partition-function table.
         MemoryError
@@ -483,12 +505,15 @@ class LineByLine:
         derivative = {name: caller_order(jac[k]) for k, name in enumerate(names)}
         line_jacobian = None
         if params:
-            index = indices.astype(np.intp)
+            # In place: the extension's uint64 indices are below 2**63.
+            index = indices.view(np.intp)
+            if order is not None:
+                np.take(order, index, out=index)
             line_jacobian = LineJacobian(
                 tuple(param.name for param in params),
                 read_only(line_values.reshape((*t.shape, index.size))),
-                read_only(index if order is None else order[index]),
-                read_only(indptr.astype(np.intp)),
+                read_only(index),
+                read_only(indptr.view(np.intp)),
                 nu.size,
             )
         return CrossSection(
@@ -538,7 +563,9 @@ class LineByLine:
         TypeError
             If an argument has the wrong type.
         InvalidInputError
-            If ``grad`` has the wrong shape or a value that is not finite, or as for
+            If ``grad`` has the wrong shape or a value that is not finite, the cross sections
+            would hold more than :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (checked
+            before anything is copied at the broadcast shape), or as for
             :meth:`cross_section`.
         OutsideTableError
             If a temperature is outside an isotopologue's partition-function table.
@@ -546,12 +573,21 @@ class LineByLine:
         nu = reals("wavenumber", "wavenumber", wavenumber)
         t, p, x = _conditions(temperature, pressure, vmr)
         threads = _threads(num_threads)
-        g = np.asarray(numeric("grad", grad, "iuf", "real numbers"), dtype=np.float64)
+        # As in cross_section: before grad (perhaps a broadcast view) or the conditions are
+        # copied at the broadcast shape.
+        total = math.prod(t.shape) * max(nu.size, 1)
+        if total > MAX_CROSS_SECTION_VALUES:
+            raise invalid_input(
+                f"the cross sections would hold {total} values, more than "
+                f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
+            )
+        g = numeric("grad", grad, "iuf", "real numbers")
         shape = (*t.shape, nu.size)
         if g.shape != shape:
             raise invalid_input(
                 f"grad has shape {g.shape}, but the cross sections have shape {shape}"
             )
+        g = np.asarray(g, dtype=np.float64)
         # Here, in the caller's order: the extension would name the value by its index in the
         # sorted grid.
         bad = np.flatnonzero(~np.isfinite(g))
@@ -585,7 +621,7 @@ def cross_section(
     cutoff: float = 25.0,
     cull_below: float | None = None,
     derivatives: str | Sequence[str] = (),
-    line_derivatives: Sequence[LineParam] = (),
+    line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
     num_threads: int = 1,
 ) -> CrossSection:

@@ -1,4 +1,5 @@
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -119,6 +120,10 @@ def test_the_line_jacobian_is_sparse_dense_and_scipy():
         np.testing.assert_array_equal(dense[..., j, :], jac.d(name))
     for array in (jac.values, jac.indices, jac.indptr, dense, xs.d("shift_12")):
         assert not array.flags.writeable
+    with pytest.raises(KeyError, match="no line parameter 'gamma'"):
+        jac.d("gamma")
+    with pytest.raises(KeyError, match="'gamma' was not requested"):
+        xs.d("gamma")
     scipy = pytest.importorskip("scipy")
     for k, index in ((0, (0, 0)), (4, (1, 1))):
         for condition in (k, index):
@@ -128,14 +133,17 @@ def test_the_line_jacobian_is_sparse_dense_and_scipy():
             np.testing.assert_array_equal(sparse.toarray(), dense[index].T)
     with pytest.raises(TypeError, match="6 conditions"):
         jac.to_scipy()
-    with pytest.raises(IndexError):
-        jac.to_scipy(condition=6)
+    np.testing.assert_array_equal(jac.to_scipy(condition=(-1, -2)).toarray(), dense[1, 1].T)
+    np.testing.assert_array_equal(jac.to_scipy(condition=-1).toarray(), dense[1, 2].T)
+    for condition in (6, -7, (2, 0), (0, 3), (0, -4), (0,), (0, 0, 0)):
+        with pytest.raises(IndexError):
+            jac.to_scipy(condition=condition)
+    for condition in (True, np.bool_(False), (0, True), 1.0, (0, 1.0)):
+        with pytest.raises(TypeError):
+            jac.to_scipy(condition=condition)
     one = cross_section(lines(), **KW, line_derivatives=params[:1]).line_jacobian
     np.testing.assert_array_equal(one.to_scipy().toarray()[:, 0], one.d("s_ref[0]"))
-    with pytest.raises(KeyError, match="no line parameter 'gamma'"):
-        jac.d("gamma")
-    with pytest.raises(KeyError, match="'gamma' was not requested"):
-        xs.d("gamma")
+    np.testing.assert_array_equal(one.to_scipy(condition=()).toarray()[:, 0], one.d("s_ref[0]"))
 
 
 def test_a_narrow_window_gives_sparse_segments():
@@ -145,6 +153,35 @@ def test_a_narrow_window_gives_sparse_segments():
     inside = np.flatnonzero((GRID >= 999.0) & (GRID < 1001.0))
     np.testing.assert_array_equal(jac.indices, inside)
     assert np.all(xs.d("s_ref[0]")[np.setdiff1d(np.arange(GRID.size), inside)] == 0)
+
+
+@pytest.mark.parametrize(
+    ("label", "kw", "param"),
+    [
+        ("all culled", {"temperature": [250.0, 260.0]}, line_offset("e_lower", lines=[1])),
+        ("far grid", {"wavenumber": np.linspace(2000.0, 2010.0, 11)}, line_param("nu", line=0)),
+        ("empty grid", {"wavenumber": [], "temperature": [250.0, 260.0]}, line_param("nu", line=0)),
+    ],
+)
+def test_a_parameter_without_values(label, kw, param):
+    lbl = LineByLine(lines(), cull_below=1e-21)  # drops line 1
+    kw = {**KW, **kw}
+    xs = lbl.cross_section(**kw, line_derivatives=[param, line_param("s_ref", line=1)])
+    jac = xs.line_jacobian
+    n_grid = np.asarray(kw["wavenumber"]).size
+    condition_shape = np.shape(kw["temperature"])
+    assert jac.indices.size == 0, label
+    assert list(jac.indptr) == [0, 0, 0]
+    assert jac.values.shape == (*condition_shape, 0)
+    dense = jac.toarray()
+    assert dense.shape == (*condition_shape, 2, n_grid)
+    assert not dense.any()
+    np.testing.assert_array_equal(xs.d(param.name), np.zeros((*condition_shape, n_grid)))
+    scipy = pytest.importorskip("scipy")
+    sparse = jac.to_scipy(condition=0)
+    assert isinstance(sparse, scipy.sparse.csr_array)
+    assert sparse.shape == (n_grid, 2)
+    assert sparse.nnz == 0
 
 
 def test_unsorted_grids_come_back_in_the_callers_order():
@@ -235,6 +272,13 @@ def test_parameter_names_and_errors():
         line_scale("nu", lines=[0.5])
     with pytest.raises(TypeError):
         line_combination([((1, "nu"), 1.0)])
+    for weight in ("1.5", True, [1.0]):
+        with pytest.raises(TypeError):
+            line_combination({(0, "nu"): weight})
+    with pytest.raises(absrbrs.InvalidInputError, match="too large"):
+        line_param("nu", line=2**70)
+    with pytest.raises(absrbrs.InvalidInputError, match="too large"):
+        line_combination({(2**64, "nu"): 1.0})
     lbl = LineByLine(lines())
     cases = [
         ([line_param("nu", line=0), line_offset("nu", lines=[0])], None),
@@ -295,6 +339,44 @@ def test_the_size_limit_counts_the_line_block():
         cross_section(lines(), **{**KW, "wavenumber": grid}, line_derivatives=params)
     jac = cross_section(lines(), **KW, line_derivatives=params[:2]).line_jacobian
     assert jac.values.size == 2 * GRID.size
+
+
+def test_vjp_checks_the_size_limit_before_copying():
+    # 2^15 x 2^15 conditions broadcast from two small arrays, with a broadcast grad: 2^30
+    # cross sections, rejected before anything is copied at that shape.
+    n = 2**15
+    kw = {"temperature": np.full((n, 1), 250.0), "pressure": np.full((1, n), 3e4), "vmr": 0.3}
+    lbl = LineByLine(lines())
+    start = time.perf_counter()
+    for grid in (np.linspace(990.0, 1014.0, 4), []):
+        g = np.broadcast_to(1.0, (n, n, len(grid)))
+        with pytest.raises(absrbrs.InvalidInputError, match="MAX_CROSS_SECTION_VALUES"):
+            lbl.vjp(g, wavenumber=grid, **kw)
+    assert time.perf_counter() - start < 1.0
+
+
+def test_the_parameters_entries_are_bounded():
+    limit = absrbrs.MAX_LINE_PARAMETER_ENTRIES
+    assert limit == 2**24
+    lbl = LineByLine(lines())
+    half = np.zeros(limit // 2 + 1, dtype=np.uint64)
+    start = time.perf_counter()
+    # The entries of every parameter add up, ...
+    params = [line_offset("nu", lines=half, name="a"), line_offset("nu", lines=half, name="b")]
+    with pytest.raises(absrbrs.InvalidInputError, match="MAX_LINE_PARAMETER_ENTRIES"):
+        lbl.cross_section(**KW, line_derivatives=params)
+    # ... and a mask is counted before it is resolved (or its shape checked): its True values.
+    mask = np.ones(limit + 1, dtype=bool)
+    with pytest.raises(absrbrs.InvalidInputError, match="MAX_LINE_PARAMETER_ENTRIES"):
+        lbl.cross_section(**KW, line_derivatives=[line_scale("s_ref", lines=mask)])
+    assert time.perf_counter() - start < 5.0
+    with pytest.raises(absrbrs.InvalidInputError, match="the mask has shape"):
+        lbl.cross_section(**KW, line_derivatives=[line_scale("s_ref", lines=~mask)])
+    # The extension checks the count again, before it converts the parameters.
+    spec = ("offset", ["nu"], np.zeros(limit + 1, dtype=np.uint64), np.empty(0))
+    one = np.array([1.0])
+    with pytest.raises(absrbrs.InvalidInputError, match="MAX_LINE_PARAMETER_ENTRIES"):
+        lbl._inner.cross_section(GRID, 250.0 * one, 3e4 * one, 0.3 * one, [], [spec], 1)
 
 
 def test_to_scipy_without_scipy(monkeypatch):

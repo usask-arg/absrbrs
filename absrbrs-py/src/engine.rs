@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use absrbrs::partition::{self, PartitionFunction, PartitionValue, TabulatedPartition};
 use absrbrs::{Condition, Derivatives, LineByLine, LineParam, Options, State};
-use numpy::{IntoPyArray, PyArray1};
+use numpy::{IntoPyArray, PyArray1, PyUntypedArrayMethods};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rayon::ThreadPool;
@@ -21,6 +21,12 @@ use crate::special::tier;
 /// Σ nnz × max(1, conditions)) one call may return: 2²⁸ (2 GiB of f64). Larger requests raise
 /// `InvalidInputError` before anything is allocated.
 pub const MAX_CROSS_SECTION_VALUES: usize = 1 << 28;
+
+/// The most (line, field) entries the line parameters of one call may have together: 2²⁴.
+/// The core resolves them into a layout of about 100 bytes per entry, so this bounds that
+/// memory (about 1.6 GiB) to the order of [`MAX_CROSS_SECTION_VALUES`]. Larger requests raise
+/// `InvalidInputError` before the parameters are converted.
+pub const MAX_LINE_PARAMETER_ENTRIES: usize = 1 << 24;
 
 /// The most threads a call may ask for.
 pub const MAX_THREADS: usize = 1024;
@@ -201,6 +207,22 @@ type Outputs<'py> = (
     Bound<'py, PyArray1<u64>>,
 );
 
+/// An error raised inside `py.detach`, converted once the GIL is held again: the core's, or
+/// one built already (a `MemoryError`).
+enum Fail {
+    Core(absrbrs::Error),
+    Py(PyErr),
+}
+
+impl Fail {
+    fn into_pyerr(self, py: Python<'_>) -> PyErr {
+        match self {
+            Fail::Core(e) => to_pyerr(py, e),
+            Fail::Py(e) => e,
+        }
+    }
+}
+
 /// A line-by-line calculator: a line list prepared for repeated evaluation.
 #[pyclass(frozen, module = "absrbrs._absrbrs", name = "LineByLine")]
 pub struct PyLineByLine {
@@ -285,6 +307,20 @@ impl PyLineByLine {
             .iter()
             .map(|name| state(py, name))
             .collect::<PyResult<Vec<_>>>()?;
+        // Bounded before the entries are copied, and the core's layout of them built.
+        let entries = line_derivatives
+            .iter()
+            .map(|spec| spec.2.len())
+            .fold(0usize, usize::saturating_add);
+        if entries > MAX_LINE_PARAMETER_ENTRIES {
+            return Err(invalid(
+                py,
+                format!(
+                    "the line parameters have {entries} entries, more than \
+                     MAX_LINE_PARAMETER_ENTRIES = {MAX_LINE_PARAMETER_ENTRIES}"
+                ),
+            ));
+        }
         let params = line_derivatives
             .iter()
             .map(|spec| line_param(py, spec))
@@ -298,46 +334,53 @@ impl PyLineByLine {
             x.as_slice()?,
         );
         let conditions = conditions(py, t, p, x)?;
-        let layout = self
-            .inner
-            .line_jacobian_layout(grid, &params)
-            .map_err(|e| to_pyerr(py, e))?;
-        let nnz = layout.total_nnz();
-        let n = t.len().checked_mul(grid.len());
-        let n_lines = layout.values_len(t.len());
-        let total = n
-            .and_then(|n| n.checked_mul(1 + states.len()))
-            .zip(nnz.checked_mul(t.len().max(1)))
-            .and_then(|(a, b)| a.checked_add(b));
-        let (Some(n), Some(n_lines), Some(total)) = (n, n_lines, total) else {
-            return Err(invalid(py, "the outputs are too large".to_owned()));
-        };
-        if total > MAX_CROSS_SECTION_VALUES {
-            return Err(invalid(
-                py,
-                format!(
+        let n_conditions = conditions.len();
+        // The layout, the size check and the line block's indices and pointers, without the
+        // GIL; the layout is dropped here, before the core builds its own.
+        let sized = py.detach(|| {
+            let layout = self
+                .inner
+                .line_jacobian_layout(grid, &params)
+                .map_err(Fail::Core)?;
+            let nnz = layout.total_nnz();
+            let n = n_conditions.checked_mul(grid.len());
+            let n_lines = layout.values_len(n_conditions);
+            let total = n
+                .and_then(|n| n.checked_mul(1 + states.len()))
+                .zip(nnz.checked_mul(n_conditions.max(1)))
+                .and_then(|(a, b)| a.checked_add(b));
+            let too_large = |message: String| Fail::Core(absrbrs::Error::InvalidInput(message));
+            let (Some(n), Some(n_lines), Some(total)) = (n, n_lines, total) else {
+                return Err(too_large("the outputs are too large".to_owned()));
+            };
+            if total > MAX_CROSS_SECTION_VALUES {
+                return Err(too_large(format!(
                     "the outputs would hold {total} values, more than \
                      MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
-                ),
-            ));
-        }
-        let pool = pool(py, num_threads)?;
-        let mut out = reserved(n, "the cross sections")?;
-        out.resize(n, 0.0);
-        let mut jac = reserved(n * states.len(), "the derivatives")?;
-        jac.resize(n * states.len(), 0.0);
-        let mut line_jac = reserved(n_lines, "the line derivatives")?;
-        line_jac.resize(n_lines, 0.0);
-        let mut indices = reserved(nnz, "the line derivatives' indices")?;
-        for j in 0..layout.n_params() {
-            for segment in layout.segments(j) {
-                indices.extend(segment.clone().map(|i| i as u64));
+                )));
             }
-        }
-        let indptr: Vec<u64> = (0..=layout.n_params())
-            .map(|j| layout.value_start(j) as u64)
-            .collect();
+            let mut indices = reserved(nnz, "the line derivatives' indices").map_err(Fail::Py)?;
+            for j in 0..layout.n_params() {
+                for segment in layout.segments(j) {
+                    indices.extend(segment.clone().map(|i| i as u64));
+                }
+            }
+            let indptr: Vec<u64> = (0..=layout.n_params())
+                .map(|j| layout.value_start(j) as u64)
+                .collect();
+            Ok((n, n_lines, indices, indptr))
+        });
+        let (n, n_lines, indices, indptr) = sized.map_err(|f: Fail| f.into_pyerr(py))?;
+        let pool = pool(py, num_threads)?;
         let result = py.detach(|| {
+            let zeros = |len: usize, what: &str| {
+                let mut v = reserved(len, what).map_err(Fail::Py)?;
+                v.resize(len, 0.0);
+                Ok::<_, Fail>(v)
+            };
+            let mut out = zeros(n, "the cross sections")?;
+            let mut jac = zeros(n * states.len(), "the derivatives")?;
+            let mut line_jac = zeros(n_lines, "the line derivatives")?;
             let pool = pool.as_deref();
             if params.is_empty() && states.is_empty() {
                 self.inner.cross_section(grid, &conditions, &mut out, pool)
@@ -361,8 +404,10 @@ impl PyLineByLine {
                     pool,
                 )
             }
+            .map_err(Fail::Core)?;
+            Ok((out, jac, line_jac))
         });
-        result.map_err(|e| to_pyerr(py, e))?;
+        let (out, jac, line_jac) = result.map_err(|f: Fail| f.into_pyerr(py))?;
         Ok((
             out.into_pyarray(py),
             jac.into_pyarray(py),

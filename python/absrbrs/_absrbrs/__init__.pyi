@@ -9,6 +9,7 @@ from . import _testing as _testing
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
+    "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
     "LineByLine",
     "LineList",
@@ -22,6 +23,7 @@ __all__ = [
 
 __version__: Final[str]
 MAX_CROSS_SECTION_VALUES: Final[int]
+MAX_LINE_PARAMETER_ENTRIES: Final[int]
 MAX_THREADS: Final[int]
 
 def faddeeva_w(

@@ -6,6 +6,7 @@ from importlib.metadata import version as _version
 from absrbrs import _absrbrs, line_derivatives, partition, special
 from absrbrs.engine import (
     MAX_CROSS_SECTION_VALUES,
+    MAX_LINE_PARAMETER_ENTRIES,
     MAX_THREADS,
     CrossSection,
     LineByLine,
@@ -31,6 +32,7 @@ from absrbrs.lines import LineList
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
+    "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
     "AbsrbrsError",
     "CrossSection",
