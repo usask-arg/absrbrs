@@ -4,7 +4,7 @@ Phase 1c-ii (line-parameter derivatives and the adjoint) follows
 `docs/specs/2026-10-15-phase-1c-ii-derivatives-design.md`. This file records what was decided
 and measured while implementing it: the spec changes of the design's §9 and those the
 implementation added, the decisions (the first four resolve points the design left open or in
-conflict, and need the maintainer's confirmation), the accuracy and benchmark measurements,
+conflict; the maintainer confirmed them on 2026-10-16), the accuracy and benchmark measurements,
 and what moves to phase 1d. The phase is complete; the theory is on
 `docs/theory/cross-sections.md`.
 
@@ -35,7 +35,7 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 
 ## Decisions
 
-1. **The adjoint sums each window in one piece** (to confirm). The design's first draft (§4)
+1. **The adjoint sums each window in one piece** (confirmed by Daniel Zawada, 2026-10-16). The design's first draft (§4)
    combined per-tile partial sums in tile order, and also asked (§6) for the adjoint to be
    bitwise identical "for different tile placements", as the forward is for grids that cut the
    tiles differently. Per-tile partial sums restart at every tile boundary, so the two
@@ -44,14 +44,14 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
    to this scheme with the plan. `line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall`
    checks it bitwise. The line state is computed once per (condition, line) here, not once per
    tile.
-2. **Batches of conditions** (to confirm; design §4, "a constant size"). A batch has at most
+2. **Batches of conditions** (confirmed by Daniel Zawada, 2026-10-16; design §4, "a constant size"). A batch has at most
    64 conditions and at most 32 MiB of per-(condition, line) contributions (13 values each), so
    its size depends on the number of lines and never on the thread count. The contributions are
    added one term at a time, in condition order into each line's field gradients and in line
    order into each condition's state gradients, so the batch size changes no bit of the result
    (`the_adjoint_over_many_conditions_equals_one_call_per_condition`, 130 conditions, three
    batches, both tiers).
-3. **The Arb reference of the line fields** (to confirm). The first draft of the design asked
+3. **The Arb reference of the line fields** (confirmed by Daniel Zawada, 2026-10-16). The first draft of the design asked
    the cross-section generator to gain ∂σ/∂(each field of each line); its §6 now names a second
    generator. With all 60 (line, field) pairs on the 631-point grid at 8 conditions the file
    would be about 32 MB (the 2.9 MB file scaled by 631 × 8 / (153 × 3); the plan estimated
@@ -63,7 +63,7 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
    unchanged. The components of q a field does not enter are exact zeros (a difference of
    equal Arb balls is only bounded by their radii, which broke the 100-bit tightness of the
    scale of ∂σ/∂S_ref in the far Gaussian tail). What it does not cover is under "Phase 1d".
-4. **The Python size limit** (to confirm) counts the line block as Σ nnz × max(1, n_cond), so
+4. **The Python size limit** (confirmed by Daniel Zawada, 2026-10-16) counts the line block as Σ nnz × max(1, n_cond), so
    that its index array is bounded when there is no condition; `LineJacobian.toarray()` checks
    its dense size against the same `MAX_CROSS_SECTION_VALUES`. `vjp` checks the limit on the
    broadcast views, before `grad` or the conditions are copied. The line block's size is
@@ -102,7 +102,7 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
       an optional extra that the user installs and absrbrs does not redistribute.
     - No transitive package beyond numpy, which was already locked. osv.dev lists no advisory
       for 1.17.1 or 1.18.1 (queried with names and versions only). Maintained by SciPy
-      (NumFOCUS), with regular releases. Approved.
+      (NumFOCUS), with regular releases. Approved by Daniel Zawada, 2026-10-16.
     - Imported lazily, by `LineJacobian.to_scipy` only. CI tests the wheels with
       `[test,xarray,scipy]`; the oldest-numpy job resolves a scipy that accepts numpy 1.26
       (1.17.x needs ≥ 1.26.4): recheck osv.dev for it if that job is kept past phase 1.
