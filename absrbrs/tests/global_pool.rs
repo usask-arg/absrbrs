@@ -1,9 +1,10 @@
-//! The core never touches rayon's global pool: a caller can still install its own after a
-//! call with `None` or with an explicit pool. (Its own file: the global pool is per process.)
+//! The core never touches rayon's global pool: a caller can still install its own after
+//! calls (the values, the Jacobian with a line parameter and the adjoint) with `None` or with
+//! an explicit pool. (Its own file: the global pool is per process.)
 
-use absrbrs::lines::{LineColumns, LineList};
+use absrbrs::lines::{LineColumns, LineField, LineList};
 use absrbrs::partition::tips2021;
-use absrbrs::{Condition, LineByLine, Options};
+use absrbrs::{Condition, Derivatives, LineByLine, LineParam, Options, State};
 
 #[test]
 fn the_global_pool_can_still_be_built_after_calls() {
@@ -34,5 +35,43 @@ fn the_global_pool_can_still_be_built_after_calls() {
     lbl.cross_section(&grid, &conditions, &mut out2, Some(&pool))
         .unwrap();
     assert_eq!(out, out2);
+
+    // The Jacobian with a state direction and a line parameter, serially and on the pool.
+    let states = [State::Temperature];
+    let params = [LineParam::single(0, LineField::GammaAir)];
+    let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+    let n_line = layout.values_len(conditions.len()).unwrap();
+    let jacobian = |pool: Option<&rayon::ThreadPool>| {
+        let mut out = vec![0.0; grid.len()];
+        let mut state_jac = vec![0.0; grid.len()];
+        let mut line_jac = vec![0.0; n_line];
+        lbl.cross_section_jacobian(
+            &grid,
+            &conditions,
+            Derivatives::new(&states, &params),
+            &mut out,
+            &mut state_jac,
+            &mut line_jac,
+            pool,
+        )
+        .unwrap();
+        (out, state_jac, line_jac)
+    };
+    assert_eq!(jacobian(None), jacobian(Some(&pool)));
+
+    // The adjoint, serially and on the pool.
+    let grad: Vec<f64> = (0..5000).map(|i| (0.01 * f64::from(i)).sin()).collect();
+    let vjp = |pool: Option<&rayon::ThreadPool>| {
+        let g = lbl
+            .cross_section_vjp(&grid, &conditions, &grad, pool)
+            .unwrap();
+        let fields: Vec<Vec<f64>> = LineField::ALL
+            .iter()
+            .map(|&f| g.field(f).to_vec())
+            .collect();
+        (fields, g.state().to_vec())
+    };
+    assert_eq!(vjp(None), vjp(Some(&pool)));
+
     rayon::ThreadPoolBuilder::new().build_global().unwrap();
 }

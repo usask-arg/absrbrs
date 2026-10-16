@@ -4,17 +4,19 @@ Molecular absorption cross sections with first-class linearization, written in R
 Python interface.
 
 ```{note}
-absrbrs is in early development: phase 1c-i (cross sections and their temperature,
-pressure and VMR derivatives, with `absrbrs.cross_section` and `absrbrs.LineByLine`) is
-complete, and phase 1c-ii (line-parameter derivatives and the adjoint) is next. It is not
-published on PyPI or crates.io; see {doc}`installation` to build it.
+absrbrs is in early development: cross sections with their temperature, pressure and VMR
+derivatives (phase 1c-i) and their line-parameter derivatives and adjoint (phase 1c-ii, with
+`line_derivatives=` and `LineByLine.vjp`) are complete, and phase 1d (the comparison with
+sasktran2 and HAPI, the benchmarks against the performance targets, the Accurate kernel's
+derivative fix and the 0.1.0 release) is next. It is not published on PyPI or crates.io; see
+{doc}`installation` to build it.
 ```
 
 absrbrs computes line-by-line absorption cross sections from spectroscopic line lists.
-Every cross section is designed to come with its Jacobian: with respect to temperature,
-pressure and volume mixing ratio, and on request with respect to the line parameters. The
-line-shape kernels are designed to have bounded accuracy, validated against
-arbitrary-precision references.
+Every cross section comes with its Jacobian: with respect to temperature, pressure and volume
+mixing ratio and, on request, with respect to the line parameters, or with the gradient of a
+scalar of the cross sections by the adjoint. The line-shape kernels have bounded accuracy,
+validated against arbitrary-precision references.
 
 ```{toctree}
 :maxdepth: 1

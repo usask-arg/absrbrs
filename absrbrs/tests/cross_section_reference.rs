@@ -1,12 +1,14 @@
-//! Cross sections against brute-force Arb sums (reference/data/cross_section.jsonl): six
-//! synthetic lines of CO₂ and H₂O on a 631-point grid with W = 5 cm⁻¹, at eight conditions.
+//! Cross sections against brute-force Arb sums: six synthetic lines of CO₂ and H₂O with
+//! W = 5 cm⁻¹; the values and state derivatives on a 631-point grid at eight conditions
+//! (reference/data/cross_section.jsonl), and the derivatives with respect to every field of
+//! every line on a 153-point grid at three of them (reference/data/cross_section_lines.jsonl).
 
 mod common;
 
 use absrbrs::faddeeva::Tier;
-use absrbrs::lines::{LineColumns, LineList, isotopologue};
+use absrbrs::lines::{LineColumns, LineField, LineList, isotopologue};
 use absrbrs::partition::{PartitionFunction, PartitionValue};
-use absrbrs::{Condition, Error, LineByLine, Options, State};
+use absrbrs::{Condition, Derivatives, Error, LineByLine, LineParam, Options, State};
 use common::{Record, load};
 
 /// The partition values of one record: Q(296 K), and Q and d ln Q/dT at its temperature.
@@ -243,6 +245,8 @@ struct Worst {
     error: f64,
     at: String,
     unfloored: f64,
+    /// Where `unfloored` occurs (recorded by the line-field test only).
+    unfloored_at: String,
 }
 
 /// The Accurate tier to 1e-12 of the term scale. Its kernel meets 2e-12 of |w′| in the
@@ -274,6 +278,124 @@ fn fast_state_derivatives_meet_the_kernel_bound() {
     eprintln!(
         "Fast derivatives vs Arb: worst {:e} at {} ({:e} without the floor)",
         w.error, w.at, w.unfloored
+    );
+    assert!(w.error <= 1e-5, "{:e} at {}", w.error, w.at);
+}
+
+/// The largest line-field derivative error of `tier` over every record, field and line, with
+/// where it occurs, by the metric of [`worst_derivative_error`]: the error relative to
+/// max(S, 10⁻³ × the row's largest S), with the reference's term scale S of that line and
+/// field. Where the reference's S is zero as a double the derivative must be exactly zero: the
+/// derivatives that vanish identically (every width and shift derivative at p = 0, and beyond
+/// the line's window), E″ at 296 K (where Arb gives a ball such as [0 ± 9e-153], whose midpoint
+/// is zero), and the far Gaussian tail at p = 0, where S underflows.
+fn worst_line_derivative_error(tier: Tier) -> Worst {
+    let records = load("cross_section_lines.jsonl");
+    assert_eq!(records.len(), 3);
+    let mut worst = Worst::default();
+    for r in &records {
+        let (list, partition, grid, condition) = setup(r);
+        // The generator numbers the lines in its own order; the list sorts them by ν₀.
+        let nu = list.column(LineField::Nu).unwrap();
+        let index: Vec<usize> = r.inputs["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| nu.iter().position(|&v| v == number(&l["nu"])).unwrap())
+            .collect();
+        let params: Vec<LineParam> = index
+            .iter()
+            .flat_map(|&i| LineField::ALL.map(|f| LineParam::single(i, f)))
+            .collect();
+        let options = Options::default()
+            .with_tier(tier)
+            .with_cutoff(r.input_f64("cutoff"));
+        let lbl = LineByLine::new(&list, partition, options).unwrap();
+        let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+        let n = grid.len();
+        let mut out = vec![0.0; n];
+        let mut line_jac = vec![0.0; layout.values_len(1).unwrap()];
+        let derivatives = Derivatives::new(&[], &params);
+        lbl.cross_section_jacobian(
+            &grid,
+            &[condition],
+            derivatives,
+            &mut out,
+            &mut [],
+            &mut line_jac,
+            None,
+        )
+        .unwrap();
+        let mut case = Worst::default();
+        for j in 0..params.len() {
+            let (k, field) = (j / LineField::COUNT, LineField::ALL[j % LineField::COUNT]);
+            let mut row = vec![0.0; n];
+            let mut values = line_jac[layout.value_range(j, 0)].iter();
+            for segment in layout.segments(j) {
+                for v in &mut row[segment.clone()] {
+                    *v = *values.next().unwrap();
+                }
+            }
+            let name = format!("{}[{k}]", field.name());
+            let reference = r.output(&format!("d_{name}"));
+            let scale = r.output(&format!("scale_{name}"));
+            let largest = scale.hi.iter().fold(0.0f64, |m, &v| m.max(v));
+            for i in 0..n {
+                let v = row[i];
+                if scale.hi[i] == 0.0 {
+                    assert_eq!(v, 0.0, "{}: ∂σ/∂{name}[{i}]", r.case);
+                    continue;
+                }
+                let err = ((v - reference.hi[i]) - reference.lo[i]).abs();
+                let nan = |e: f64| if e.is_nan() { f64::INFINITY } else { e };
+                let error = nan(err / scale.hi[i].max(1e-3 * largest));
+                if error > case.error {
+                    case.error = error;
+                    case.at = format!("{}, ∂σ/∂{name}, ν = {}", r.case, grid[i]);
+                }
+                let unfloored = nan(err / scale.hi[i]);
+                if unfloored > case.unfloored {
+                    case.unfloored = unfloored;
+                    case.unfloored_at = format!("{}, ∂σ/∂{name}, ν = {}", r.case, grid[i]);
+                }
+            }
+        }
+        eprintln!(
+            "  {tier:?}: worst {:e} at {} ({:e} without the floor, at {})",
+            case.error, case.at, case.unfloored, case.unfloored_at
+        );
+        if case.error > worst.error {
+            (worst.error, worst.at) = (case.error, case.at);
+        }
+        if case.unfloored > worst.unfloored {
+            (worst.unfloored, worst.unfloored_at) = (case.unfloored, case.unfloored_at);
+        }
+    }
+    worst
+}
+
+/// The Accurate tier to 1e-12 of the term scale, as for the state derivatives, and with the same
+/// limit (see `accurate_state_derivatives_match_arb`): the worst is 9.2e-13 (condition 7, 260 K
+/// and 300 Pa, ∂σ/∂γ_air of line 0, ν = 1000.006216, |z| → 6⁻, one of the three points of the
+/// state grid's band there), and a finer 1e-7 cm⁻¹ sweep in review found 9.3e-13 (not in the
+/// reference data): a margin of about 1.1×, as for the state derivatives.
+#[test]
+fn accurate_line_derivatives_match_arb() {
+    let w = worst_line_derivative_error(Tier::Accurate);
+    eprintln!(
+        "Accurate line derivatives vs Arb: worst {:e} at {} ({:e} without the floor, at {})",
+        w.error, w.at, w.unfloored, w.unfloored_at
+    );
+    assert!(w.error <= 1e-12, "{:e} at {}", w.error, w.at);
+}
+
+/// The Fast tier to 1e-5 of the term scale, its kernel's derivative bound relative to |w′|.
+#[test]
+fn fast_line_derivatives_meet_the_kernel_bound() {
+    let w = worst_line_derivative_error(Tier::Fast);
+    eprintln!(
+        "Fast line derivatives vs Arb: worst {:e} at {} ({:e} without the floor, at {})",
+        w.error, w.at, w.unfloored, w.unfloored_at
     );
     assert!(w.error <= 1e-5, "{:e} at {}", w.error, w.at);
 }

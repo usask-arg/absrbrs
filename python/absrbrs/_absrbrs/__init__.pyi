@@ -9,6 +9,7 @@ from . import _testing as _testing
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
+    "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
     "LineByLine",
     "LineList",
@@ -22,6 +23,7 @@ __all__ = [
 
 __version__: Final[str]
 MAX_CROSS_SECTION_VALUES: Final[int]
+MAX_LINE_PARAMETER_ENTRIES: Final[int]
 MAX_THREADS: Final[int]
 
 def faddeeva_w(
@@ -88,6 +90,7 @@ class LineByLine:
         partition: list[tuple[int, int, NDArray[np.float64], NDArray[np.float64]]],
     ) -> LineByLine: ...
     def __len__(self) -> int: ...
+    def list_len(self) -> int: ...
     def cross_section(
         self,
         wavenumber: NDArray[np.float64],
@@ -95,5 +98,21 @@ class LineByLine:
         pressure: NDArray[np.float64],
         vmr: NDArray[np.float64],
         derivatives: list[str],
+        line_derivatives: list[tuple[str, list[str], NDArray[np.uint64], NDArray[np.float64]]],
         num_threads: int,
-    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    ) -> tuple[
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.float64],
+        NDArray[np.uint64],
+        NDArray[np.uint64],
+    ]: ...
+    def vjp(
+        self,
+        grad: NDArray[np.float64],
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        num_threads: int,
+    ) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]: ...

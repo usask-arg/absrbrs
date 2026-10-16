@@ -3,9 +3,10 @@
 from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _version
 
-from absrbrs import _absrbrs, partition, special
+from absrbrs import _absrbrs, line_derivatives, partition, special
 from absrbrs.engine import (
     MAX_CROSS_SECTION_VALUES,
+    MAX_LINE_PARAMETER_ENTRIES,
     MAX_THREADS,
     CrossSection,
     LineByLine,
@@ -18,21 +19,39 @@ from absrbrs.errors import (
     OutsideTableError,
     ParseError,
 )
+from absrbrs.line_derivatives import (
+    LineGradient,
+    LineJacobian,
+    LineParam,
+    line_combination,
+    line_offset,
+    line_param,
+    line_scale,
+)
 from absrbrs.lines import LineList
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
+    "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
     "AbsrbrsError",
     "CrossSection",
     "InvalidInputError",
     "LineByLine",
+    "LineGradient",
+    "LineJacobian",
     "LineList",
+    "LineParam",
     "MissingPartitionFunctionError",
     "OutsideTableError",
     "ParseError",
     "__version__",
     "cross_section",
+    "line_combination",
+    "line_derivatives",
+    "line_offset",
+    "line_param",
+    "line_scale",
     "partition",
     "special",
 ]

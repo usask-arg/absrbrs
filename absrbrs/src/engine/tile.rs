@@ -5,10 +5,11 @@
 
 use std::ops::Range;
 
-use super::{Condition, LineByLine, State};
+use super::{Condition, LineByLine, LineJacobianLayout, State};
+use crate::lines::LineField;
 use crate::profile::{self, Coefficients, LineProfile};
 use crate::state::{
-    LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape,
+    LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape, line_shape_jacobians,
     line_shape_state_jacobian, line_shift,
 };
 
@@ -26,12 +27,23 @@ pub(super) struct Call<'a> {
 }
 
 /// One task: condition `condition`, grid points `start..start + out.len()`, and the matching
-/// slices of the N Jacobian rows.
+/// slices of the N Jacobian rows and of the line-parameter block.
 pub(super) struct Task<'a, const N: usize> {
     pub condition: usize,
     pub start: usize,
     pub out: &'a mut [f64],
     pub jac: [&'a mut [f64]; N],
+    /// The task's parts of the line-parameter block, in parameter order, at most one per
+    /// parameter (empty without line parameters; [`split_lines`]).
+    pub lines: Vec<LineSlice<'a>>,
+}
+
+/// The values of one line parameter at a task's condition and grid points: `values[i]` is the
+/// parameter's value `start + i`, counted over its segments.
+pub(super) struct LineSlice<'a> {
+    pub param: usize,
+    pub start: usize,
+    pub values: &'a mut [f64],
 }
 
 /// Splits `out` (`[condition][point]`, rows of `n_grid` > 0 points) and `jac`
@@ -60,10 +72,100 @@ pub(super) fn split<'a, const N: usize>(
                 start: t * TILE,
                 out,
                 jac,
+                lines: Vec::new(),
             });
         }
     }
     tasks
+}
+
+/// Gives each task of `tasks` (from [`split`], in (condition, tile) order, for a grid of
+/// `n_grid` > 0 points) its parts of the line-parameter block `line_jac`
+/// (`[condition][parameter][value]`, laid out by `layout`; the length must have been checked).
+/// A parameter's values on one tile are contiguous: its segments are in grid order and its
+/// values follow them.
+pub(super) fn split_lines<'a, const N: usize>(
+    tasks: &mut [Task<'a, N>],
+    line_jac: &'a mut [f64],
+    layout: &LineJacobianLayout,
+    n_grid: usize,
+) {
+    let n_tiles = n_grid.div_ceil(TILE);
+    let total = layout.total_nnz();
+    if total == 0 {
+        return;
+    }
+    for (condition, mut block) in line_jac.chunks_mut(total).enumerate() {
+        let row = &mut tasks[condition * n_tiles..(condition + 1) * n_tiles];
+        for param in 0..layout.n_params() {
+            // (tile, first value, number of values) of the part being gathered.
+            let mut part: Option<(usize, usize, usize)> = None;
+            let mut k = 0;
+            for segment in layout.segments(param) {
+                let mut i = segment.start;
+                while i < segment.end {
+                    let tile = i / TILE;
+                    let end = segment.end.min((tile + 1) * TILE);
+                    match part.as_mut() {
+                        Some((t, _, len)) if *t == tile => *len += end - i,
+                        _ => {
+                            if let Some(done) = part {
+                                block = give(row, param, done, block);
+                            }
+                            part = Some((tile, k, end - i));
+                        }
+                    }
+                    k += end - i;
+                    i = end;
+                }
+            }
+            if let Some(done) = part {
+                block = give(row, param, done, block);
+            }
+        }
+    }
+}
+
+/// Moves the first `len` values of `block` to the task of `tile` in `row` as parameter
+/// `param`'s values from `start` on, and returns the rest of `block`.
+fn give<'a, const N: usize>(
+    row: &mut [Task<'a, N>],
+    param: usize,
+    (tile, start, len): (usize, usize, usize),
+    block: &'a mut [f64],
+) -> &'a mut [f64] {
+    let (values, rest) = block.split_at_mut(len);
+    row[tile].lines.push(LineSlice {
+        param,
+        start,
+        values,
+    });
+    rest
+}
+
+/// Σ w·∂q/∂f over one line's (field, weight) entries of a parameter, in their order. The sum
+/// starts from the first term itself, so one entry of weight 1 gives ∂q/∂f exactly.
+pub(super) fn combine(
+    dl: &[LineShape<f64>; LineField::COUNT],
+    weights: &[(LineField, f64)],
+) -> LineShape<f64> {
+    let scaled = |&(field, w): &(LineField, f64)| {
+        let d = dl[field as usize];
+        LineShape {
+            amplitude: w * d.amplitude,
+            centre: w * d.centre,
+            doppler_width: w * d.doppler_width,
+            y: w * d.y,
+        }
+    };
+    let mut terms = weights.iter().map(scaled);
+    let first = terms.next().unwrap_or_default();
+    terms.fold(first, |a, b| LineShape {
+        amplitude: a.amplitude + b.amplitude,
+        centre: a.centre + b.centre,
+        doppler_width: a.doppler_width + b.doppler_width,
+        y: a.y + b.y,
+    })
 }
 
 /// The derivative of q with respect to `state`.
@@ -78,7 +180,7 @@ fn pick(jacobian: &StateJacobian, state: State) -> &LineShape<f64> {
 impl LineByLine {
     /// The lines whose window can reach a grid point in `grid` (sorted, non-empty): the line
     /// at ν₀ reaches ν when ν₀ − W ≤ ν < ν₀ + W.
-    fn candidate_lines(&self, grid: &[f64]) -> Range<usize> {
+    pub(super) fn candidate_lines(&self, grid: &[f64]) -> Range<usize> {
         let w = self.options.cutoff;
         let (first, last) = (grid[0], grid[grid.len() - 1]);
         let lo = self.nu.partition_point(|&nu| nu + w <= first);
@@ -87,7 +189,7 @@ impl LineByLine {
     }
 
     /// The grid indices in a line's window: ν₀ − W ≤ ν < ν₀ + W.
-    fn window(&self, grid: &[f64], nu0: f64) -> Range<usize> {
+    pub(super) fn window(&self, grid: &[f64], nu0: f64) -> Range<usize> {
         let w = self.options.cutoff;
         let a = grid.partition_point(|&nu| nu < nu0 - w);
         let b = grid.partition_point(|&nu| nu < nu0 + w);
@@ -95,7 +197,7 @@ impl LineByLine {
     }
 
     /// The line-state input of condition `c`, and its partition ratios by species.
-    fn condition<'a>(
+    pub(super) fn condition<'a>(
         &self,
         call: &'a Call<'_>,
         c: usize,
@@ -154,6 +256,7 @@ impl LineByLine {
             start,
             out,
             mut jac,
+            ..
         } = task;
         out.fill(0.0);
         for row in &mut jac {
@@ -181,6 +284,116 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
+                |_, _, _| {},
+            );
+        }
+    }
+
+    /// The combined task: σ, the N state directions `states` and the line parameters of
+    /// `layout` at the task's grid points, from one kernel triplet per point. Its slices of
+    /// `out`, of the state rows and of the line block are overwritten. σ and the state rows
+    /// equal those of [`jacobian_task`](Self::jacobian_task) bitwise.
+    pub(super) fn combined_task<const N: usize>(
+        &self,
+        call: &Call<'_>,
+        states: &[State; N],
+        layout: &LineJacobianLayout,
+        task: Task<'_, N>,
+    ) {
+        let Task {
+            condition,
+            start,
+            out,
+            mut jac,
+            mut lines,
+        } = task;
+        out.fill(0.0);
+        for row in &mut jac {
+            row.fill(0.0);
+        }
+        for slice in &mut lines {
+            slice.values.fill(0.0);
+        }
+        if out.is_empty() {
+            return;
+        }
+        let grid = &call.grid[start..start + out.len()];
+        let (sc, ratios) = self.condition(call, condition);
+        let candidates = self.candidate_lines(grid);
+        let terms = &layout.terms;
+        let mut t = terms.partition_point(|term| term.line < candidates.start);
+        // (coefficients, slice of `lines`, offset of the window's first point in it).
+        let mut targets: Vec<(Coefficients, usize, usize)> = Vec::new();
+        for l in candidates {
+            let line = &self.lines[l];
+            let first = t;
+            while t < terms.len() && terms[t].line == l {
+                t += 1;
+            }
+            let window = self.window(grid, line.params.nu);
+            if window.is_empty() {
+                continue;
+            }
+            let ratio = ratios[line.species];
+            if N == 0 && first == t {
+                // No state direction and no parameter term on this line: σ alone, as in
+                // `values_task` (bitwise the same σ, without the derivative triplet).
+                let q = line_shape(&sc, &line.params, &line.constants, ratio.log_q_ratio);
+                let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+                profile::add_values(
+                    &grid[window.clone()],
+                    &p,
+                    self.options.tier,
+                    &mut out[window],
+                );
+                continue;
+            }
+            targets.clear();
+            let (q, dq, p) = if first < t {
+                // One evaluation of the line state for q, its shift and both Jacobians.
+                let j = line_shape_jacobians(&sc, &line.params, &line.constants, ratio);
+                let p = LineProfile::new(line.params.nu, j.shift, &j.q);
+                for term in &terms[first..t] {
+                    let dq = combine(&j.line, &layout.weights[term.weights.clone()]);
+                    let slice = lines.partition_point(|s| s.param < term.param);
+                    // The value index of the window's first point in this tile.
+                    let k = term.k_start + (start + window.start - term.window_start);
+                    let c = Coefficients::for_profile(&p, &dq);
+                    targets.push((c, slice, k - lines[slice].start));
+                }
+                (j.q, j.state, p)
+            } else {
+                let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
+                let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+                (q, dq, p)
+            };
+            let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
+            let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
+            if targets.is_empty() {
+                // No parameter term on this line: the state path of `jacobian_task`.
+                profile::add_values_and_derivatives(
+                    &grid[window.clone()],
+                    &p,
+                    &coefficients,
+                    self.options.tier,
+                    &mut out[window],
+                    &mut rows,
+                    |_, _, _| {},
+                );
+                continue;
+            }
+            profile::add_values_and_derivatives(
+                &grid[window.clone()],
+                &p,
+                &coefficients,
+                self.options.tier,
+                &mut out[window],
+                &mut rows,
+                |i, x, k| {
+                    for &(c, slice, offset) in &targets {
+                        lines[slice].values[offset + i] += c.term(x, k);
+                    }
+                },
             );
         }
     }

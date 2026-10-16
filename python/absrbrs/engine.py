@@ -1,12 +1,13 @@
-"""Line-by-line absorption cross sections and their derivatives with respect to the state.
+"""Line-by-line absorption cross sections and their derivatives.
 
 A line at nu_0 contributes to the grid points nu with nu_0 - W <= nu < nu_0 + W, where W is the
 cutoff (25 cm^-1 by default) and nu_0 the unshifted line centre; its Voigt profile is centred on
 the pressure-shifted centre. Cross sections are in m^2/molecule, per molecule of the species
 with every isotopologue at its natural abundance (HITRAN intensities include the abundance).
-The derivatives are with respect to the temperature (K), the total pressure (Pa) and the volume
-mixing ratio, each with the other two held fixed; the VMR derivative includes the
-self-broadening and self-shift terms.
+The state derivatives are with respect to the temperature (K), the total pressure (Pa) and the
+volume mixing ratio, each with the other two held fixed; the VMR derivative includes the
+self-broadening and self-shift terms. The line-parameter derivatives and the adjoint are
+described in :mod:`absrbrs.line_derivatives`.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from numpy.typing import ArrayLike, NDArray
 from absrbrs import _absrbrs
 from absrbrs._convert import invalid_input, number, numeric, read_only, real, reals
 from absrbrs._convert import molecule as to_molecule
+from absrbrs.line_derivatives import FIELDS, LineGradient, LineJacobian, LineParam
 from absrbrs.lines import LineList
 
 if TYPE_CHECKING:
@@ -29,16 +31,24 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
+    "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
     "CrossSection",
     "LineByLine",
     "cross_section",
 ]
 
-#: The most values (the cross sections and every requested derivative together) one call may
-#: return: 2**28 (2 GiB of float64). Larger requests raise ``InvalidInputError`` before
-#: anything is allocated.
+#: The most values (the cross sections and every requested derivative together, the line
+#: derivatives counting their stored values) one call may return: 2**28 (2 GiB of float64).
+#: Larger requests raise ``InvalidInputError`` before anything is allocated.
 MAX_CROSS_SECTION_VALUES: Final[int] = _absrbrs.MAX_CROSS_SECTION_VALUES
+
+#: The most (line, field) entries the line parameters of one call may have together (a mask
+#: counts its True values): 2**24. The extension resolves them into a layout of about 100
+#: bytes per entry, so this bounds that memory (about 1.6 GiB) to the order of
+#: :data:`MAX_CROSS_SECTION_VALUES`. Larger requests raise ``InvalidInputError`` before any
+#: mask is resolved.
+MAX_LINE_PARAMETER_ENTRIES: Final[int] = _absrbrs.MAX_LINE_PARAMETER_ENTRIES
 
 #: The most threads a call may use (``num_threads``).
 MAX_THREADS: Final[int] = _absrbrs.MAX_THREADS
@@ -70,10 +80,21 @@ class CrossSection:
     temperature, pressure, vmr : numpy.ndarray
         The conditions, K, Pa and dimensionless, broadcast to ``condition_shape``.
     derivatives : tuple of str
-        The names of the derivatives computed, for :meth:`d`.
+        The names of the derivatives computed, for :meth:`d`: the state directions, then the
+        line parameters.
+    line_jacobian : LineJacobian or None
+        The line-parameter derivatives, window-sparse (None without line parameters).
     """
 
-    __slots__ = ("_derivatives", "_pressure", "_temperature", "_values", "_vmr", "_wavenumber")
+    __slots__ = (
+        "_derivatives",
+        "_line_jacobian",
+        "_pressure",
+        "_temperature",
+        "_values",
+        "_vmr",
+        "_wavenumber",
+    )
 
     def __init__(
         self,
@@ -83,6 +104,7 @@ class CrossSection:
         temperature: NDArray[np.float64],
         pressure: NDArray[np.float64],
         vmr: NDArray[np.float64],
+        line_jacobian: LineJacobian | None = None,
     ) -> None:
         self._values = values
         self._derivatives = derivatives
@@ -90,6 +112,7 @@ class CrossSection:
         self._temperature = temperature
         self._pressure = pressure
         self._vmr = vmr
+        self._line_jacobian = line_jacobian
 
     @property
     def values(self) -> NDArray[np.float64]:
@@ -118,8 +141,15 @@ class CrossSection:
 
     @property
     def derivatives(self) -> tuple[str, ...]:
-        """The names of the derivatives computed, in the order requested."""
-        return tuple(self._derivatives)
+        """The names of the derivatives computed, in the order requested: the state
+        directions, then the line parameters."""
+        lines = () if self._line_jacobian is None else self._line_jacobian.names
+        return (*self._derivatives, *lines)
+
+    @property
+    def line_jacobian(self) -> LineJacobian | None:
+        """The line-parameter derivatives (None if none was requested)."""
+        return self._line_jacobian
 
     def d(self, name: str) -> NDArray[np.float64]:
         """The derivative of the cross sections with respect to ``name``.
@@ -127,8 +157,9 @@ class CrossSection:
         Parameters
         ----------
         name : str
-            ``"temperature"`` (m^2/(molecule K)), ``"pressure"`` (m^2/(molecule Pa)) or
-            ``"vmr"`` (m^2/molecule).
+            ``"temperature"`` (m^2/(molecule K)), ``"pressure"`` (m^2/(molecule Pa)),
+            ``"vmr"`` (m^2/molecule), or the name of a line parameter (m^2/molecule per unit
+            of the parameter), made dense (see :meth:`LineJacobian.d`).
 
         Returns
         -------
@@ -140,17 +171,19 @@ class CrossSection:
         KeyError
             If the derivative was not requested.
         """
-        try:
+        if name in self._derivatives:
             return self._derivatives[name]
-        except KeyError:
-            requested = ", ".join(map(repr, self._derivatives)) or "none"
-            message = f"derivative {name!r} was not requested (requested: {requested})"
-            raise KeyError(message) from None
+        if self._line_jacobian is not None and name in self._line_jacobian.names:
+            return self._line_jacobian.d(name)
+        requested = ", ".join(map(repr, self.derivatives)) or "none"
+        message = f"derivative {name!r} was not requested (requested: {requested})"
+        raise KeyError(message)
 
     def to_xarray(self) -> xarray.Dataset:
         """The cross sections as an ``xarray.Dataset``.
 
-        The variables are ``cross_section`` and ``d_<name>`` for each derivative, with dims
+        The variables are ``cross_section`` and ``d_<name>`` for each state derivative (the
+        line-parameter derivatives stay in :attr:`line_jacobian`), with dims
         ``(*condition dims, "wavenumber")``: the condition dims are ``"condition"`` for 1-D
         conditions and ``"condition_0"``, ``"condition_1"``, ... otherwise (none for scalar
         conditions). ``wavenumber``, ``temperature``, ``pressure`` and ``vmr`` are
@@ -184,7 +217,7 @@ class CrossSection:
         return xarray.Dataset(data, coords=coords)
 
     def __repr__(self) -> str:
-        names = ", ".join(self._derivatives) or "none"
+        names = ", ".join(self.derivatives) or "none"
         return (
             f"CrossSection(conditions {self.temperature.shape}, {self.wavenumber.size} "
             f"wavenumbers, derivatives: {names})"
@@ -260,6 +293,46 @@ def _derivative_names(derivatives: str | Sequence[str]) -> list[str]:
         if name in names[:k]:
             raise invalid_input(f"the derivative {name!r} is requested twice")
     return names
+
+
+def _line_params(line_derivatives: LineParam | Sequence[LineParam]) -> list[LineParam]:
+    """The requested line parameters, checked: LineParams with distinct names that are not
+    those of the state directions, with at most :data:`MAX_LINE_PARAMETER_ENTRIES` entries
+    together (counted before any mask is resolved)."""
+    if isinstance(line_derivatives, LineParam):
+        params = [line_derivatives]
+    else:
+        params = list(line_derivatives)
+    names: set[str] = set()
+    entries = 0
+    for param in params:
+        if not isinstance(param, LineParam):
+            raise TypeError(f"line derivatives must be LineParams, not {type(param).__name__}")
+        if param.name in STATES:
+            raise invalid_input(f"the line parameter name {param.name!r} is a state direction")
+        if param.name in names:
+            raise invalid_input(f"the line parameter name {param.name!r} is used twice")
+        names.add(param.name)
+        entries += param._entries()
+    if entries > MAX_LINE_PARAMETER_ENTRIES:
+        raise invalid_input(
+            f"the line parameters have {entries} entries, more than "
+            f"MAX_LINE_PARAMETER_ENTRIES = {MAX_LINE_PARAMETER_ENTRIES}"
+        )
+    return params
+
+
+def _sorted_grid(nu: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.intp] | None]:
+    """The grid, finite and sorted, and the order that sorts it (None if it was sorted)."""
+    bad = np.flatnonzero(~np.isfinite(nu))
+    if bad.size:
+        i = int(bad[0])
+        raise invalid_input(f"the wavenumber grid is not finite: {nu[i]} at index {i}")
+    order = None if np.all(nu[1:] > nu[:-1]) else np.argsort(nu, kind="stable")
+    grid = nu if order is None else np.ascontiguousarray(nu[order])
+    if order is not None and np.any(grid[1:] == grid[:-1]):
+        raise invalid_input("the wavenumber grid has duplicate values")
+    return grid, order
 
 
 def _threads(num_threads: int) -> int:
@@ -340,9 +413,10 @@ class LineByLine:
         pressure: ArrayLike,
         vmr: ArrayLike,
         derivatives: str | Sequence[str] = (),
+        line_derivatives: LineParam | Sequence[LineParam] = (),
         num_threads: int = 1,
     ) -> CrossSection:
-        """Cross sections, and optionally their state derivatives, on a wavenumber grid.
+        """Cross sections, and optionally their derivatives, on a wavenumber grid.
 
         Parameters
         ----------
@@ -358,6 +432,12 @@ class LineByLine:
             (the flat index into the broadcast shape, as in ``numpy.ravel``).
         derivatives : str or sequence of str, optional
             Any of ``"temperature"``, ``"pressure"`` and ``"vmr"``, each at most once.
+        line_derivatives : LineParam or sequence of LineParam, optional
+            Line parameters (:func:`absrbrs.line_param`, :func:`absrbrs.line_scale`, ...),
+            with distinct names other than the state directions and at most
+            :data:`absrbrs.MAX_LINE_PARAMETER_ENTRIES` (line, field) entries together. Their
+            derivatives (m^2/molecule per unit of the parameter) are in
+            :attr:`CrossSection.line_jacobian` and through :meth:`CrossSection.d`.
         num_threads : int, optional
             The number of threads, 1 to :data:`absrbrs.MAX_THREADS`. The results are bitwise
             identical for any value. Each thread count above 1 uses a pool that is created on
@@ -373,10 +453,15 @@ class LineByLine:
             If an argument has the wrong type.
         InvalidInputError
             If the grid has duplicates or non-finite values, a condition is invalid, a
-            derivative is unknown or repeated, ``num_threads`` is not 1 to
+            derivative is unknown or repeated, a line parameter is invalid (a line index out
+            of range, a mask of the wrong length, a weight that is not finite, a (line, field)
+            given twice, no entry; these errors name the parameter by its position in
+            ``line_derivatives``, as ``line parameter 0``) or its name is repeated or a state
+            direction, the line parameters have more than
+            :data:`absrbrs.MAX_LINE_PARAMETER_ENTRIES` entries, ``num_threads`` is not 1 to
             :data:`absrbrs.MAX_THREADS`, or the outputs would exceed
-            :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (checked before anything is
-            allocated).
+            :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (the line derivatives counting
+            their stored values; checked before anything is allocated).
         OutsideTableError
             If a temperature is outside an isotopologue's partition-function table.
         MemoryError
@@ -388,26 +473,23 @@ class LineByLine:
         nu = reals("wavenumber", "wavenumber", wavenumber)
         t, p, x = _conditions(temperature, pressure, vmr)
         names = _derivative_names(derivatives)
+        params = _line_params(line_derivatives)
         threads = _threads(num_threads)
         # Before anything is copied at the broadcast shape; max(..., 1) also bounds an empty
-        # grid with very many conditions.
+        # grid with very many conditions. The line block is counted by the extension, once
+        # its size is known.
         total = math.prod(t.shape) * max(nu.size, 1) * (1 + len(names))
         if total > MAX_CROSS_SECTION_VALUES:
             raise invalid_input(
                 f"the outputs would hold {total} values, more than "
                 f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
             )
-        bad = np.flatnonzero(~np.isfinite(nu))
-        if bad.size:
-            i = int(bad[0])
-            raise invalid_input(f"the wavenumber grid is not finite: {nu[i]} at index {i}")
+        grid, order = _sorted_grid(nu)
+        n_lines = self._inner.list_len()
+        specs = [param._spec(n_lines) for param in params]
         t, p, x = np.array(t), np.array(p), np.array(x)
-        order = None if np.all(nu[1:] > nu[:-1]) else np.argsort(nu, kind="stable")
-        grid = nu if order is None else np.ascontiguousarray(nu[order])
-        if order is not None and np.any(grid[1:] == grid[:-1]):
-            raise invalid_input("the wavenumber grid has duplicate values")
-        values, jac = self._inner.cross_section(
-            grid, t.ravel(), p.ravel(), x.ravel(), names, threads
+        values, jac, line_values, indices, indptr = self._inner.cross_section(
+            grid, t.ravel(), p.ravel(), x.ravel(), names, specs, threads
         )
         shape = (*t.shape, nu.size)
 
@@ -421,6 +503,19 @@ class LineByLine:
         values = caller_order(values.reshape(shape))
         jac = jac.reshape((len(names), *shape))
         derivative = {name: caller_order(jac[k]) for k, name in enumerate(names)}
+        line_jacobian = None
+        if params:
+            # In place: the extension's uint64 indices are below 2**63.
+            index = indices.view(np.intp)
+            if order is not None:
+                np.take(order, index, out=index)
+            line_jacobian = LineJacobian(
+                tuple(param.name for param in params),
+                read_only(line_values.reshape((*t.shape, index.size))),
+                read_only(index),
+                read_only(indptr.view(np.intp)),
+                nu.size,
+            )
         return CrossSection(
             values,
             derivative,
@@ -428,6 +523,90 @@ class LineByLine:
             read_only(t),
             read_only(p),
             read_only(x),
+            line_jacobian,
+        )
+
+    def vjp(
+        self,
+        grad: ArrayLike,
+        *,
+        wavenumber: ArrayLike,
+        temperature: ArrayLike,
+        pressure: ArrayLike,
+        vmr: ArrayLike,
+        num_threads: int = 1,
+    ) -> LineGradient:
+        """The gradient of a scalar L with respect to every line field and the state.
+
+        Given ``grad`` = dL/d(sigma) at the cross sections of :meth:`cross_section` for the
+        same grid and conditions, the vector-Jacobian product: for a line parameter with
+        weights w, ``sum(w * gradient.field(f)[l])`` equals
+        ``sum(grad * cross_section.d(parameter))``, and ``gradient.temperature`` equals
+        ``sum(grad * cross_section.d("temperature"), axis=-1)`` (likewise ``pressure`` and
+        ``vmr``). It costs about one state Jacobian, whatever the number of lines.
+
+        Parameters
+        ----------
+        grad : array_like
+            dL/d(sigma), per m^2/molecule, shaped ``condition_shape + (n_grid,)`` with the grid
+            in the caller's order; finite (an error names a value by its flat index in C
+            order).
+        wavenumber, temperature, pressure, vmr, num_threads
+            As for :meth:`cross_section`.
+
+        Returns
+        -------
+        LineGradient
+
+        Raises
+        ------
+        TypeError
+            If an argument has the wrong type.
+        InvalidInputError
+            If ``grad`` has the wrong shape or a value that is not finite, the cross sections
+            would hold more than :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (checked
+            before anything is copied at the broadcast shape), or as for
+            :meth:`cross_section`.
+        OutsideTableError
+            If a temperature is outside an isotopologue's partition-function table.
+        """
+        nu = reals("wavenumber", "wavenumber", wavenumber)
+        t, p, x = _conditions(temperature, pressure, vmr)
+        threads = _threads(num_threads)
+        # As in cross_section: before grad (perhaps a broadcast view) or the conditions are
+        # copied at the broadcast shape.
+        total = math.prod(t.shape) * max(nu.size, 1)
+        if total > MAX_CROSS_SECTION_VALUES:
+            raise invalid_input(
+                f"the cross sections would hold {total} values, more than "
+                f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
+            )
+        g = numeric("grad", grad, "iuf", "real numbers")
+        shape = (*t.shape, nu.size)
+        if g.shape != shape:
+            raise invalid_input(
+                f"grad has shape {g.shape}, but the cross sections have shape {shape}"
+            )
+        g = np.asarray(g, dtype=np.float64)
+        # Here, in the caller's order: the extension would name the value by its index in the
+        # sorted grid.
+        bad = np.flatnonzero(~np.isfinite(g))
+        if bad.size:
+            i = int(bad[0])
+            raise invalid_input(f"grad is not finite: {g.flat[i]} at index {i}")
+        grid, order = _sorted_grid(nu)
+        if order is not None:
+            g = g[..., order]
+        t, p, x = np.array(t), np.array(p), np.array(x)
+        fields, state = self._inner.vjp(
+            np.ascontiguousarray(g.reshape(-1)), grid, t.ravel(), p.ravel(), x.ravel(), threads
+        )
+        state = state.reshape((*t.shape, 3))
+        return LineGradient(
+            {name: read_only(f) for name, f in zip(FIELDS, fields, strict=True)},
+            read_only(state[..., 0].copy()),
+            read_only(state[..., 1].copy()),
+            read_only(state[..., 2].copy()),
         )
 
 
@@ -442,10 +621,11 @@ def cross_section(
     cutoff: float = 25.0,
     cull_below: float | None = None,
     derivatives: str | Sequence[str] = (),
+    line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
     num_threads: int = 1,
 ) -> CrossSection:
-    """Cross sections of ``lines``, and optionally their state derivatives.
+    """Cross sections of ``lines``, and optionally their derivatives.
 
     A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=...,
     partition=...).cross_section(wavenumber=..., ...)``. Build a :class:`LineByLine` once to
@@ -460,5 +640,6 @@ def cross_section(
         pressure=pressure,
         vmr=vmr,
         derivatives=derivatives,
+        line_derivatives=line_derivatives,
         num_threads=num_threads,
     )

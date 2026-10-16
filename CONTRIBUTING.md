@@ -44,8 +44,9 @@ uvx --from actionlint-py==1.7.12.25 actionlint   # after changing .github/workfl
 ```
 
 Wall-clock benchmarks of the Faddeeva kernels: `cargo bench -p absrbrs --bench faddeeva`. Of the
-engine on the spec §10.1 workload (about 15 minutes, on an idle machine):
-`cargo bench -p absrbrs --bench engine`; see `docs/plans/phase-1c-i-followups.md` for the protocol.
+engine on the spec §10.1 workload, with the adjoint and the line-parameter rows (about 15
+minutes, on an idle machine): `cargo bench -p absrbrs --bench engine`; see
+`docs/plans/phase-1c-i-followups.md` and `docs/plans/phase-1c-ii-followups.md` for the protocol.
 
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`

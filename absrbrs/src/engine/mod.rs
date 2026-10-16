@@ -1,10 +1,13 @@
-//! The line-by-line engine (spec §7, the phase 1c-i design): cross sections and their state
-//! Jacobians on a wavenumber grid, for a set of atmospheric conditions.
+//! The line-by-line engine (spec §7, the phase 1c-i and 1c-ii designs): cross sections and
+//! their derivatives with respect to the state and to the line parameters, on a wavenumber grid
+//! for a set of atmospheric conditions.
 //!
 //! A line contributes to the grid points ν with ν₀ − W ≤ ν < ν₀ + W, where ν₀ is its catalogue
 //! (unshifted) centre and W the cutoff width; the profile is evaluated about the shifted centre
 //! ν₀′. The window does not depend on the state, so σ is smooth in T, p and VMR.
 
+mod adjoint;
+mod params;
 mod tile;
 
 use std::collections::BTreeMap;
@@ -13,6 +16,8 @@ use std::sync::Arc;
 
 use rayon::ThreadPool;
 
+pub use adjoint::LineGradient;
+pub use params::{LineJacobianLayout, LineParam};
 pub use tile::TILE;
 
 use crate::faddeeva::Tier;
@@ -131,6 +136,33 @@ pub enum State {
     Vmr,
 }
 
+/// The derivatives requested from [`LineByLine::cross_section_jacobian`]: state directions and
+/// line parameters.
+///
+/// ```
+/// use absrbrs::{Derivatives, LineParam, State};
+/// use absrbrs::lines::LineField;
+/// let states = [State::Temperature];
+/// let lines = [LineParam::single(0, LineField::SRef)];
+/// let derivatives = Derivatives::new(&states, &lines);
+/// assert_eq!(derivatives.lines.len(), 1);
+/// ```
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct Derivatives<'a> {
+    /// The state directions, each at most once: the rows of the state block, in this order.
+    pub states: &'a [State],
+    /// The line parameters: the parameters of the line block, in this order.
+    pub lines: &'a [LineParam],
+}
+
+impl<'a> Derivatives<'a> {
+    /// The state directions `states` and the line parameters `lines`.
+    pub fn new(states: &'a [State], lines: &'a [LineParam]) -> Derivatives<'a> {
+        Derivatives { states, lines }
+    }
+}
+
 /// An isotopologue present in the line list (after culling).
 #[derive(Clone, Copy, Debug)]
 struct Species {
@@ -161,6 +193,10 @@ pub struct LineByLine {
     /// The line centres ν₀ of `lines`, sorted (for the binary searches).
     nu: Vec<f64>,
     lines: Vec<EngineLine>,
+    /// The index of each of `lines` in the list it came from (increasing).
+    list_index: Vec<usize>,
+    /// The length of that list, before culling.
+    list_len: usize,
 }
 
 impl fmt::Debug for LineByLine {
@@ -244,6 +280,7 @@ impl LineByLine {
         let mut index = BTreeMap::new();
         let mut kept = Vec::new();
         let mut nu = Vec::new();
+        let mut list_index = Vec::new();
         for i in 0..lines.len() {
             if options
                 .cull_below
@@ -264,6 +301,7 @@ impl LineByLine {
                 }
             };
             nu.push(params.nu);
+            list_index.push(i);
             kept.push(EngineLine {
                 params,
                 constants: LineConstants::new(&params, masses[s]),
@@ -276,6 +314,8 @@ impl LineByLine {
             species,
             nu,
             lines: kept,
+            list_index,
+            list_len: lines.len(),
         })
     }
 
@@ -358,13 +398,7 @@ impl LineByLine {
         jac: &mut [f64],
         pool: Option<&ThreadPool>,
     ) -> Result<()> {
-        for (k, s) in states.iter().enumerate() {
-            if states[..k].contains(s) {
-                return Err(Error::InvalidInput(format!(
-                    "the state direction {s:?} is requested twice"
-                )));
-            }
-        }
+        check_states(states)?;
         let n = [states.len(), conditions.len(), grid.len()];
         check_len("jac", jac.len(), &n)?;
         let ratios = self.prepare(grid, conditions, out.len())?;
@@ -376,17 +410,123 @@ impl LineByLine {
             conditions,
             ratios: &ratios,
         };
+        self.state_tasks(&call, states, out, jac, pool)
+    }
+
+    /// Cross sections, as [`cross_section`](Self::cross_section), with their derivatives with
+    /// respect to the state directions and the line parameters of `derivatives`, in one pass
+    /// (one kernel triplet per point feeds both blocks):
+    ///
+    /// - `state_jac`, row-major `[direction][condition][grid point]`, as in
+    ///   [`cross_section_state_jacobian`](Self::cross_section_state_jacobian) (bitwise equal to
+    ///   it, as are the values);
+    /// - `line_jac`, the window-sparse line-parameter block, row-major
+    ///   `[condition][parameter][value]` with the layout of
+    ///   [`line_jacobian_layout`](Self::line_jacobian_layout)`(grid, derivatives.lines)`:
+    ///   `line_jac.len()` = `layout.values_len(conditions.len())`. A parameter is in units of σ
+    ///   per unit of its fields (∂σ/∂S_ref in m²/molecule per cm⁻¹/(molecule cm⁻²), say),
+    ///   weighted; a scale is dimensionless.
+    ///
+    /// The window of a line sits on its unshifted ν₀ and does not move with it: the ν₀
+    /// derivative is that of the profile inside the window, without the jumps where a grid
+    /// point crosses a window edge as ν₀ changes (the convention for truncated profiles). The
+    /// intensity cull uses the catalogue S_ref and is fixed for a call, so the S_ref derivative
+    /// has no cull term. Every buffer is overwritten.
+    ///
+    /// The (condition, tile) tasks run on `pool`, or serially for `None`; the values and both
+    /// blocks are bitwise identical either way, for any number of threads.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`cross_section_state_jacobian`](Self::cross_section_state_jacobian) and of
+    /// [`line_jacobian_layout`](Self::line_jacobian_layout), and [`Error::InvalidInput`] if
+    /// `line_jac` has the wrong length. On error, the three buffers are left unchanged.
+    #[allow(clippy::too_many_arguments)] // the values and the two blocks are separate buffers
+    pub fn cross_section_jacobian(
+        &self,
+        grid: &[f64],
+        conditions: &[Condition],
+        derivatives: Derivatives<'_>,
+        out: &mut [f64],
+        state_jac: &mut [f64],
+        line_jac: &mut [f64],
+        pool: Option<&ThreadPool>,
+    ) -> Result<()> {
+        let states = derivatives.states;
+        check_states(states)?;
+        let layout = self.line_jacobian_layout(grid, derivatives.lines)?;
+        let n = [states.len(), conditions.len(), grid.len()];
+        check_len("state_jac", state_jac.len(), &n)?;
+        let n_lines = [conditions.len(), layout.total_nnz()];
+        check_len("line_jac", line_jac.len(), &n_lines)?;
+        let ratios = self.prepare(grid, conditions, out.len())?;
+        if grid.is_empty() || conditions.is_empty() {
+            return Ok(());
+        }
+        let call = tile::Call {
+            grid,
+            conditions,
+            ratios: &ratios,
+        };
+        if layout.n_params() == 0 {
+            return self.state_tasks(&call, states, out, state_jac, pool);
+        }
+        let buffers = (out, state_jac, line_jac);
+        match states {
+            [] => self.combined_tasks(&call, &[], &layout, buffers, pool),
+            [a] => self.combined_tasks(&call, &[*a], &layout, buffers, pool),
+            [a, b] => self.combined_tasks(&call, &[*a, *b], &layout, buffers, pool),
+            [a, b, c] => self.combined_tasks(&call, &[*a, *b, *c], &layout, buffers, pool),
+            // Unreachable, as in `state_tasks`.
+            _ => {
+                return Err(Error::InvalidInput(format!(
+                    "at most 3 state directions, not {}",
+                    states.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every combined task of a call, for N state directions: `buffers` holds `out`,
+    /// `state_jac` and `line_jac`.
+    fn combined_tasks<const N: usize>(
+        &self,
+        call: &tile::Call<'_>,
+        states: &[State; N],
+        layout: &LineJacobianLayout,
+        (out, state_jac, line_jac): (&mut [f64], &mut [f64], &mut [f64]),
+        pool: Option<&ThreadPool>,
+    ) {
+        let n_grid = call.grid.len();
+        let mut tasks = tile::split::<N>(out, state_jac, n_grid);
+        tile::split_lines(&mut tasks, line_jac, layout, n_grid);
+        run(pool, tasks, |task| {
+            self.combined_task(call, states, layout, task)
+        });
+    }
+
+    /// The state Jacobian's tasks (σ alone for no direction), dispatched on the number of
+    /// directions.
+    fn state_tasks(
+        &self,
+        call: &tile::Call<'_>,
+        states: &[State],
+        out: &mut [f64],
+        jac: &mut [f64],
+        pool: Option<&ThreadPool>,
+    ) -> Result<()> {
         match states {
             [] => {
-                let tasks = tile::split::<0>(out, jac, grid.len());
-                run(pool, tasks, |task| self.values_task(&call, task));
+                let tasks = tile::split::<0>(out, jac, call.grid.len());
+                run(pool, tasks, |task| self.values_task(call, task));
             }
-            [a] => self.jacobian_tasks(&call, &[*a], out, jac, pool),
-            [a, b] => self.jacobian_tasks(&call, &[*a, *b], out, jac, pool),
-            [a, b, c] => self.jacobian_tasks(&call, &[*a, *b, *c], out, jac, pool),
-            // Defensive and unreachable: there are three directions and a repeat is rejected
-            // above, so `states` has at most 3 elements. An error rather than a panic, should
-            // `State` ever gain a variant.
+            [a] => self.jacobian_tasks(call, &[*a], out, jac, pool),
+            [a, b] => self.jacobian_tasks(call, &[*a, *b], out, jac, pool),
+            [a, b, c] => self.jacobian_tasks(call, &[*a, *b, *c], out, jac, pool),
+            // Defensive and unreachable: there are three directions and the callers reject a
+            // repeat (`check_states`), so `states` has at most 3 elements. An error rather than
+            // a panic, should `State` ever gain a variant.
             _ => {
                 return Err(Error::InvalidInput(format!(
                     "at most 3 state directions, not {}",
@@ -458,6 +598,18 @@ fn run<T: Send>(pool: Option<&ThreadPool>, tasks: Vec<T>, f: impl Fn(T) + Send +
     }
 }
 
+/// `InvalidInput` if a state direction is requested twice.
+fn check_states(states: &[State]) -> Result<()> {
+    for (k, s) in states.iter().enumerate() {
+        if states[..k].contains(s) {
+            return Err(Error::InvalidInput(format!(
+                "the state direction {s:?} is requested twice"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// `InvalidInput` unless `grid` is finite and strictly increasing.
 fn validate_grid(grid: &[f64]) -> Result<()> {
     for (i, &nu) in grid.iter().enumerate() {
@@ -519,8 +671,10 @@ mod tests {
     use crate::faddeeva;
     use crate::lines::LineColumns;
     use crate::partition::tips2021;
-    use crate::profile::LineProfile;
-    use crate::state::{StateCondition, line_shape, line_shift};
+    use crate::profile::{Coefficients, LineProfile};
+    use crate::state::{
+        StateCondition, line_shape, line_shape_line_jacobian, line_shape_state_jacobian, line_shift,
+    };
 
     /// 40 lines of two CO₂ isotopologues and H₂O between 960 and 1040 cm⁻¹, on a grid from 980
     /// to 1020 cm⁻¹: with W = 5 some windows straddle the grid's edges, and some lines lie
@@ -621,6 +775,352 @@ mod tests {
                         "{tier:?}, {c:?}, ν[{i}] = {nu}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The line parameters of the line-block tests: every field of line 9 (whose window is cut
+    /// by the grid's start), line 15 (n_self and δ_self absent) and line 20 (whose window
+    /// crosses the first tile boundary); a scale of γ_air over every line; an offset of ν₀
+    /// over every third line; a combination of fields of lines 25 and 26 (across the second
+    /// tile boundary); and line 0, whose window (955 to 965 cm⁻¹) misses the grid.
+    fn line_params() -> Vec<LineParam> {
+        let mut params: Vec<LineParam> = [9, 15, 20]
+            .into_iter()
+            .flat_map(|l| LineField::ALL.map(|f| LineParam::single(l, f)))
+            .collect();
+        params.push(LineParam::scale(LineField::GammaAir, 0..40));
+        params.push(LineParam::offset(LineField::Nu, (0..40).step_by(3)));
+        params.push(LineParam::combination(vec![
+            (25, LineField::NAir, 0.5),
+            (25, LineField::NSelf, -2.0),
+            (26, LineField::SRef, 1e20),
+        ]));
+        params.push(LineParam::single(0, LineField::SRef));
+        params
+    }
+
+    /// ∂σ/∂θ of every parameter at one point, by a naive sum over every line in sorted order,
+    /// without tiles, line selection or segments (`resolved`: each parameter's entries).
+    fn naive_lines(
+        lbl: &LineByLine,
+        c: &Condition,
+        nu: f64,
+        resolved: &[Vec<(usize, LineField, f64)>],
+    ) -> Vec<f64> {
+        let sc = StateCondition {
+            temperature: c.temperature,
+            pressure: c.pressure,
+            vmr: c.vmr,
+        };
+        let w = lbl.options.cutoff;
+        let mut d = vec![0.0; resolved.len()];
+        for (l, line) in lbl.lines.iter().enumerate() {
+            let nu0 = line.params.nu;
+            if !(nu0 - w <= nu && nu < nu0 + w) {
+                continue;
+            }
+            let s = lbl.species[line.species];
+            let value = lbl
+                .partition
+                .evaluate(s.molecule, s.isotopologue, c.temperature)
+                .unwrap();
+            let ratio = PartitionRatio {
+                log_q_ratio: s.ln_q_ref - value.q.ln(),
+                dlnq_dt: value.dlnq_dt,
+            };
+            let (q, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
+            let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
+            let x = p.x(nu);
+            let k = faddeeva::kernel(x, p.y, lbl.options.tier);
+            for (j, entries) in resolved.iter().enumerate() {
+                let weights: Vec<(LineField, f64)> = entries
+                    .iter()
+                    .filter(|e| e.0 == l)
+                    .map(|e| (e.1, e.2))
+                    .collect();
+                if !weights.is_empty() {
+                    let dq = tile::combine(&dl, &weights);
+                    d[j] += Coefficients::new(&q, &dq).term(x, k);
+                }
+            }
+        }
+        d
+    }
+
+    /// The line block, made dense, equals a naive sum at every point bitwise, and is zero
+    /// outside the segments. The naive sum shares `resolve`, `combine`, `Coefficients::term`
+    /// and `line_shape_line_jacobian` with the code, so this checks the bookkeeping (segments,
+    /// tiles, the split of the block, the value indices, summation order), not those. The
+    /// derivatives themselves are checked against Arb and finite differences in
+    /// `tests/cross_section_reference.rs` and `tests/engine_lines.rs`.
+    #[test]
+    fn line_block_equals_a_naive_dense_sum_bitwise() {
+        let grid = grid();
+        let params = line_params();
+        let states = [State::Vmr, State::Temperature];
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(5.0);
+            let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+            let resolved: Vec<_> = params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| lbl.resolve(j, p).unwrap())
+                .collect();
+            let n = CONDITIONS.len() * grid.len();
+            let (mut out, mut state_jac) = (vec![f64::NAN; n], vec![f64::NAN; 2 * n]);
+            let mut line_jac = vec![f64::NAN; layout.values_len(CONDITIONS.len()).unwrap()];
+            let derivatives = Derivatives::new(&states, &params);
+            lbl.cross_section_jacobian(
+                &grid,
+                &CONDITIONS,
+                derivatives,
+                &mut out,
+                &mut state_jac,
+                &mut line_jac,
+                None,
+            )
+            .unwrap();
+            assert!(layout.segments(params.len() - 1).is_empty());
+            for (c, condition) in CONDITIONS.iter().enumerate() {
+                let mut dense = vec![vec![0.0; grid.len()]; params.len()];
+                for (j, row) in dense.iter_mut().enumerate() {
+                    let mut values = line_jac[layout.value_range(j, c)].iter();
+                    for segment in layout.segments(j) {
+                        for v in &mut row[segment.clone()] {
+                            *v = *values.next().unwrap();
+                        }
+                    }
+                }
+                for (i, &nu) in grid.iter().enumerate() {
+                    let expected = naive_lines(&lbl, condition, nu, &resolved);
+                    for (j, e) in expected.iter().enumerate() {
+                        assert_eq!(
+                            dense[j][i].to_bits(),
+                            e.to_bits(),
+                            "{tier:?}, {condition:?}, parameter {j}, ν[{i}] = {nu}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A deterministic pseudo-random cotangent in [−1, 1), one value per (condition, point).
+    fn cotangent(n: usize) -> Vec<f64> {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        (0..n)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+            })
+            .collect()
+    }
+
+    /// The term scales at one point: Σ over the lines of |a K| + |(b + c x) K_x| + |d K_y|, for
+    /// each state direction (T, p, VMR) and each parameter (`resolved`: its entries).
+    fn term_scales(
+        lbl: &LineByLine,
+        c: &Condition,
+        nu: f64,
+        resolved: &[Vec<(usize, LineField, f64)>],
+    ) -> ([f64; 3], Vec<f64>) {
+        let sc = StateCondition {
+            temperature: c.temperature,
+            pressure: c.pressure,
+            vmr: c.vmr,
+        };
+        let w = lbl.options.cutoff;
+        let (mut states, mut params) = ([0.0; 3], vec![0.0; resolved.len()]);
+        for (l, line) in lbl.lines.iter().enumerate() {
+            let nu0 = line.params.nu;
+            if !(nu0 - w <= nu && nu < nu0 + w) {
+                continue;
+            }
+            let s = lbl.species[line.species];
+            let value = lbl
+                .partition
+                .evaluate(s.molecule, s.isotopologue, c.temperature)
+                .unwrap();
+            let ratio = PartitionRatio {
+                log_q_ratio: s.ln_q_ref - value.q.ln(),
+                dlnq_dt: value.dlnq_dt,
+            };
+            let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
+            let (_, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
+            let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
+            let x = p.x(nu);
+            let k = faddeeva::kernel(x, p.y, lbl.options.tier);
+            for (s, d) in states.iter_mut().zip([dq.temperature, dq.pressure, dq.vmr]) {
+                *s += Coefficients::new(&q, &d).magnitude(x, k);
+            }
+            for (j, entries) in resolved.iter().enumerate() {
+                let weights: Vec<(LineField, f64)> = entries
+                    .iter()
+                    .filter(|e| e.0 == l)
+                    .map(|e| (e.1, e.2))
+                    .collect();
+                if !weights.is_empty() {
+                    let dq = tile::combine(&dl, &weights);
+                    params[j] += Coefficients::new(&q, &dq).magnitude(x, k);
+                }
+            }
+        }
+        (states, params)
+    }
+
+    /// The adjoint against the forward derivatives: ⟨g, J v⟩ = ⟨Jᵀ g, v⟩ for every state
+    /// direction at every condition and every line parameter (v a unit vector), to 1e-12 of
+    /// Σ |g| × the term scale (the sums run in different orders, so they differ by rounding).
+    #[test]
+    fn adjoint_equals_the_forward_derivatives_in_dot_products() {
+        let grid = grid();
+        let params = line_params();
+        let states = [State::Temperature, State::Pressure, State::Vmr];
+        let n = grid.len();
+        let g = cotangent(CONDITIONS.len() * n);
+        let mut worst = 0.0f64;
+        // Where the scale is zero (∂σ/∂VMR at p = 0, a parameter off the grid) both are zero.
+        let mut check = |forward: f64, adjoint: f64, scale: f64, what: &str| {
+            if scale == 0.0 {
+                assert_eq!((forward, adjoint), (0.0, 0.0), "{what}");
+                return;
+            }
+            let err = (forward - adjoint).abs() / scale;
+            assert!(err <= 1e-12, "{what}: {err:e}");
+            worst = worst.max(err);
+        };
+        for tier in [Tier::Fast, Tier::Accurate] {
+            // The cull drops the 10 lines with S_ref = 5e-23 (line 15 among them), so the kept
+            // lines' list indices differ from their positions.
+            let options = Options::default()
+                .with_tier(tier)
+                .with_cutoff(5.0)
+                .with_cull_below(Some(1e-22));
+            let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            assert_eq!(lbl.len(), 30);
+            assert_ne!(lbl.list_index, (0..30).collect::<Vec<_>>());
+            let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+            let resolved: Vec<_> = params
+                .iter()
+                .enumerate()
+                .map(|(j, p)| lbl.resolve(j, p).unwrap())
+                .collect();
+            let m = CONDITIONS.len() * n;
+            let (mut out, mut state_jac) = (vec![0.0; m], vec![0.0; 3 * m]);
+            let mut line_jac = vec![0.0; layout.values_len(CONDITIONS.len()).unwrap()];
+            lbl.cross_section_jacobian(
+                &grid,
+                &CONDITIONS,
+                Derivatives::new(&states, &params),
+                &mut out,
+                &mut state_jac,
+                &mut line_jac,
+                None,
+            )
+            .unwrap();
+            let gradient = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
+            let mut forward = vec![0.0; params.len()];
+            let mut scale = vec![0.0; params.len()];
+            for (c, condition) in CONDITIONS.iter().enumerate() {
+                let gc = &g[c * n..(c + 1) * n];
+                let mut state_scale = [0.0; 3];
+                for (i, &nu) in grid.iter().enumerate() {
+                    let (s, p) = term_scales(&lbl, condition, nu, &resolved);
+                    for k in 0..3 {
+                        state_scale[k] += gc[i].abs() * s[k];
+                    }
+                    for (a, b) in scale.iter_mut().zip(&p) {
+                        *a += gc[i].abs() * b;
+                    }
+                }
+                for k in 0..3 {
+                    let row = &state_jac[(k * CONDITIONS.len() + c) * n..][..n];
+                    let fwd: f64 = gc.iter().zip(row).map(|(a, b)| a * b).sum();
+                    let adj = gradient.state()[3 * c + k];
+                    check(
+                        fwd,
+                        adj,
+                        state_scale[k],
+                        &format!("{tier:?}, {condition:?}, state {k}"),
+                    );
+                }
+                for (j, f) in forward.iter_mut().enumerate() {
+                    let values = &line_jac[layout.value_range(j, c)];
+                    let mut points = layout.segments(j).iter().flat_map(|s| s.clone());
+                    *f += values
+                        .iter()
+                        .map(|v| v * gc[points.next().unwrap()])
+                        .sum::<f64>();
+                }
+            }
+            for (j, entries) in resolved.iter().enumerate() {
+                let adj: f64 = entries
+                    .iter()
+                    .map(|&(l, field, w)| w * gradient.field(field)[lbl.list_index[l]])
+                    .sum();
+                check(
+                    forward[j],
+                    adj,
+                    scale[j],
+                    &format!("{tier:?}, parameter {j}"),
+                );
+            }
+        }
+        eprintln!("adjoint vs forward dot products: worst {worst:e} of the term scale");
+    }
+
+    /// More conditions than one batch of the adjoint (130 > `MAX_BATCH` = 64: three batches):
+    /// each condition's state gradient equals that of a call with that condition alone, and
+    /// the field gradients equal the sum of those calls' in condition order, bitwise.
+    #[test]
+    fn the_adjoint_over_batches_equals_one_call_per_condition() {
+        let grid = grid();
+        let n = grid.len();
+        // T ≤ 458.3 K, p ≥ 0.01 Pa, VMR ≤ 0.0325.
+        let conditions: Vec<Condition> = (0..130)
+            .map(|k| {
+                let k = f64::from(k);
+                Condition::new(
+                    200.3 + 2.0 * k,
+                    101_325.0 * (-k / 8.0).exp(),
+                    0.01 * k / 40.0,
+                )
+            })
+            .collect();
+        let g = cotangent(n * conditions.len());
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(5.0);
+            let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+            let all = lbl.cross_section_vjp(&grid, &conditions, &g, None).unwrap();
+            let mut sums: [Vec<f64>; LineField::COUNT] =
+                std::array::from_fn(|_| vec![0.0; lbl.list_len()]);
+            for (c, condition) in conditions.iter().enumerate() {
+                let one = lbl
+                    .cross_section_vjp(&grid, &[*condition], &g[c * n..(c + 1) * n], None)
+                    .unwrap();
+                assert_eq!(
+                    bits(one.state()),
+                    bits(&all.state()[3 * c..3 * c + 3]),
+                    "{tier:?}, condition {c}"
+                );
+                for field in LineField::ALL {
+                    for (s, v) in sums[field as usize].iter_mut().zip(one.field(field)) {
+                        *s += v;
+                    }
+                }
+            }
+            for field in LineField::ALL {
+                assert!(all.field(field).iter().any(|&v| v != 0.0), "{field:?}");
+                assert_eq!(
+                    bits(all.field(field)),
+                    bits(&sums[field as usize]),
+                    "{tier:?}, {field:?}"
+                );
             }
         }
     }

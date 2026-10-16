@@ -18,10 +18,11 @@ mod dual;
 mod jacobian;
 mod real;
 
-// The line-parameter Jacobian has no caller outside the tests until phase 1c-ii.
 #[cfg(test)]
 pub(crate) use jacobian::line_shape_line_jacobian;
-pub(crate) use jacobian::{PartitionRatio, StateJacobian, line_shape_state_jacobian};
+pub(crate) use jacobian::{
+    PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
+};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};
@@ -139,8 +140,7 @@ pub(crate) struct LineShape<R> {
     pub y: R,
 }
 
-/// The intensity factor f = S(T)/S_ref (see the module docs). Shared by [`line_shape`] and the
-/// S_ref derivative, so the two agree bitwise.
+/// The intensity factor f = S(T)/S_ref (see the module docs).
 fn intensity_factor<R: Real>(
     t: R,
     l: &LineParameters<R>,
@@ -165,6 +165,18 @@ pub(crate) fn line_shape<R: Real>(
     k: &LineConstants<R>,
     log_q_ratio: R,
 ) -> LineShape<R> {
+    line_shape_and_intensity(c, l, k, log_q_ratio).0
+}
+
+/// [`line_shape`], and the intensity factor f = S(T)/S_ref it used: the S_ref derivative of
+/// A is 10⁻⁴ f/(√π σ_D), computed from f itself so that S_ref = 0 works, and taking f from
+/// here makes it the same f as in A.
+pub(crate) fn line_shape_and_intensity<R: Real>(
+    c: &StateCondition<R>,
+    l: &LineParameters<R>,
+    k: &LineConstants<R>,
+    log_q_ratio: R,
+) -> (LineShape<R>, R) {
     let f = R::from_f64;
     let p = c.pressure / f(ATM);
     let p_self = c.vmr * p;
@@ -177,12 +189,13 @@ pub(crate) fn line_shape<R: Real>(
     let n_self = l.n_self.unwrap_or(l.n_air);
     let gamma =
         ratio.powf(l.n_air) * l.gamma_air * p_air + ratio.powf(n_self) * l.gamma_self * p_self;
-    LineShape {
+    let q = LineShape {
         amplitude: f(FRAC_1E4_SQRT_PI) * l.s_ref * intensity / sigma_d,
         centre: l.nu + line_shift(c, l),
         doppler_width: sigma_d,
         y: gamma / sigma_d,
-    }
+    };
+    (q, intensity)
 }
 
 /// The pressure shift ν₀′ − ν₀ = (δ_air + δ′_air (T − T_ref)) p_air + δ_self p_self, cm⁻¹.
@@ -333,6 +346,27 @@ mod dual_checks {
                         let (qs, js): (_, StateJacobian) =
                             line_shape_state_jacobian(&c, &l, &consts, pr);
                         let (ql, jl) = line_shape_line_jacobian(&c, &l, &consts, pr);
+                        // The fused evaluation equals the separate ones bitwise.
+                        let fused = line_shape_jacobians(&c, &l, &consts, pr);
+                        assert_eq!(fused.shift.to_bits(), line_shift(&c, &l).to_bits());
+                        let separate = [qs, js.temperature, js.pressure, js.vmr].into_iter();
+                        let fused_all = [
+                            fused.q,
+                            fused.state.temperature,
+                            fused.state.pressure,
+                            fused.state.vmr,
+                        ];
+                        for (a, b) in fused_all
+                            .into_iter()
+                            .chain(fused.line)
+                            .zip(separate.chain(jl))
+                        {
+                            for ((what, x), (_, y)) in
+                                components(&a).into_iter().zip(components(&b))
+                            {
+                                assert_eq!(x.to_bits(), y.to_bits(), "fused {what}");
+                            }
+                        }
                         let name = format!("ν₀ = {}, T = {t}, p = {p}, VMR = {vmr}", l.nu);
                         for ((what, v), ((_, vd), ((_, vs), (_, vl)))) in
                             components(&q).into_iter().zip(

@@ -15,5 +15,8 @@ mod state;
 #[cfg(test)]
 mod test_data;
 
-pub use engine::{Condition, LineByLine, Options, State, TILE};
+pub use engine::{
+    Condition, Derivatives, LineByLine, LineGradient, LineJacobianLayout, LineParam, Options,
+    State, TILE,
+};
 pub use error::{Error, Result};

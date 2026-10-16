@@ -20,7 +20,7 @@ fn to_vec<T: numpy::Element + Copy>(
 }
 
 /// The field called `name`, or `InvalidInputError`.
-fn field(py: Python<'_>, name: &str) -> PyResult<LineField> {
+pub fn field(py: Python<'_>, name: &str) -> PyResult<LineField> {
     LineField::from_name(name).ok_or_else(|| invalid(py, format!("unknown line field {name:?}")))
 }
 

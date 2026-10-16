@@ -8,6 +8,14 @@
       "records": 8,
       "sha256": "3eba907bb2a0acb4c3a53cf979b0c24ba6f95a1cc11379bef825f9935bc50881"
     },
+    "cross_section_lines.jsonl": {
+      "flint": "3.6.0",
+      "generator": "cross_section_lines",
+      "precision_bits": 512,
+      "python_flint": "0.9.0",
+      "records": 3,
+      "sha256": "0f40a0c30ae5f0cd87f146d86d95b3644a8e426c1a350b1fb0ce47e78f72b1df"
+    },
     "faddeeva.jsonl": {
       "flint": "3.6.0",
       "generator": "faddeeva",

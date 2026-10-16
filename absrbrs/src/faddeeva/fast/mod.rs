@@ -5,7 +5,7 @@ mod weideman;
 
 use num_complex::Complex64;
 
-use super::cf::{gauss_cf, gauss_cf_value, laplace_cf, laplace_cf_value};
+use super::cf::{gauss_cf, laplace_cf};
 use super::{FRAC_1_SQRT_PI, Kernel};
 
 /// Near-axis threshold: y ≤ Y_NEAR_AXIS selects the Gauss continued fraction or the Taylor series.
@@ -76,41 +76,42 @@ pub(crate) fn region(x: f64, y: f64) -> (Region, f64) {
 /// the series is not analytic in z, and the "w′" returned is K_x − iK_y of that formula: its
 /// imaginary part is −K_y, not ∂ Im w/∂x.
 pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
+    w::<true>(z)
+}
+
+/// K = Re w for Re z ≥ 0 and Im z ≥ 0, without the derivative: the value of the same code as
+/// [`w_and_derivative`], so the result is bitwise equal to its Re w by construction (the
+/// value-only kernel of the phase 1c-i design).
+pub(crate) fn k(x: f64, y: f64) -> f64 {
+    w::<false>(Complex64::new(x, y)).0.re
+}
+
+/// w(z) and (when `DERIVATIVE`; otherwise 0) w′(z) for Re z ≥ 0 and Im z ≥ 0, by the method of
+/// [`region`]: the one implementation behind [`w_and_derivative`] and [`k`].
+#[inline]
+fn w<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
     let (x, y) = (z.re, z.im);
     let (region, r) = region(x, y);
     match region {
-        Region::GaussCf5 => gauss_cf(z, 5),
-        Region::Lorentzian => lorentzian(x, y, r),
-        Region::Humlicek1 => humlicek_1(x, y),
-        Region::Cf2 => laplace_cf(z, 2),
-        Region::Cf3 => laplace_cf(z, 3),
-        Region::Cf4 => laplace_cf(z, 4),
-        Region::Taylor3 => taylor::w_and_derivative(x, y),
-        Region::Weideman24 => weideman::w_and_derivative(z),
-    }
-}
-
-/// K = Re w for Re z ≥ 0 and Im z ≥ 0, without the derivative. Each region uses the
-/// arithmetic of [`w_and_derivative`] for the value, so the result is bitwise equal to its
-/// Re w (the value-only kernel of the phase 1c-i design: every region is of the bitwise kind).
-pub(crate) fn k(x: f64, y: f64) -> f64 {
-    let z = Complex64::new(x, y);
-    let (region, r) = region(x, y);
-    match region {
-        Region::GaussCf5 => gauss_cf_value(z, 5).re,
-        Region::Lorentzian => lorentzian_k(y, r),
-        Region::Humlicek1 => humlicek_1_k(x, y),
-        Region::Cf2 => laplace_cf_value(z, 2).re,
-        Region::Cf3 => laplace_cf_value(z, 3).re,
-        Region::Cf4 => laplace_cf_value(z, 4).re,
-        Region::Taylor3 => taylor::w(x, y).re,
-        Region::Weideman24 => weideman::w(z).re,
+        Region::GaussCf5 => gauss_cf::<DERIVATIVE>(z, 5),
+        Region::Lorentzian => lorentzian::<DERIVATIVE>(x, y, r),
+        Region::Humlicek1 => humlicek_1::<DERIVATIVE>(x, y),
+        Region::Cf2 => laplace_cf::<DERIVATIVE>(z, 2),
+        Region::Cf3 => laplace_cf::<DERIVATIVE>(z, 3),
+        Region::Cf4 => laplace_cf::<DERIVATIVE>(z, 4),
+        Region::Taylor3 => taylor::w::<DERIVATIVE>(x, y),
+        Region::Weideman24 => weideman::w::<DERIVATIVE>(z),
     }
 }
 
 /// Calls `f(i, K)` for each x = `xs[i]` (all in `region` at y once reflected to |x|), with K by
-/// that region's arithmetic in [`k`]: bitwise equal to `faddeeva::kernel_value(x, y, Fast)` for
-/// y ≥ 0 (already `+ 0.0`). The loop runs one formula, without per-point classification.
+/// that region's formula without its derivative: bitwise equal to
+/// `faddeeva::kernel_value(x, y, Fast)` for y ≥ 0 (already `+ 0.0`). The loop runs one formula,
+/// without per-point classification.
+///
+/// The loop is spelled out here and in [`triplets_in_region`] (the formulas are not): one
+/// loop shared by both, generic over the derivative, made the engine's O₂ values path 19%
+/// slower (phase 1c-ii, Task 1).
 pub(crate) fn values_in_region(
     region: Region,
     y: f64,
@@ -118,28 +119,29 @@ pub(crate) fn values_in_region(
     mut f: impl FnMut(usize, f64),
 ) {
     macro_rules! each {
-        (|$a:ident| $k:expr) => {
+        (|$a:ident| $w:expr) => {
             for (i, x) in xs.enumerate() {
                 let $a = if x < 0.0 { -x } else { x };
-                f(i, $k);
+                let (w, _): (Complex64, Complex64) = $w;
+                f(i, w.re);
             }
         };
     }
     match region {
-        Region::GaussCf5 => each!(|a| gauss_cf_value(Complex64::new(a, y), 5).re),
-        Region::Lorentzian => each!(|a| lorentzian_k(y, a.hypot(y))),
-        Region::Humlicek1 => each!(|a| humlicek_1_k(a, y)),
-        Region::Cf2 => each!(|a| laplace_cf_value(Complex64::new(a, y), 2).re),
-        Region::Cf3 => each!(|a| laplace_cf_value(Complex64::new(a, y), 3).re),
-        Region::Cf4 => each!(|a| laplace_cf_value(Complex64::new(a, y), 4).re),
-        Region::Taylor3 => each!(|a| taylor::w(a, y).re),
-        Region::Weideman24 => each!(|a| weideman::w(Complex64::new(a, y)).re),
+        Region::GaussCf5 => each!(|a| gauss_cf::<false>(Complex64::new(a, y), 5)),
+        Region::Lorentzian => each!(|a| lorentzian::<false>(a, y, a.hypot(y))),
+        Region::Humlicek1 => each!(|a| humlicek_1::<false>(a, y)),
+        Region::Cf2 => each!(|a| laplace_cf::<false>(Complex64::new(a, y), 2)),
+        Region::Cf3 => each!(|a| laplace_cf::<false>(Complex64::new(a, y), 3)),
+        Region::Cf4 => each!(|a| laplace_cf::<false>(Complex64::new(a, y), 4)),
+        Region::Taylor3 => each!(|a| taylor::w::<false>(a, y)),
+        Region::Weideman24 => each!(|a| weideman::w::<false>(Complex64::new(a, y))),
     }
 }
 
 /// Calls `f(i, x, triplet)` for each x = `xs[i]` (all in `region` at y once reflected to |x|),
-/// with the triplet by that region's arithmetic in [`w_and_derivative`]: bitwise equal to
-/// `faddeeva::kernel(x, y, Fast)` for y ≥ 0 (already `+ 0.0`).
+/// with the triplet by that region's formula: bitwise equal to `faddeeva::kernel(x, y, Fast)`
+/// for y ≥ 0 (already `+ 0.0`).
 pub(crate) fn triplets_in_region(
     region: Region,
     y: f64,
@@ -166,54 +168,49 @@ pub(crate) fn triplets_in_region(
         };
     }
     match region {
-        Region::GaussCf5 => each!(|a| gauss_cf(Complex64::new(a, y), 5)),
-        Region::Lorentzian => each!(|a| lorentzian(a, y, a.hypot(y))),
-        Region::Humlicek1 => each!(|a| humlicek_1(a, y)),
-        Region::Cf2 => each!(|a| laplace_cf(Complex64::new(a, y), 2)),
-        Region::Cf3 => each!(|a| laplace_cf(Complex64::new(a, y), 3)),
-        Region::Cf4 => each!(|a| laplace_cf(Complex64::new(a, y), 4)),
-        Region::Taylor3 => each!(|a| taylor::w_and_derivative(a, y)),
-        Region::Weideman24 => each!(|a| weideman::w_and_derivative(Complex64::new(a, y))),
+        Region::GaussCf5 => each!(|a| gauss_cf::<true>(Complex64::new(a, y), 5)),
+        Region::Lorentzian => each!(|a| lorentzian::<true>(a, y, a.hypot(y))),
+        Region::Humlicek1 => each!(|a| humlicek_1::<true>(a, y)),
+        Region::Cf2 => each!(|a| laplace_cf::<true>(Complex64::new(a, y), 2)),
+        Region::Cf3 => each!(|a| laplace_cf::<true>(Complex64::new(a, y), 3)),
+        Region::Cf4 => each!(|a| laplace_cf::<true>(Complex64::new(a, y), 4)),
+        Region::Taylor3 => each!(|a| taylor::w::<true>(a, y)),
+        Region::Weideman24 => each!(|a| weideman::w::<true>(Complex64::new(a, y))),
     }
 }
 
-/// Re w of [`lorentzian`]: (y/r)·(1/(√π r)).
-fn lorentzian_k(y: f64, r: f64) -> f64 {
-    (y / r) * (FRAC_1_SQRT_PI / r)
-}
-
-/// Re w of [`humlicek_1`]: y(x² + y² + ½)/(√π |D|²).
-fn humlicek_1_k(x: f64, y: f64) -> f64 {
-    let r2 = x * x + y * y;
-    let a = (x - y) * (x + y) - 0.5;
-    let b = 2.0 * x * y;
-    let d2 = a * a + b * b;
-    y * (r2 + 0.5) * (FRAC_1_SQRT_PI / d2)
-}
-
-/// Depth 0: w = i/(√π z), w′ = −i/(√π z²). With r = |z|, c = x/r and s = y/r:
-/// w = (s + ic)/(√π r) and w′ = −(2cs + i(c − s)(c + s))/(√π r²), dividing by r twice so that
-/// nothing overflows for |z| up to f64::MAX.
-fn lorentzian(x: f64, y: f64, r: f64) -> (Complex64, Complex64) {
+/// Depth 0: w = i/(√π z), and (when `DERIVATIVE`; otherwise 0) w′ = −i/(√π z²). With r = |z|,
+/// c = x/r and s = y/r: w = (s + ic)/(√π r) and w′ = −(2cs + i(c − s)(c + s))/(√π r²),
+/// dividing by r twice so that nothing overflows for |z| up to f64::MAX.
+#[inline]
+fn lorentzian<const DERIVATIVE: bool>(x: f64, y: f64, r: f64) -> (Complex64, Complex64) {
     let (c, s) = (x / r, y / r);
     let k = FRAC_1_SQRT_PI / r;
+    let w = Complex64::new(s * k, c * k);
+    if !DERIVATIVE {
+        return (w, Complex64::new(0.0, 0.0));
+    }
     let k2 = k / r;
     (
-        Complex64::new(s * k, c * k),
+        w,
         Complex64::new(-2.0 * c * s * k2, -(c - s) * (c + s) * k2),
     )
 }
 
-/// Depth 1 (Humlíček's region I): w = (i/√π) z/D with D = z² − ½, w′ = (i/√π)(−z² − ½)/D².
-/// With a = (x − y)(x + y) − ½ and b = 2xy: Re w = y(x² + y² + ½)/(√π |D|²) and
-/// Im w = x(x² + y² − ½)/(√π |D|²), without cancellation.
-fn humlicek_1(x: f64, y: f64) -> (Complex64, Complex64) {
+/// Depth 1 (Humlíček's region I): w = (i/√π) z/D with D = z² − ½, and (when `DERIVATIVE`;
+/// otherwise 0) w′ = (i/√π)(−z² − ½)/D². With a = (x − y)(x + y) − ½ and b = 2xy:
+/// Re w = y(x² + y² + ½)/(√π |D|²) and Im w = x(x² + y² − ½)/(√π |D|²), without cancellation.
+#[inline]
+fn humlicek_1<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
     let r2 = x * x + y * y;
     let a = (x - y) * (x + y) - 0.5;
     let b = 2.0 * x * y;
     let d2 = a * a + b * b; // |D|²
     let s = FRAC_1_SQRT_PI / d2;
     let w = Complex64::new(y * (r2 + 0.5) * s, x * (r2 - 0.5) * s);
+    if !DERIVATIVE {
+        return (w, Complex64::new(0.0, 0.0));
+    }
     // w′ = (i/√π) n conj(D)² / |D|⁴, n = −z² − ½ = (−a − 1, −b).
     let (nr, ni) = (-a - 1.0, -b);
     let (cr, ci) = ((a - b) * (a + b), -2.0 * a * b); // conj(D)²
@@ -327,8 +324,12 @@ mod tests {
             (3e3, 2e3),
         ] {
             let z = Complex64::new(x, y);
-            for (depth, (w, dw)) in [(0, lorentzian(x, y, x.hypot(y))), (1, humlicek_1(x, y))] {
-                let (wc, dwc) = laplace_cf(z, depth);
+            let real_forms = [
+                (0, lorentzian::<true>(x, y, x.hypot(y))),
+                (1, humlicek_1::<true>(x, y)),
+            ];
+            for (depth, (w, dw)) in real_forms {
+                let (wc, dwc) = laplace_cf::<true>(z, depth);
                 assert!(
                     (w.re - wc.re).abs() <= 1e-14 * wc.re.abs().max(f64::MIN_POSITIVE),
                     "K, depth {depth} at ({x}, {y})"
