@@ -2,21 +2,34 @@
 //! atmospheric profile, with synthetic line lists sized like the O₂ A-band (10³ lines over
 //! 12 950–13 170 cm⁻¹) and the CO₂ 1.6 µm bands (3 × 10⁴ lines over 6 170–6 400 cm⁻¹), W = 25.
 //!
-//! Rows: `<list>/<path>/<threads>t`, with path `values` or `jacobian` (values and the three
-//! state derivatives), at 1 and 8 threads. The O₂ list runs all 100 conditions. The CO₂ list
-//! runs every 25th level (4 conditions), because one 100-condition serial call took about
-//! 2.8 minutes for values and 6.6 minutes for the Jacobian after Task 6 of phase 1c-i (an
-//! estimate after Task 7: about 1.6 and 4.8 minutes); the tasks are per condition, so the
-//! time per condition is what compares (but see `docs/plans/phase-1c-i-followups.md`: fewer
-//! tasks change the parallel efficiency).
+//! Rows: `<list>/<path>/<threads>t`, at 1 and 8 threads, with path
+//! - `values`;
+//! - `jacobian`: values and the three state derivatives;
+//! - `vjp`: the adjoint, the gradient with respect to every line field and the state;
+//! - `s_ref_per_line` (O₂ only): values and one S_ref parameter per line (10³ parameters), at
+//!   the first condition only: the line block holds about 2.1 × 10⁷ values per condition
+//!   (170 MB), so the 100 conditions would not fit in memory;
+//! - `gamma_air_scale` (O₂ only): values and one γ_air scale over every line;
+//! - `jacobian_s_ref_sparse` (O₂ only): values, the three state derivatives and five single
+//!   S_ref parameters on scattered lines, so that most lines have no line-block term; against
+//!   `jacobian`, it shows the per-line overhead of the line block.
+//!
+//! The O₂ list runs all 100 conditions. The CO₂ list runs every 25th level (4 conditions),
+//! because one 100-condition serial call took about 2.8 minutes for values and 6.6 minutes for
+//! the Jacobian after Task 6 of phase 1c-i (an estimate after Task 7: about 1.6 and 4.8
+//! minutes); the tasks are per condition, so the time per condition is what compares (but see
+//! `docs/plans/phase-1c-i-followups.md`: fewer tasks change the parallel efficiency).
+//!
+//! Every output of each call is passed to `black_box` after it, so the compiler cannot drop
+//! the work of any of them (see "Targets after Task 7" in `docs/plans/phase-1c-i-followups.md`).
 
 use std::hint::black_box;
 use std::time::Duration;
 
 use absrbrs::faddeeva::Tier;
-use absrbrs::lines::{LineColumns, LineList};
+use absrbrs::lines::{LineColumns, LineField, LineList};
 use absrbrs::partition::tips2021;
-use absrbrs::{Condition, LineByLine, Options, State};
+use absrbrs::{Condition, Derivatives, LineByLine, LineParam, Options, State};
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 
 /// SplitMix64: a small deterministic generator, so the line lists are the same on every run.
@@ -143,6 +156,59 @@ fn bench_engine(c: &mut Criterion) {
                     black_box((&mut out, &mut jac));
                 })
             });
+            // ∂L/∂σ: any finite weights; their values do not change the work.
+            let grad = vec![1e20; n];
+            group.bench_function(format!("{name}/vjp/{threads}t"), |b| {
+                b.iter(|| {
+                    let gradient = lbl
+                        .cross_section_vjp(&grid, conditions, &grad, Some(pool))
+                        .unwrap();
+                    black_box(gradient);
+                })
+            });
+            if *name != "o2" {
+                continue;
+            }
+            let per_line: Vec<LineParam> = (0..lines.len())
+                .map(|l| LineParam::single(l, LineField::SRef))
+                .collect();
+            let scale = [LineParam::scale(LineField::GammaAir, 0..lines.len())];
+            // Five lines spread over the list (whose lines are in random order of ν₀).
+            let sparse: Vec<LineParam> = (0..5)
+                .map(|k| LineParam::single(k * lines.len() / 5 + 97, LineField::SRef))
+                .collect();
+            for (row, states, params, conditions) in [
+                ("s_ref_per_line", &[][..], &per_line[..], &conditions[..1]),
+                ("gamma_air_scale", &[][..], &scale[..], &conditions[..]),
+                (
+                    "jacobian_s_ref_sparse",
+                    &STATES[..],
+                    &sparse[..],
+                    &conditions[..],
+                ),
+            ] {
+                let layout = lbl.line_jacobian_layout(&grid, params).unwrap();
+                let mut line_jac = vec![0.0; layout.values_len(conditions.len()).unwrap()];
+                let m = grid.len() * conditions.len();
+                let derivatives = Derivatives::new(states, params);
+                group.throughput(Throughput::Elements(m as u64));
+                group.bench_function(format!("{name}/{row}/{threads}t"), |b| {
+                    b.iter(|| {
+                        lbl.cross_section_jacobian(
+                            &grid,
+                            conditions,
+                            derivatives,
+                            &mut out[..m],
+                            &mut jac[..states.len() * m],
+                            &mut line_jac,
+                            Some(pool),
+                        )
+                        .unwrap();
+                        black_box((&mut out, &mut jac, &mut line_jac));
+                    })
+                });
+            }
+            group.throughput(Throughput::Elements(n as u64));
         }
     }
     group.finish();
