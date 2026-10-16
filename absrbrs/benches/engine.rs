@@ -173,7 +173,7 @@ fn bench_engine(c: &mut Criterion) {
                 .map(|l| LineParam::single(l, LineField::SRef))
                 .collect();
             let scale = [LineParam::scale(LineField::GammaAir, 0..lines.len())];
-            // Five lines spread over the list (whose lines are in random order of ν₀).
+            // Five lines spaced through the list (sorted by ν₀, so these are spread over the band).
             let sparse: Vec<LineParam> = (0..5)
                 .map(|k| LineParam::single(k * lines.len() / 5 + 97, LineField::SRef))
                 .collect();

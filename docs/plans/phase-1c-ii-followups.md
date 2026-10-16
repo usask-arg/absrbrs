@@ -108,7 +108,7 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
       (1.17.x needs ≥ 1.26.4): recheck osv.dev for it if that job is kept past phase 1.
 11. **`MAX_LINE_PARAMETER_ENTRIES` = 2²⁴** (new public Python constant,
     `absrbrs.MAX_LINE_PARAMETER_ENTRIES`, review fix a5b3410). The core's
-    `line_jacobian_layout` costs about 100 B per (line, field) entry (a term of about 56 B,
+    `line_jacobian_layout` costs about 100 B per (line, field) entry (a term of 48 B, the measured `size_of::<Term>()`,
     16 B of weights, and transient copies while resolving), so 2²⁴ entries bound it to about
     1.6 GiB, the order of `MAX_CROSS_SECTION_VALUES` (2²⁸ values, 2 GiB). The entries are
     counted in Python before a mask is resolved, and again in the binding before the parameters
@@ -241,5 +241,14 @@ before relying on them.
   2⁻¹⁵⁵). The state test's own worst is probably slightly above 8.91 × 10⁻¹³, near
   ν = 1000.0062149 (not measured). Extend the grid and conditions with the Accurate kernel fix.
 - `LineJacobian` in `to_xarray` (as a sparse variable, or dense on request), if users ask.
+- A shorter f64 format in the engine's error messages, which print values with `{}` (a
+  pressure of −1e-300 Pa is printed with all its 300 decimal zeros): the optional style item
+  handed to phase 1c-ii in `docs/plans/phase-1c-i-followups.md` ("Later phases"), not done in
+  this phase, and now also for its new messages, the weights in `engine/params.rs` ("the
+  weight … is not finite") and `grad` in `engine/adjoint.rs` ("grad is not finite").
+- **The published crate's tests.** `absrbrs/Cargo.toml`'s `exclude = ["/tests/"]` also drops
+  the self-contained integration tests (`engine.rs`, `engine_lines.rs`, `engine_properties.rs`,
+  `global_pool.rs`), which need no reference data, while its comment says only the
+  reference-backed tests are left out. Either publish those tests or correct the comment.
 - Minor: `line_offset(lines=[2**64])` raises `TypeError` (numpy makes an object array), not
   `InvalidInputError`.

@@ -201,8 +201,8 @@ def test_unsorted_grids_come_back_in_the_callers_order():
     a = lbl.vjp(g, **kw)
     b = lbl.vjp(g[:, order], **{**kw, "wavenumber": GRID[order]})
     for name in absrbrs.line_derivatives.FIELDS:
-        np.testing.assert_allclose(b.field(name), a.field(name), rtol=1e-12, atol=0)
-    np.testing.assert_allclose(b.temperature, a.temperature, rtol=1e-12)
+        np.testing.assert_array_equal(b.field(name), a.field(name))
+    np.testing.assert_array_equal(b.temperature, a.temperature)
 
 
 def test_vjp_matches_the_forward_derivatives():
