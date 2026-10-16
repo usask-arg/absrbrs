@@ -27,6 +27,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
     { name = "scipy", marker = "extra == 'scipy'", specifier = ">=1.11" },
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=9" },
+    { name = "xarray", marker = "extra == 'docs'", specifier = ">=2024.7" },
     { name = "xarray", marker = "extra == 'xarray'", specifier = ">=2024.7" },
 ]
 provides-extras = ["docs", "scipy", "test", "xarray"]

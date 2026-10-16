@@ -37,6 +37,8 @@ docs = [
     "numpydoc>=1.8",
     "ipykernel>=6.29",
     "matplotlib>=3.8",
+    # The CO2 example uses CrossSection.to_xarray().
+    "xarray>=2024.7",
     # The examples fetch their HITRAN lines at build time. Pinned exactly, as in validation/,
     # where it was audited (phase 1b).
     "hitran-api==1.3.0.0",
