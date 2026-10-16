@@ -18,8 +18,9 @@ once the crate is published. Both follow the {doc}`conventions`.
 
 The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineByLine`,
 {class}`absrbrs.CrossSection`, {data}`absrbrs.MAX_CROSS_SECTION_VALUES`,
-{data}`absrbrs.MAX_THREADS`, {class}`absrbrs.LineList` and the exceptions of
-{mod}`absrbrs.errors`, and provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
+{data}`absrbrs.MAX_THREADS`, {class}`absrbrs.LineList`, the line-parameter constructors and
+classes of {mod}`absrbrs.line_derivatives` and the exceptions of {mod}`absrbrs.errors`, and
+provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
 
 ## Cross sections
 
@@ -30,10 +31,11 @@ The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineB
 .. autofunction:: absrbrs.cross_section
 
 .. autoclass:: absrbrs.LineByLine
-   :members: cross_section
+   :members: cross_section, vjp
 
 .. autoclass:: absrbrs.CrossSection
-   :members: values, wavenumber, temperature, pressure, vmr, derivatives, d, to_xarray
+   :members: values, wavenumber, temperature, pressure, vmr, derivatives, line_jacobian, d,
+      to_xarray
 
 .. py:data:: MAX_CROSS_SECTION_VALUES
    :module: absrbrs
@@ -51,6 +53,33 @@ The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineB
 
    The most threads a call may use (``num_threads``).
 ```
+
+## Line-parameter derivatives and the adjoint
+
+```{eval-rst}
+.. automodule:: absrbrs.line_derivatives
+   :no-members:
+
+.. autofunction:: absrbrs.line_param
+
+.. autofunction:: absrbrs.line_scale
+
+.. autofunction:: absrbrs.line_offset
+
+.. autofunction:: absrbrs.line_combination
+
+.. autoclass:: absrbrs.LineParam
+   :members: name
+
+.. autoclass:: absrbrs.LineJacobian
+   :members: names, values, indices, indptr, shape, d, toarray, to_scipy
+
+.. autoclass:: absrbrs.LineGradient
+   :members: field, nu, s_ref, e_lower, gamma_air, gamma_self, n_air, n_self, delta_air,
+      deltap_air, delta_self, temperature, pressure, vmr
+```
+
+`LineJacobian.to_scipy` needs the optional `scipy` extra (`pip install 'absrbrs[scipy]'`).
 
 ## `absrbrs.LineList`
 

@@ -1,23 +1,25 @@
-//! Bindings of `absrbrs::engine`, for `absrbrs.LineByLine` and `absrbrs.cross_section`. The
-//! arrays are 1-D and contiguous (the Python layer broadcasts the conditions, sorts the grid
-//! and reshapes the results); values are validated by the core. The computation runs without
-//! the GIL, on a thread pool from a small cache (see [`pool`]).
+//! Bindings of `absrbrs::engine`, for `absrbrs.LineByLine`, `absrbrs.cross_section` and the
+//! line derivatives. The arrays are 1-D and contiguous (the Python layer broadcasts the
+//! conditions, sorts the grid, resolves line masks and reshapes the results); values are
+//! validated by the core. The computation runs without the GIL, on a thread pool from a small
+//! cache (see [`pool`]).
 
 use std::sync::{Arc, Mutex};
 
 use absrbrs::partition::{self, PartitionFunction, PartitionValue, TabulatedPartition};
-use absrbrs::{Condition, LineByLine, Options, State};
+use absrbrs::{Condition, Derivatives, LineByLine, LineParam, Options, State};
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rayon::ThreadPool;
 
 use crate::errors::{borrow, invalid, reserved, to_pyerr};
-use crate::lines::PyLineList;
+use crate::lines::{PyLineList, field};
 use crate::special::tier;
 
-/// The most values (σ and every requested derivative together) one call may return: 2²⁸
-/// (2 GiB of f64). Larger requests raise `InvalidInputError` before anything is allocated.
+/// The most values (σ and every requested derivative together, the line block counting
+/// Σ nnz × max(1, conditions)) one call may return: 2²⁸ (2 GiB of f64). Larger requests raise
+/// `InvalidInputError` before anything is allocated.
 pub const MAX_CROSS_SECTION_VALUES: usize = 1 << 28;
 
 /// The most threads a call may ask for.
@@ -120,6 +122,85 @@ type Table<'py> = (
     Bound<'py, PyArray1<f64>>,
 );
 
+/// A line parameter: the kind (`"scale"`, `"offset"` or `"combination"`), the field names (one
+/// for a scale or an offset, one per entry for a combination), the line indices, and the
+/// weights (one per entry for a combination, empty otherwise).
+type ParamSpec<'py> = (
+    String,
+    Vec<String>,
+    Bound<'py, PyArray1<u64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+
+/// The core parameter of `spec`.
+fn line_param(py: Python<'_>, spec: &ParamSpec<'_>) -> PyResult<LineParam> {
+    let (kind, fields, lines, weights) = spec;
+    let lines = borrow(lines)?;
+    let lines = lines
+        .as_slice()?
+        .iter()
+        .map(|&l| {
+            usize::try_from(l).map_err(|_| invalid(py, format!("line index {l} is too large")))
+        })
+        .collect::<PyResult<Vec<usize>>>()?;
+    let fields = fields
+        .iter()
+        .map(|name| field(py, name))
+        .collect::<PyResult<Vec<_>>>()?;
+    let weights = borrow(weights)?;
+    let weights = weights.as_slice()?;
+    match (kind.as_str(), fields.as_slice()) {
+        ("scale", [f]) => Ok(LineParam::scale(*f, lines)),
+        ("offset", [f]) => Ok(LineParam::offset(*f, lines)),
+        ("combination", _) if fields.len() == lines.len() && weights.len() == lines.len() => {
+            let entries = lines
+                .iter()
+                .zip(&fields)
+                .zip(weights)
+                .map(|((&l, &f), &w)| (l, f, w))
+                .collect();
+            Ok(LineParam::combination(entries))
+        }
+        _ => Err(invalid(
+            py,
+            format!(
+                "malformed line parameter: kind {kind:?} with {} fields, {} lines and {} weights",
+                fields.len(),
+                lines.len(),
+                weights.len()
+            ),
+        )),
+    }
+}
+
+/// The conditions of the arrays `t`, `p` and `x`, which must have equal lengths.
+fn conditions(py: Python<'_>, t: &[f64], p: &[f64], x: &[f64]) -> PyResult<Vec<Condition>> {
+    if t.len() != p.len() || t.len() != x.len() {
+        return Err(invalid(
+            py,
+            format!(
+                "temperature, pressure and vmr have {}, {} and {} values",
+                t.len(),
+                p.len(),
+                x.len()
+            ),
+        ));
+    }
+    Ok((0..t.len())
+        .map(|k| Condition::new(t[k], p[k], x[k]))
+        .collect())
+}
+
+/// The outputs of `cross_section`: σ, the state block, the line block, and the line block's
+/// grid indices and pointers.
+type Outputs<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<u64>>,
+    Bound<'py, PyArray1<u64>>,
+);
+
 /// A line-by-line calculator: a line list prepared for repeated evaluation.
 #[pyclass(frozen, module = "absrbrs._absrbrs", name = "LineByLine")]
 pub struct PyLineByLine {
@@ -174,11 +255,21 @@ impl PyLineByLine {
         self.inner.len()
     }
 
-    /// σ, `[condition][point]` (flattened), and the derivatives `[direction][condition][point]`
-    /// (flattened; empty without derivatives), at the sorted grid `wavenumber` for the
-    /// conditions (`temperature`, `pressure`, `vmr`, of equal lengths).
-    #[pyo3(signature = (wavenumber, temperature, pressure, vmr, derivatives, num_threads))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    /// The number of lines of the list the calculator was built from (before culling).
+    fn list_len(&self) -> usize {
+        self.inner.list_len()
+    }
+
+    /// σ, `[condition][point]` (flattened); the state derivatives
+    /// `[direction][condition][point]` (flattened; empty without them); and the line block
+    /// `[condition][parameter][value]` (flattened) with, for its values, the grid indices
+    /// (over the parameters' segments, concatenated) and the pointers of each parameter's
+    /// values (n_params + 1 of them), at the sorted grid `wavenumber` for the conditions
+    /// (`temperature`, `pressure`, `vmr`, of equal lengths).
+    #[pyo3(signature = (
+        wavenumber, temperature, pressure, vmr, derivatives, line_derivatives, num_threads
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn cross_section<'py>(
         &self,
         py: Python<'py>,
@@ -187,11 +278,16 @@ impl PyLineByLine {
         pressure: Bound<'py, PyArray1<f64>>,
         vmr: Bound<'py, PyArray1<f64>>,
         derivatives: Vec<String>,
+        line_derivatives: Vec<ParamSpec<'py>>,
         num_threads: usize,
-    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    ) -> PyResult<Outputs<'py>> {
         let states = derivatives
             .iter()
             .map(|name| state(py, name))
+            .collect::<PyResult<Vec<_>>>()?;
+        let params = line_derivatives
+            .iter()
+            .map(|spec| line_param(py, spec))
             .collect::<PyResult<Vec<_>>>()?;
         let grid = borrow(&wavenumber)?;
         let (t, p, x) = (borrow(&temperature)?, borrow(&pressure)?, borrow(&vmr)?);
@@ -201,20 +297,19 @@ impl PyLineByLine {
             p.as_slice()?,
             x.as_slice()?,
         );
-        if t.len() != p.len() || t.len() != x.len() {
-            return Err(invalid(
-                py,
-                format!(
-                    "temperature, pressure and vmr have {}, {} and {} values",
-                    t.len(),
-                    p.len(),
-                    x.len()
-                ),
-            ));
-        }
+        let conditions = conditions(py, t, p, x)?;
+        let layout = self
+            .inner
+            .line_jacobian_layout(grid, &params)
+            .map_err(|e| to_pyerr(py, e))?;
+        let nnz = layout.total_nnz();
         let n = t.len().checked_mul(grid.len());
-        let total = n.and_then(|n| n.checked_mul(1 + states.len()));
-        let (Some(n), Some(total)) = (n, total) else {
+        let n_lines = layout.values_len(t.len());
+        let total = n
+            .and_then(|n| n.checked_mul(1 + states.len()))
+            .zip(nnz.checked_mul(t.len().max(1)))
+            .and_then(|(a, b)| a.checked_add(b));
+        let (Some(n), Some(n_lines), Some(total)) = (n, n_lines, total) else {
             return Err(invalid(py, "the outputs are too large".to_owned()));
         };
         if total > MAX_CROSS_SECTION_VALUES {
@@ -227,18 +322,26 @@ impl PyLineByLine {
             ));
         }
         let pool = pool(py, num_threads)?;
-        let conditions: Vec<Condition> = (0..t.len())
-            .map(|k| Condition::new(t[k], p[k], x[k]))
-            .collect();
         let mut out = reserved(n, "the cross sections")?;
         out.resize(n, 0.0);
         let mut jac = reserved(n * states.len(), "the derivatives")?;
         jac.resize(n * states.len(), 0.0);
+        let mut line_jac = reserved(n_lines, "the line derivatives")?;
+        line_jac.resize(n_lines, 0.0);
+        let mut indices = reserved(nnz, "the line derivatives' indices")?;
+        for j in 0..layout.n_params() {
+            for segment in layout.segments(j) {
+                indices.extend(segment.clone().map(|i| i as u64));
+            }
+        }
+        let indptr: Vec<u64> = (0..=layout.n_params())
+            .map(|j| layout.value_start(j) as u64)
+            .collect();
         let result = py.detach(|| {
             let pool = pool.as_deref();
-            if states.is_empty() {
+            if params.is_empty() && states.is_empty() {
                 self.inner.cross_section(grid, &conditions, &mut out, pool)
-            } else {
+            } else if params.is_empty() {
                 self.inner.cross_section_state_jacobian(
                     grid,
                     &conditions,
@@ -247,9 +350,62 @@ impl PyLineByLine {
                     &mut jac,
                     pool,
                 )
+            } else {
+                self.inner.cross_section_jacobian(
+                    grid,
+                    &conditions,
+                    Derivatives::new(&states, &params),
+                    &mut out,
+                    &mut jac,
+                    &mut line_jac,
+                    pool,
+                )
             }
         });
         result.map_err(|e| to_pyerr(py, e))?;
-        Ok((out.into_pyarray(py), jac.into_pyarray(py)))
+        Ok((
+            out.into_pyarray(py),
+            jac.into_pyarray(py),
+            line_jac.into_pyarray(py),
+            indices.into_pyarray(py),
+            indptr.into_pyarray(py),
+        ))
+    }
+
+    /// The vector–Jacobian product for ∂L/∂σ = `grad`, `[condition][point]` (flattened, the
+    /// grid sorted), at the sorted grid `wavenumber` for the conditions: the gradient of every
+    /// line field (one array per field, in the order of `absrbrs::lines::LineField::ALL`, each
+    /// `list_len()` long) and of the state (`[condition][T, p, VMR]`, flattened).
+    #[pyo3(signature = (grad, wavenumber, temperature, pressure, vmr, num_threads))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn vjp<'py>(
+        &self,
+        py: Python<'py>,
+        grad: Bound<'py, PyArray1<f64>>,
+        wavenumber: Bound<'py, PyArray1<f64>>,
+        temperature: Bound<'py, PyArray1<f64>>,
+        pressure: Bound<'py, PyArray1<f64>>,
+        vmr: Bound<'py, PyArray1<f64>>,
+        num_threads: usize,
+    ) -> PyResult<(Vec<Bound<'py, PyArray1<f64>>>, Bound<'py, PyArray1<f64>>)> {
+        let grad = borrow(&grad)?;
+        let grid = borrow(&wavenumber)?;
+        let (t, p, x) = (borrow(&temperature)?, borrow(&pressure)?, borrow(&vmr)?);
+        let (grad, grid, t, p, x) = (
+            grad.as_slice()?,
+            grid.as_slice()?,
+            t.as_slice()?,
+            p.as_slice()?,
+            x.as_slice()?,
+        );
+        let conditions = conditions(py, t, p, x)?;
+        let pool = pool(py, num_threads)?;
+        let result = py.detach(|| {
+            self.inner
+                .cross_section_vjp(grid, &conditions, grad, pool.as_deref())
+        });
+        let (fields, state) = result.map_err(|e| to_pyerr(py, e))?.into_parts();
+        let fields = fields.into_iter().map(|f| f.into_pyarray(py)).collect();
+        Ok((fields, state.into_pyarray(py)))
     }
 }

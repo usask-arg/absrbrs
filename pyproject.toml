@@ -28,6 +28,7 @@ classifiers = [
 
 [project.optional-dependencies]
 xarray = ["xarray>=2024.7"]
+scipy = ["scipy>=1.11"]
 test = ["pytest>=8", "packaging>=24"]
 docs = [
     "sphinx>=9",
@@ -50,6 +51,7 @@ dev = [
     "ruff>=0.8",
     "pre-commit>=4",
     "xarray>=2024.7",
+    "scipy>=1.11",
 ]
 
 [tool.uv]
