@@ -6,9 +6,10 @@ Python interface.
 ```{note}
 absrbrs is in early development: cross sections with their temperature, pressure and VMR
 derivatives (phase 1c-i) and their line-parameter derivatives and adjoint (phase 1c-ii, with
-`line_derivatives=` and `LineByLine.vjp`) are complete, and phase 1d (the comparison with
-sasktran2 and HAPI, the benchmarks against the performance targets, the Accurate kernel's
-derivative fix and the 0.1.0 release) is next. It is not published on PyPI or crates.io; see
+`line_derivatives=` and `LineByLine.vjp`) are complete, and phase 1d is under way: a faster
+Fast tier (its first part) is done; the comparison with sasktran2 and HAPI, the benchmarks
+against the performance targets, the Accurate kernel's derivative fix and the 0.1.0 release
+are next. It is not published on PyPI or crates.io; see
 {doc}`installation` to build it.
 ```
 

@@ -25,6 +25,11 @@ w′(−x + iy) = −conj(w′(x + iy)).
 | y ≤ 0.01 and \|x\| < 6 | Taylor series in iy, order 3 (needs Dawson's integral) |
 | otherwise | Weideman, 24 terms |
 
+**Amended in phase 1d** (`docs/plans/phase-1d-followups.md`): depth 4 now covers
+6.5 ≤ |z| < 9 and a depth-5 band 5.75 ≤ |z| < 6.5, both taken from Weideman's region; the
+|z| bands are tested as x·x + y·y ≥ R², after the near-axis strip; and depth 0 is evaluated
+through `hypot` only for |z| ≥ 10⁵⁰. The current table is in `docs/theory/faddeeva.md`.
+
 The normative definitions of the methods are the prototype's functions in
 `prototypes/faddeeva/faddeeva_prototype/candidates.py`: `gauss_cf`, `laplace_cf` (depth n:
 coefficients k/2 for k = n, …, 1), `small_y_taylor` (including its derivative, which is that

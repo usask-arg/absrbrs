@@ -75,6 +75,26 @@ directions, and the directions are independent, so the row of a direction does n
 which others were requested; the values of the Jacobian path equal those of the values path
 bitwise.
 
+**Fused loops (Fast tier).** In the continued-fraction regions of the Fast tier (|z| ≥ 5.75
+outside the near-axis strip, where most of a window's points lie), the kernel is a rational
+function of X = x² whose coefficients depend on y only ({doc}`faddeeva`, "Rational forms"),
+and the line's constants are folded into its factors once per line: A·C y for σ, and a·C y,
+b·2C y, c·2C y and d·C for each direction. Each grid point then costs the form's parts,
+A(X), 1/B(X), x Nₓ(X)/B² and N_y(X)/B², and a short chain of multiply-adds that ends in the
+accumulator:
+
+σ ← fma(A C y · A, 1/B, σ), ∂σ/∂θ ← fma(a C y · A, 1/B, fma(fma(c 2C y, x, b 2C y), x Nₓ/B²,
+fma(d C, N_y/B², ∂σ/∂θ))),
+
+fused where the platform has the instruction. The values path, the state Jacobian and the
+combined call evaluate every point with the same functions, so σ and the state rows still
+agree bitwise across them. A line parameter's term is the same chain without the accumulator,
+then added, so that an offset over several lines stays bitwise the sum of the single lines'
+terms. These terms differ from A·K and a·K + (b + c·x)·K_x + d·K_y in the last bits only;
+the accuracy bounds of the kernel hold for them (see "Accuracy" below). Elsewhere, and on the
+Accurate tier, each point adds A·K and the coefficients' terms from the kernel triplet, as
+above.
+
 ## Line-parameter derivatives
 
 A line parameter θ is a sparse linear combination of per-line fields,
@@ -108,7 +128,8 @@ that move no grid point across an edge. The intensity cull uses the catalogue S_
 fixed for a call, so the S_ref derivative has no cull term.
 
 **One call.** `cross_section_jacobian` computes σ, the state derivatives and the line block in
-one pass: each point's kernel triplet feeds all three. It computes the layout of its
+one pass: each point's kernel evaluation (the triplet, or the parts of the rational form)
+feeds all three. It computes the layout of its
 parameters itself, as `line_jacobian_layout` does. The (condition, tile) tasks below get the
 contiguous part of each parameter's values that falls in their tile, and the line state of a
 line with parameter terms is evaluated once per task for q, the state derivatives and the
@@ -123,6 +144,9 @@ gradient with respect to every field of every line and to the state at every con
 each (condition, line) it sums over the line's window
 
 G₀ = Σ g K, G₁ = Σ g K_x, G₂ = Σ g x K_x, G₃ = Σ g K_y,
+
+(on the Fast tier region range by region range: in the rational regions with the factors C y,
+2C y and C taken out of each range's sums, then multiplied in),
 
 and then, for every θ (each field, T, p and VMR),
 
@@ -170,13 +194,14 @@ designed, would make it depend on the tiles.
 - The values path uses a **value-only kernel** (`faddeeva::kernel_value`), which skips w′. In
   every Fast-tier region it uses the full kernel's arithmetic for the value, so its K is
   bitwise equal to the full kernel's; on the Accurate tier it is Johnson's value without the
-  derivative.
+  derivative. In the rational regions the values path uses only A(X) and 1/B(X) of the
+  form's parts, with the fused chain above.
 - **Region ranges** (Fast tier). The Fast tier's region depends on |x| for the line's y only,
   and |x| falls, then rises, along a window. So each window splits into at most one range per
   region on each side of the centre, found by binary search with the kernel's own
-  classification, and each range runs one formula in a loop without per-point classification.
-  Each point uses the formula of the point-by-point kernel, so the results are bitwise equal
-  to it. The Accurate tier runs point by point.
+  classification (x·x + y·y against the exact squares of the band edges, monotone in |x|),
+  and each range runs one formula in a loop without per-point classification. Each point gets
+  what point-by-point evaluation gives it, bitwise. The Accurate tier runs point by point.
 
 ## Accuracy
 
@@ -188,7 +213,7 @@ points with dense bands at the kernels' hard spots):
 | Tier | Values (relative) | Derivatives (of the term scale S_θ) | Target |
 |---|---|---|---|
 | Accurate | 7.8 × 10⁻¹⁴ | 8.9 × 10⁻¹³ (margin about 1.1×) | 10⁻¹² |
-| Fast | 3.9 × 10⁻⁷ | 4.2 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+| Fast | 4.6 × 10⁻⁷ | 4.2 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 Every line's contribution to σ is positive, so the kernel's value bound carries over to the
 sum. The derivatives are measured against the term scale
@@ -218,5 +243,5 @@ scale of each line and field:
 Richardson differences of every field of every line agree to 3.7 × 10⁻⁹ (target 10⁻⁸), each
 line perturbed alone so that the rounding of the stronger lines does not swamp its
 differences. The adjoint agrees with the forward derivatives in dot products,
-⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 1.4 × 10⁻¹⁵ of Σ |g| times the term scale, for every state direction
+⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 8.1 × 10⁻¹⁶ of Σ |g| times the term scale, for every state direction
 and line parameter, on both tiers (target 10⁻¹²).

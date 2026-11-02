@@ -103,3 +103,188 @@ uv run --locked --directory target/bench-before python "$PWD/benchmarks/sasktran
   so on a uniform grid the point just inside each core's right edge also gets the Lorentzian.
   Any comparison of absrbrs's values with sasktran2's at the grid's top edge should allow for
   it.
+
+## Spec changes
+
+These amend `docs/specs/2026-10-14-absrbrs-design.md` (and the decided composite of
+`docs/plans/phase-0-followups.md`):
+
+- **§6.3, the Fast composite.** The |z| bands are depth n for R[n] ≤ |z| < R[n − 1] with
+  R = 1750, 50, 15, 9, 6.5, 5.75: depth 4 now from 6.5 (was 8), and a depth-5 band for
+  5.75 ≤ |z| < 6.5, both formerly Weideman's. The bands are tested as x·x + y·y ≥ R², after
+  the near-axis strip; depth 0 goes through `hypot` only for |z| ≥ 10⁵⁰. The depths 0 to 5 are
+  evaluated as rational functions of x² (`tools/fast_rational.py`). Where the platform has a
+  fused multiply-add instruction the Fast tier uses it, so its last bits differ between
+  platforms; it is deterministic on each, and its bounds hold on all.
+- **§6.4, profile accumulation.** On the Fast tier's rational regions, σ[i] gets
+  fma(A C y·A(X), 1/B(X), σ[i]) instead of σ[i] + A·K, and each derivative a multiply-add
+  chain on the form's parts with the coefficients folded into its factors (a C y, b 2C y,
+  c 2C y, d C), the accumulator fused for the state rows and added after the chain for the line
+  parameters; the adjoint's G sums take the factors out of each rational range (summed with
+  plain additions: a reduction accumulated with fma does not vectorise). The values are
+  those of A·K and a K + (b + c x) K_x + d K_y to the last bits, within the kernel's bounds.
+- **§6.4, x on the Fast tier** is fma(ν − ν₀, 1/σ_D, −Δ/σ_D); the Accurate tier keeps
+  ((ν − ν₀) − Δ)/σ_D.
+
+## Decisions
+
+1. **The accumulator inside the chain** for σ and the state rows, after it for the line
+   parameters (Task 3). Fused: O₂ values 1.39 s → 1.10 s, O₂ Jacobian 3.74 s → 3.47 s, CO₂
+   values 1.16 s → 0.96 s, CO₂ Jacobian 3.38 s → 3.02 s (planning, interleaved, `--quick`,
+   load 1.2 to 1.8). The line block keeps "an offset over lines is bitwise the sum of its single
+   lines' terms"; σ and the state rows keep every bitwise equality between the paths. The
+   bitwise reference tests that used A × `kernel_value` or `Coefficients::term` with the kernel
+   triplet use the profile layer's one-point functions instead (`add_value`, `add_derivative`,
+   `derivative_term`). The adjoint's range sums are the exception (Task 4 review): a reduction
+   accumulated with fused multiply-adds does not vectorise (on aarch64 the rational loop's
+   divisions ran one at a time, and the adjoint was 13 to 15 % slower than before Task 4), so
+   the adjoint accumulates each range's sums with plain `+=` and multiplies the factors in
+   once per range (18 to 24 % faster than the fused accumulation, interleaved, load 5 to 6).
+   The lesson for later loops: fuse into a per-point output, never into a loop-carried
+   reduction.
+2. **The equalities between the paths hold by construction.** Every path adds σ's term with
+   `LineProfile::add_value_at` in the rational regions (the values path's loop calls it since
+   Task 5, `e005ef5`, instead of repeating its formula, a Task 3 review item; its fat-LTO
+   assembly is unchanged up to scheduling, and it still vectorises) and with
+   `LineProfile::add_k` (acc + A·K) elsewhere (Task 5 review, `af0e526`): the values path's σ
+   equals the Jacobian's σ because both call the same functions, not only because a test
+   checks it. The state rows use `Coefficients::add_term_at`, the line parameters
+   `Coefficients::term_at`, in every path.
+3. **The Accurate tier keeps its x** (Task 5), so that it is bitwise unchanged on every
+   platform: its kernel, its x and all its engine paths. Checked by a temporary fingerprint
+   (the Accurate kernel, the Fast kernel outside the rational bands, and every Accurate engine
+   output) at the end of each of Tasks 2 to 5, never committed.
+4. **No analytic region boundaries** (design §2.4 listed them, "about 9 % of CO₂", from the
+   investigation at `TILE` = 2048). In planning, after the r² classification (Task 2) and with
+   `TILE` = 8192 (Task 5), everything outside the profile loops (line selection, line state
+   and region ranges together) took about 0.13 s of the 1.3–1.6 s O₂ and CO₂ values rows; an
+   analytic version (the exact |x| of each region change for the line's y, placed on the grid
+   by binary search on x, with a one-range fast path) did not reduce it, and measured 2 to 9 %
+   slower in the full rows (interleaved, best of three, under a load of 30 to 40); a variant
+   with the fast path alone measured the same as the binary search. The ranges keep the binary
+   search with the kernel's own (now cheap) classification. Revisit in part 2 if the
+   per-(line, tile) overhead grows in relative terms once the near-centre core is cheaper.
+5. **Validation edges.** The validation suite's `X_EDGES` and the edge lists of the Rust tests
+   drop 8 (no longer an edge) and gain 5.75, 6.5 and, where |z| is scanned, 10⁵⁰.
+6. **The generator in CI.** `uv run tools/fast_rational.py --check` runs in the lint job (it
+   downloads the pinned sympy); the unit tests check the forms against the complex continued
+   fraction and Arb on every platform. Dependency audit (Task 1, 2026-11-02): sympy 1.14.0
+   (BSD-3-Clause, Python ≥ 3.9, needs mpmath < 1.4) and mpmath 1.3.0 (BSD-3-Clause); osv.dev:
+   no advisory for either; generation time only, nothing shipped. Their `THIRD_PARTY.md` row
+   (development tool only, not distributed) is **pending a maintainer's confirmation**.
+7. **The sasktran2 comparison** is `benchmarks/sasktran2_speed.py` (spec §8.5), values only on
+   the sasktran2 side. sasktran2 is an optional runtime comparison in `THIRD_PARTY.md`; that
+   row is **pending a maintainer's confirmation**.
+8. **The fused multiply-add gate** is `cfg(any(target_arch = "aarch64", target_feature =
+   "fma"))`. It is conservative: other targets with a hardware fused multiply-add (s390x,
+   riscv64 with its D extension) take the separate multiplication and addition, which is
+   correct and deterministic there, only slower. Widening the gate would change those
+   targets' Fast-tier bits, which nothing may assume anyway.
+9. **Dead code removed and the crate's first `debug_assert`.** Once the forward loops and the
+   adjoint used the rational parts, `fast::values_in_region` and `fast::triplets_in_region`
+   were only called outside the regions Cf0 to Cf5: their rational arms, and `Rational::k`,
+   were removed (Task 4, `97f0bad`), and both now `debug_assert!` that precondition (Task 4
+   review, `e9b744f`). These are the first `debug_assert`s in the crate; the test profile keeps
+   debug assertions on (`Cargo.toml`), and release builds do not check them (a wrong region
+   there would be a bug in the profile layer, not an input error).
+10. **Extreme adjoint weights.** In the adjoint's rational ranges a cotangent g above about
+    10²⁹⁸ can overflow gᵢ·A(X) to ∞ before the division by B. This is allowed (extreme valid
+    input may give ∞ or NaN, never a panic) and is not guarded.
+11. **The prototype's cargo features** (`v3`, `bigtile`, `proto`, `occupancy`) are not in the
+    crate: the fused loops and the larger `TILE` are the behaviour, and the per-region probes
+    that needed `proto` are not kept (the engine rows and the comparison cover the design's
+    claims).
+
+## Measured
+
+Kernel against Arb (`tests/faddeeva_accuracy.rs`, the committed grid; the validation suite,
+348 050 points computed at run time, `docs/validation/data/faddeeva-accuracy.json`):
+
+| Tier | Value error (at x, y) | Derivative error (at x, y) | Target |
+|---|---|---|---|
+| Fast, committed grid | 4.75 × 10⁻⁷ (15, 0.0316) | 1.79 × 10⁻⁶ (5.6 × 10⁻⁷, 0.01; Taylor) | 10⁻⁶, 10⁻⁵ |
+| Fast, validation suite | 4.9 × 10⁻⁷ (1750, 3.2 × 10⁻⁴) | 1.8 × 10⁻⁶ (2.1 × 10⁻⁶, 0.01; Taylor) | 10⁻⁶, 10⁻⁵ |
+| Accurate (unchanged), committed grid | 1.8 × 10⁻¹⁴ (9, 10⁻¹³) | 6.7 × 10⁻¹³ (5.62, 10⁻⁴) | 2 × 10⁻¹³, 2 × 10⁻¹² |
+| Accurate (unchanged), validation suite | 9.6 × 10⁻¹⁴ (6.03, 0.1) | 8.8 × 10⁻¹³ (5.86, 5.8 × 10⁻⁴) | 2 × 10⁻¹³, 2 × 10⁻¹² |
+
+Each rational form against Arb in its band (`fast::rational`'s unit test), worst value and
+derivative errors: depth 0, 2104 points, 4.74 × 10⁻⁷; depth 1, 702 points, 2.5 × 10⁻⁷;
+depth 2, 767 points, 4.75 × 10⁻⁷; depth 3, 119 points, 3.6 × 10⁻⁷; depth 4, 25 points,
+4.74 × 10⁻⁷; depth 5, 7 points, 1.4 × 10⁻⁷. The committed Arb grid is thin in depths 4 and
+5; the Task 1 review's dense probe of those bands (not committed) found about a 2× margin to
+the bound. The new bands' tightest spots, from a scan against the Accurate tier in planning
+(not committed): 4.74 × 10⁻⁷ at (6.5006, 0.0100), depth 4 at its lower edge just above the
+near-axis strip, and 2.5 × 10⁻⁷ at (5.7501, 0.0226), depth 5: below the phase-0 half-target
+of 5 × 10⁻⁷, as the depth-0 edge (4.9 × 10⁻⁷ at |z| = 1750). Each rational form equals the
+complex continued fraction of its depth to 1.1 × 10⁻¹⁵ (bound 10⁻¹⁴). The depth-0 form stays
+accurate up to about |z| = 10⁷⁷, where 1/B² underflows and the derivative loses precision
+(Task 2 review), so the switch to `hypot` at 10⁵⁰ has a wide margin.
+
+Cross sections against Arb (`tests/cross_section_reference.rs`, unchanged tolerances):
+
+| Tier | Values | State derivatives (of the term scale) | Line-field derivatives | Target |
+|---|---|---|---|---|
+| Fast | 4.6 × 10⁻⁷ (was 3.9 × 10⁻⁷) | 4.2 × 10⁻⁷ (unchanged) | 4.8 × 10⁻⁷ (unchanged) | 10⁻⁶, 10⁻⁵ |
+| Accurate | 7.8 × 10⁻¹⁴ | 8.9 × 10⁻¹³ | 9.15 × 10⁻¹³ | 10⁻¹² |
+
+The adjoint against the forward derivatives in dot products: 8.1 × 10⁻¹⁶ of the term scale
+(bound 10⁻¹²), both tiers (the engine's unit test; 1.4 × 10⁻¹⁵ before Task 5, whose Fast-tier
+x changed the last bits). Richardson differences: 3.0 × 10⁻⁹ (state) and 3.7 × 10⁻⁹ (line
+fields), target 10⁻⁸.
+
+The documentation's examples, built before (`f6361dc`) and after this phase on the same day's
+HITRAN downloads, print the same figures except one: the O₂ example's check of ∂σ/∂T (the Fast
+tier's analytic derivative against a central difference of the Accurate tier) moved from
+4.2 × 10⁻⁸ to 1.3 × 10⁻⁷ of the largest |∂σ/∂T|: the Fast tier's derivative moved at the
+10⁻⁷ level, well within its accuracy. Separately, hitran.org now returns 454 O₂ lines for that example's window
+(12 925 to 13 225 cm⁻¹), where the build of 2026-10-16 got 1042, with either code: the
+examples follow the database's current contents.
+
+Measurements from the task reviews (shared machine, under load; not the engine rows above):
+
+- **Kernel, per point** (Task 2 review, a micro-benchmark, load about 12): depth 0 values
+  1.94 → 0.50 ns, depths 4 and 5 (formerly Weideman's) about 11 → 0.8 ns; Weideman 11.9 →
+  10.7 ns (noise: it did not change).
+- **Fused forward loops** (Task 3 review, 1 thread, load 3 to 4, the review's own workload, so
+  the absolute times are not comparable with the engine rows): O₂ values 0.283 → 0.214 s, O₂
+  Jacobian 0.869 → 0.678 s, O₂ γ_air-scale line block 2.14 → 1.38 s; CO₂ values 0.690 →
+  0.462 s, Jacobian 2.08 → 1.46 s, line block 6.44 → 3.56 s.
+
+## Later phases
+
+### Phase 1d, part 2
+
+- **A cheaper near-centre core** (design §5): Weideman, Gauss + CF5 and the Taylor series are
+  about 10 % of the O₂ values (the prototype's occupancy counts); Weideman costs about 11 ns
+  a point, against 0.5 to 0.8 ns for the rational bands (Task 2 review). sasktran2 parity is
+  met at 8 threads but missed on one (1.18× slower on O₂, 1.37× on CO₂; "The comparison with
+  sasktran2" above); if it is still missed after the core, the optional `nightly` SIMD feature
+  (spec §10.2).
+- **The derivative-cost target** (spec §10.2, Jacobian ≤ 1.5 × values) is not met: 3.50× (O₂)
+  and 3.59× (CO₂) single-threaded ("Benchmarks" above). The Jacobian's per-point chains (three
+  directions) and the triplet regions near the centre dominate.
+- **Re-measure on an idle machine**: every benchmark of this part ran under load. The
+  Jacobian's 8-thread parallel efficiency measured 79 % (O₂) and 75 % (CO₂), below the spec's
+  80 %, with two unmeasured candidate causes ("Benchmarks" above); the Task 5 review had
+  measured the CO₂ Jacobian at 89 % → 82 % across `TILE` = 2048 → 8192, also under load.
+  Re-measure the 8-thread rows before claiming or dismissing the target.
+- **Small grids lose parallelism at `TILE` = 8192**: one condition on 10⁴ points is now 2
+  tasks, so 8 threads reach only 1.22× of one, about 1.5× slower than at `TILE` = 2048
+  (Task 5 review, under a load of about 7), and any single-condition call on ≤ 8192 points runs
+  serially. This matters for single-condition work such as fits to laboratory spectra. The
+  results do not depend on the tiling, so a per-call tile size (with `TILE` as its upper bound,
+  chosen from the grid and the condition count) is allowed without changing any result.
+- **The line block's per-point closure is scalar**: `add_values_and_derivatives`' `more`
+  callback for the line parameters loops over each point's targets, so that instance does not
+  vectorise, by its structure (Task 3 review). A loop that runs each parameter's terms over
+  a range of points might.
+- **`Table::at` is out of line**: its `[_; N].map` calls are not inlined and cost about 2 to
+  11 ns per region range (Task 2 review). Negligible while ranges are long; inline it if part 2
+  shortens them.
+- **The rest of spec §8.5**: a scheduled job with pinned versions, the HAPI comparison, the
+  sasktran2 derivative paths (through its `Atmosphere` API) and published results.
+- **Tile coverage of one test**: `a_unit_cotangent_picks_one_point_of_the_forward_derivatives`
+  (`tests/engine_lines.rs`) has its points 2047 and 2048 inside one tile now; the tile
+  boundaries are covered by the `long_grid` tests.
+- **Pending confirmations**: the `THIRD_PARTY.md` rows of sympy with mpmath and of sasktran2
+  (Decisions 6 and 7).
