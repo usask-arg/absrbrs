@@ -49,6 +49,19 @@ engine on the spec §10.1 workload, with the adjoint and the line-parameter rows
 minutes, on an idle machine): `cargo bench -p absrbrs --bench engine`; see
 `docs/plans/phase-1c-i-followups.md` and `docs/plans/phase-1c-ii-followups.md` for the protocol.
 
+The speed comparison with sasktran2's `LineAbsorber` on real HITRAN bands (spec §8.5) is
+`benchmarks/sasktran2_speed.py`. It reads your own HAPI tables (never committed) and runs
+sasktran2 only where it is installed, so CI does not run it:
+
+```bash
+uv run --locked python benchmarks/sasktran2_speed.py --hitran /path/to/hitran_lines \
+    --sasktran2-python /path/to/an/interpreter/with/sasktran2
+```
+
+The script's docstring describes the workloads and the protocol (fresh processes, the codes
+alternating, the load average recorded); `docs/plans/phase-1d-followups.md` has the last
+results.
+
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`
 there (the reference-backed integration tests are not published). The pre-commit hooks
