@@ -120,15 +120,9 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rationa
         }
     }
 
-    /// K at x + iy: `parts(x).scaled_k(C y)`.
-    #[inline(always)]
-    pub(crate) fn k(&self, x: f64) -> f64 {
-        self.parts(x).scaled_k(self.cy)
-    }
-
     /// w and (when `DERIVATIVE`; otherwise 0) w′ = K_x − i K_y at x + iy. K is
-    /// `parts(x).scaled_k(C y)` in both instantiations, as in [`k`](Self::k), so the value-only
-    /// K is bitwise the full one's.
+    /// `parts(x).scaled_k(C y)` in both instantiations, so the value-only K is bitwise the full
+    /// one's.
     #[inline(always)]
     pub(crate) fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
         let p = self.parts(x);

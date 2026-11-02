@@ -303,30 +303,61 @@ impl Coefficients {
 
 /// The adjoint sums of one line over the grid points `grid` of its window with the weights `g`
 /// (spec §6.4; `g` has the length of `grid`): G₀ = Σ gᵢ K, G₁ = Σ gᵢ K_x, G₂ = Σ gᵢ xᵢ K_x and
-/// G₃ = Σ gᵢ K_y, each summed in grid order, with the kernel triplets
-/// (`faddeeva::kernel(xᵢ, y, tier)`, bitwise).
+/// G₃ = Σ gᵢ K_y. The Accurate tier sums point by point in grid order, with the kernel
+/// triplets. The Fast tier sums each region range in grid order and adds the ranges' sums in
+/// grid order: outside Cf0 to Cf5 with the triplets, inside them with the parts of the rational
+/// form, the factors of `rational::scales` taken out of the range's sums (Σ gᵢ Aᵢ/Bᵢ,
+/// Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y, 2C y, 2C y and C).
+/// The sums depend on the window's grid points and weights only (not on the tiles).
 pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4] {
     let mut sums = [0.0; 4];
-    let mut add = |gi: f64, x: f64, k: Kernel| {
-        sums[0] += gi * k.k;
-        sums[1] += gi * k.k_x;
-        sums[2] += gi * x * k.k_x;
-        sums[3] += gi * k.k_y;
-    };
     if tier != Tier::Fast {
         for (&gi, &nu) in g.iter().zip(grid) {
             let x = p.x(nu);
-            add(gi, x, faddeeva::kernel(x, p.y, tier));
+            add_triplet(&mut sums, gi, x, faddeeva::kernel(x, p.y, tier));
         }
         return sums;
     }
     let y = p.y + 0.0;
+    let (cy, c2y) = scales(y);
     fast_ranges(grid, p, y, |region, range| {
-        let g = &g[range.clone()];
-        let xs = grid[range].iter().map(|&nu| p.x(nu));
-        fast::triplets_in_region(region, y, xs, |i, x, k| add(g[i], x, k));
+        let (grid, g) = (&grid[range.clone()], &g[range]);
+        with_rational!(
+            region,
+            y,
+            |r| {
+                let mut s = [0.0; 4];
+                for (&gi, &nu) in g.iter().zip(grid) {
+                    let x = p.x(nu);
+                    let q = r.parts(x);
+                    s[0] = fma(gi * q.a, q.inv, s[0]);
+                    s[1] = fma(gi, q.xn, s[1]);
+                    s[2] = fma(gi * x, q.xn, s[2]);
+                    s[3] = fma(gi, q.ny, s[3]);
+                }
+                let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
+                for j in 0..4 {
+                    sums[j] = fma(factors[j], s[j], sums[j]);
+                }
+            },
+            {
+                let xs = grid.iter().map(|&nu| p.x(nu));
+                fast::triplets_in_region(region, y, xs, |i, x, k| {
+                    add_triplet(&mut sums, g[i], x, k)
+                });
+            }
+        )
     });
     sums
+}
+
+/// Adds the terms of one point with the weight `gi` and the triplet `k` to the adjoint sums.
+#[inline(always)]
+fn add_triplet(sums: &mut [f64; 4], gi: f64, x: f64, k: Kernel) {
+    sums[0] += gi * k.k;
+    sums[1] += gi * k.k_x;
+    sums[2] += gi * x * k.k_x;
+    sums[3] += gi * k.k_y;
 }
 
 /// Adds this line's σ term to `out[i]` ([`LineProfile::add_value_at`]), and its derivative
@@ -452,6 +483,33 @@ mod tests {
             prop_assert_eq!(o1, o2);
             prop_assert_eq!(a1, a2);
             prop_assert_eq!(b1, b2);
+        }
+
+        /// The adjoint sums equal point-by-point sums of g·K, g·K_x, g·x·K_x and g·K_y with the
+        /// kernel triplets, to rounding: 1e-13 of the sum of the terms' sizes (the Fast tier
+        /// takes the rational forms' factors out of each range's sums).
+        #[test]
+        fn adjoint_sums_equal_pointwise_sums((p, grid) in case(), seed in 0..1000u64) {
+            let g: Vec<f64> = (0..grid.len() as u64)
+                .map(|i| ((i * 31 + seed) % 17) as f64 - 8.0)
+                .collect();
+            let sums = adjoint_sums(&grid, &g, &p, Tier::Fast);
+            let (mut expected, mut size) = ([0.0; 4], [0.0; 4]);
+            for (&gi, &nu) in g.iter().zip(&grid) {
+                let x = p.x(nu);
+                let k = faddeeva::kernel(x, p.y, Tier::Fast);
+                let terms = [gi * k.k, gi * k.k_x, gi * x * k.k_x, gi * k.k_y];
+                for (j, t) in terms.into_iter().enumerate() {
+                    expected[j] += t;
+                    size[j] += t.abs();
+                }
+            }
+            for j in 0..4 {
+                prop_assert!(
+                    (sums[j] - expected[j]).abs() <= 1e-13 * size[j],
+                    "G{}: {} vs {}", j, sums[j], expected[j]
+                );
+            }
         }
     }
 

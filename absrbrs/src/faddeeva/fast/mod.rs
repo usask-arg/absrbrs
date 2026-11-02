@@ -177,8 +177,10 @@ fn w<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
 /// Calls `f(i, K)` for each x = `xs[i]` (all in `region` at y once reflected to |x|), with K by
 /// that region's formula without its derivative: bitwise equal to
 /// `faddeeva::kernel_value(x, y, Fast)` for y ≥ 0 (already `+ 0.0`). The loop runs one formula,
-/// without per-point classification. The rational forms take the signed x (K is even in x in
-/// floating point too); the other formulas take |x|.
+/// without per-point classification, on |x|. `region` is not one of Cf0 to Cf5: the profile
+/// layer evaluates those from the rational forms' parts (`with_rational!`), so the formulas
+/// here are those of the other regions only (Cf0 to Cf5 would get Weideman's, not bitwise the
+/// kernel's; the profile layer's bitwise tests against point-by-point evaluation guard it).
 ///
 /// The loop is spelled out here and in [`triplets_in_region`] (the formulas are not): one
 /// loop shared by both, generic over the derivative, made the engine's O₂ values path 19%
@@ -198,27 +200,18 @@ pub(crate) fn values_in_region(
             }
         };
     }
-    with_rational!(
-        region,
-        y,
-        |r| {
-            for (i, x) in xs.enumerate() {
-                f(i, r.k(x));
-            }
-        },
-        match region {
-            Region::GaussCf5 => each!(|a| gauss_cf::<false>(Complex64::new(a, y), 5)),
-            Region::Taylor3 => each!(|a| taylor::w::<false>(a, y)),
-            Region::Lorentzian => each!(|a| lorentzian::<false>(a, y, a.hypot(y))),
-            _ => each!(|a| weideman::w::<false>(Complex64::new(a, y))),
-        }
-    )
+    match region {
+        Region::GaussCf5 => each!(|a| gauss_cf::<false>(Complex64::new(a, y), 5)),
+        Region::Taylor3 => each!(|a| taylor::w::<false>(a, y)),
+        Region::Lorentzian => each!(|a| lorentzian::<false>(a, y, a.hypot(y))),
+        _ => each!(|a| weideman::w::<false>(Complex64::new(a, y))),
+    }
 }
 
 /// Calls `f(i, x, triplet)` for each x = `xs[i]` (all in `region` at y once reflected to |x|),
 /// with the triplet by that region's formula: bitwise equal to `faddeeva::kernel(x, y, Fast)`
-/// for y ≥ 0 (already `+ 0.0`). As in [`values_in_region`], the rational forms take the signed
-/// x (K_x is odd in x in floating point too).
+/// for y ≥ 0 (already `+ 0.0`), with K_x's sign restored for x < 0. As in
+/// [`values_in_region`], `region` is not one of Cf0 to Cf5.
 pub(crate) fn triplets_in_region(
     region: Region,
     y: f64,
@@ -244,30 +237,12 @@ pub(crate) fn triplets_in_region(
             }
         };
     }
-    with_rational!(
-        region,
-        y,
-        |r| {
-            for (i, x) in xs.enumerate() {
-                let (w, dw) = r.w::<true>(x);
-                f(
-                    i,
-                    x,
-                    Kernel {
-                        k: w.re,
-                        k_x: dw.re,
-                        k_y: -dw.im,
-                    },
-                );
-            }
-        },
-        match region {
-            Region::GaussCf5 => each!(|a| gauss_cf::<true>(Complex64::new(a, y), 5)),
-            Region::Taylor3 => each!(|a| taylor::w::<true>(a, y)),
-            Region::Lorentzian => each!(|a| lorentzian::<true>(a, y, a.hypot(y))),
-            _ => each!(|a| weideman::w::<true>(Complex64::new(a, y))),
-        }
-    )
+    match region {
+        Region::GaussCf5 => each!(|a| gauss_cf::<true>(Complex64::new(a, y), 5)),
+        Region::Taylor3 => each!(|a| taylor::w::<true>(a, y)),
+        Region::Lorentzian => each!(|a| lorentzian::<true>(a, y, a.hypot(y))),
+        _ => each!(|a| weideman::w::<true>(Complex64::new(a, y))),
+    }
 }
 
 /// Depth 0 through `hypot`: w = i/(√π z), and (when `DERIVATIVE`; otherwise 0) w′ = −i/(√π z²).
