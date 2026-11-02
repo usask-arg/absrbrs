@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from absrbrs import special
 
 TARGETS = {"fast": (1e-6, 1e-5), "accurate": (2e-13, 2e-12)}
-X_EDGES = np.array([6.0, 8.0, 9.0, 15.0, 27.0, 50.0, 1750.0])
+X_EDGES = np.array([5.75, 6.0, 6.5, 9.0, 15.0, 27.0, 50.0, 1750.0])
 Y_EDGES = np.array([0.01, 0.1])
 # Johnson's internal branch thresholds (Accurate tier): |x| = 10, 28, 4000 and 1e7; y = 1e-10, 5, 7.
 JOHNSON_X = np.array([10.0, 28.0, 4000.0, 1e7])

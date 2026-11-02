@@ -48,16 +48,15 @@ impl LineProfile {
 /// y only, and |x| falls, then rises, along the window, so each region is one range on each
 /// side of the centre, found by binary search with the kernel's own classification.
 ///
-/// This assumes that the classification is monotone in |x| at fixed y: that `f64::hypot` is
-/// monotone (non-decreasing) in x for fixed y, so that each |z| threshold of `fast::region` is
-/// crossed once, and that x = `LineProfile::x(ν)` is non-decreasing in ν (it is: IEEE
-/// subtraction and multiplication by a positive 1/σ_D are monotone). `hypot` is a platform
-/// libm call; `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks the assumption
-/// at every threshold on each CI platform.
+/// This relies on the classification being monotone in |x| at fixed y, and it is: `fast::region`
+/// compares x·x + y·y with each band edge, and IEEE multiplication and addition are monotone, so
+/// each edge is crossed once; and x = `LineProfile::x(ν)` is non-decreasing in ν (IEEE
+/// subtraction and multiplication by a positive 1/σ_D are monotone).
+/// `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at every edge.
 fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
     let region_at = |nu: f64| {
         let x = p.x(nu);
-        fast::region(if x < 0.0 { -x } else { x }, y).0
+        fast::region(if x < 0.0 { -x } else { x }, y)
     };
     let centre = grid.partition_point(|&nu| p.x(nu) < 0.0);
     for side in [0..centre, centre..grid.len()] {
@@ -298,12 +297,13 @@ mod tests {
         f64::from_bits(v.to_bits().wrapping_add_signed(n))
     }
 
-    /// The first x ≥ 0 with `x.hypot(y) >= r` (y < r), by bisection on the bit patterns.
+    /// The first x ≥ 0 with `x * x + y * y >= r * r` (y < r), by bisection on the bit patterns.
     fn crossing(r: f64, y: f64) -> f64 {
         let (mut lo, mut hi) = (0u64, r.to_bits());
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
-            if f64::from_bits(mid).hypot(y) >= r {
+            let x = f64::from_bits(mid);
+            if x * x + y * y >= r * r {
                 hi = mid;
             } else {
                 lo = mid;
@@ -313,20 +313,17 @@ mod tests {
     }
 
     /// The assumption of [`fast_ranges`], at every |z| threshold of the Fast tier and a spread
-    /// of y: `hypot` is non-decreasing in x over ±64 ulps of each crossing; and on grids placed
-    /// at each threshold (the |z| crossings under `hypot`, and the near-axis x edges) ± a few
-    /// ulps, on both sides of the centre, the region ranges equal point-by-point evaluation
-    /// bitwise, for the values and for the derivatives. Deterministic, and cheap enough to run
-    /// on every CI platform, where `hypot` comes from the platform's libm.
+    /// of y: x·x + y·y is non-decreasing in x over ±64 ulps of each crossing; and on grids
+    /// placed at each threshold (the |z| crossings, and the near-axis x edges) ± a few ulps, on
+    /// both sides of the centre, the region ranges equal point-by-point evaluation bitwise, for
+    /// the values and for the derivatives.
     #[test]
     fn thresholds_are_monotone_and_ranges_bitwise_exact() {
-        use crate::faddeeva::fast::{
-            R_CF2, R_CF3, R_CF4, R_HUMLICEK1, R_LORENTZIAN, X_GAUSS_MAX, X_TAYLOR_GAUSS,
-            Y_NEAR_AXIS,
-        };
-        let radii = [R_CF4, R_CF3, R_CF2, R_HUMLICEK1, R_LORENTZIAN];
+        use crate::faddeeva::fast::{R, R_HUGE, X_GAUSS_MAX, X_TAYLOR_GAUSS, Y_NEAR_AXIS};
+        let mut radii = R.to_vec();
+        radii.push(R_HUGE);
         let mut ys = vec![0.0, -0.0, 5e-324, 1e-300, 1e-8, 0.005];
-        for e in [Y_NEAR_AXIS, R_CF4, R_CF3, R_CF2, R_HUMLICEK1] {
+        for e in [Y_NEAR_AXIS, R[1], R[2], R[3], R[4], R[5]] {
             ys.extend((-2..=2).map(|k| ulps(e, k)));
         }
         ys.extend((0..120).map(|i| 10f64.powf(-9.0 + 12.3 * f64::from(i) / 119.0)));
@@ -365,13 +362,13 @@ mod tests {
             for e in [X_TAYLOR_GAUSS, X_GAUSS_MAX] {
                 xs.extend((-4..=4).map(|k| ulps(e, k)));
             }
-            for r in radii.into_iter().filter(|&r| y.abs() < r) {
+            for r in radii.iter().copied().filter(|&r| y.abs() < r) {
                 let x0 = crossing(r, y.abs());
                 let scan: Vec<f64> = (-64..=64).map(|k| ulps(x0, k)).collect();
                 for w in scan.windows(2) {
                     assert!(
-                        w[0].hypot(y) <= w[1].hypot(y),
-                        "hypot not monotone at x = {:e}, y = {y:e}",
+                        w[0] * w[0] + y * y <= w[1] * w[1] + y * y,
+                        "x·x + y·y not monotone at x = {:e}, y = {y:e}",
                         w[0]
                     );
                 }
