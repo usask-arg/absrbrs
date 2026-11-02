@@ -23,8 +23,10 @@ and, differentiating the same formula (spec §6.1),
 Every coefficient is a dyadic rational small enough to be exact in f64; the script checks it,
 and checks each form against the complex fraction and its derivative identically (`check`).
 sympy (BSD-3-Clause) is used at generation time only: nothing of it is shipped. Run with
-`uv run tools/fast_rational.py`; the output is committed. `--check` compares the committed
-file with the output instead of writing it, and fails if they differ.
+`uv run --locked tools/fast_rational.py` (the dependencies are locked in
+`tools/fast_rational.py.lock`; `uv lock --script tools/fast_rational.py` updates it); the output
+is committed. `--check` compares the committed file with the output instead of writing it, and
+fails if they differ.
 """
 
 from __future__ import annotations

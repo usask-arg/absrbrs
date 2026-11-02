@@ -79,6 +79,9 @@ All notable changes to absrbrs are recorded here. The format follows
   HAPI at build time (never stored in the repository or the site). The documentation build
   now needs network access to hitran.org; `ABSRBRS_DOCS_HITRAN_CACHE` reuses the downloads
   across local builds. `hitran-api==1.3.0.0` is added to the `docs` extra.
+- `benchmarks/sasktran2_speed.py`: the speed of absrbrs against sasktran2's `LineAbsorber` on
+  the user's own HITRAN tables (spec §8.5, values only on the sasktran2 side), each
+  measurement in a fresh process with the codes alternating and the machine load recorded.
 
 ### Changed
 
@@ -90,9 +93,10 @@ All notable changes to absrbrs are recorded here. The format follows
   multiply-adds where the platform has them, so the Fast tier's last bits now differ between
   platforms (aarch64 and x86-64 with `fma`, against other targets). Results stay bitwise
   deterministic for any thread count and tiling on each platform, and within the Fast tier's
-  bounds everywhere; the Accurate tier is bitwise unchanged. Single-threaded, the engine
-  benchmarks' values run 2.3× (O₂) and 4.8× (CO₂) faster, their state Jacobians 2.5× and
-  4.0×, their adjoints 2.4× and 3.3×.
+  bounds everywhere; the Accurate tier is bitwise unchanged. Single-threaded on aarch64 (an
+  Apple M4 Pro), the engine benchmarks' values run 2.3× (O₂) and 4.8× (CO₂) faster, their
+  state Jacobians 2.5× and 4.0×, their adjoints 2.4× and 3.3×; other platforms are not
+  measured yet.
 - `PartitionFunction` is implemented for `&P` and `Arc<P>` for every `P: PartitionFunction`
   (including `dyn PartitionFunction`), so `tips2021()` (a `&'static Tips2021`) can be passed
   to `LineByLine::new` as is. A downstream impl of the trait for a reference or an `Arc` of

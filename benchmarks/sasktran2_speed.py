@@ -27,7 +27,9 @@ call, then times ``--calls`` calls and reports the fastest. The codes alternate,
 times for each (band, threads, mode), so that both see the same machine load; the load average
 (``os.getloadavg``) is recorded before and after each measurement. The outputs are kept alive
 and summed after the timed calls, so no call can be skipped. Results: one JSON object per
-measurement on stdout, a summary table on stderr.
+measurement on stdout (with the versions of absrbrs and sasktran2 in the measuring interpreter
+and the git commit of this checkout, each null where unavailable), a summary table on stderr.
+A failed measurement prints its process's stderr before the error.
 """
 
 from __future__ import annotations
@@ -97,6 +99,10 @@ def run_absrbrs(args) -> dict:
 def run_sasktran2(args) -> dict:
     import numpy as np
     import sasktran2
+
+    # The private extension module, not the public `HITRANAbsorber`: that one finds its tables
+    # through `HITRANLineDatabase.path()`, which can download HITRAN data. This one reads the
+    # user's own `--hitran` directory and nothing else.
     from sasktran2._core_rust import LineDatabaseType, PyLineAbsorber
     from sasktran2.util import get_hapi
 
@@ -134,10 +140,35 @@ def run_sasktran2(args) -> dict:
     return {"lines": None, "setup_s": setup, "times_s": times, "checksum": checksum}
 
 
+def version(module: str) -> str | None:
+    """`module.__version__` in this interpreter, or None where it does not import."""
+    try:
+        return __import__(module).__version__
+    except Exception:
+        return None
+
+
+def git_commit() -> str | None:
+    """The commit of the checkout holding this script, or None outside a git checkout."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return out.stdout.strip() or None
+
+
 def worker(args) -> int:
     before = os.getloadavg()
     result = run_absrbrs(args) if args.worker == "absrbrs" else run_sasktran2(args)
     result.update(
+        absrbrs_version=version("absrbrs"),
+        sasktran2_version=version("sasktran2"),
+        git_commit=git_commit(),
         code=args.worker,
         band=args.band,
         mode=args.mode,
@@ -182,7 +213,10 @@ def measure(args, code: str, python: str, band: str, threads: int, mode: str) ->
         str(args.calls),
     ]
     env = {**os.environ, "RAYON_NUM_THREADS": str(threads)}
-    out = subprocess.run(command, env=env, check=True, capture_output=True, text=True)
+    out = subprocess.run(command, env=env, capture_output=True, text=True)
+    if out.returncode != 0:
+        print(out.stderr, file=sys.stderr, end="")
+        out.check_returncode()
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
@@ -237,8 +271,8 @@ def main(argv: list[str] | None = None) -> int:
         bests = [r["best_s"] for r in sel]
         loads = [v for r in sel for v in (r["load_before"][0], r["load_after"][0])]
         print(
-            f"| {band} | {threads} | {code} | {mode} | {min(bests):.3f} | "
-            f"{statistics.median(bests):.3f} | {min(loads):.1f}-{max(loads):.1f} |",
+            f"| {band} | {threads} | {code} | {mode} | {min(bests):.4g} | "
+            f"{statistics.median(bests):.4g} | {min(loads):.1f}-{max(loads):.1f} |",
             file=sys.stderr,
         )
     return 0

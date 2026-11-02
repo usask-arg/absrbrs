@@ -51,8 +51,11 @@ lines = {
     band: _hitran.lines("CO2", low - CUTOFF, high + CUTOFF) for band, (low, high) in BANDS.items()
 }
 for band, band_lines in lines.items():
-    isotopologues = np.unique(band_lines.isotopologue).tolist()
-    print(f"{band}: {len(band_lines)} lines, isotopologues {isotopologues}")
+    isotopologues, counts = np.unique(band_lines.isotopologue, return_counts=True)
+    per_isotopologue = ", ".join(
+        f"{i}: {n}" for i, n in zip(isotopologues.tolist(), counts.tolist())
+    )
+    print(f"{band}: {len(band_lines)} lines; per isotopologue {per_isotopologue}")
 ```
 
 Two levels of the U.S. Standard Atmosphere, 1976 (NOAA, NASA and USAF, 1976): the surface and

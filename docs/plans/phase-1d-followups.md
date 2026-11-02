@@ -60,12 +60,12 @@ The two runs of each cell agree to within 1 % (CO₂ `values/8t` before: 1.9 %).
 The script's workloads with every O₂ and CO₂ line of sasktran2's own HAPI tables (29 793 and
 545 084 lines; those within 25 cm⁻¹ of the bands are used): 2 × 10⁴ grid points, 51 levels,
 the codes alternating in fresh processes. sasktran2 2026.10.0 (the pixi environment of a
-checkout at `70d6bb8a`), its J-pole kernel and HAPI partition sums; absrbrs with its Fast tier
-and TIPS-2021. Two passes of each tree, alternating: after 14:24 to 14:25 (load 4.6 to 9.4)
-and 14:27 to 14:28 (load 2.0 to 2.9); before (`f6361dc`, absrbrs only: sasktran2 does not
-import in that tree's environment, so the script skipped it) 14:25 to 14:27 (load 2.2 to 4.6)
-and 14:28 to 14:30 (load 2.0 to 3.1). Each cell is the best over the two passes (2 × 2
-measurements of 2 calls each); the two passes of each cell agree to within 2 %.
+checkout at `70d6bb8a`), its J-pole kernel and HAPI 1.3's `partitionSum` (TIPS-2025); absrbrs
+with its Fast tier and TIPS-2021. Two passes of each tree, alternating: after 14:24 to 14:25
+(load 4.6 to 9.4) and 14:27 to 14:28 (load 2.0 to 2.9); before (`f6361dc`, absrbrs only:
+sasktran2 does not import in that tree's environment, so the script skipped it) 14:25 to 14:27
+(load 2.2 to 4.6) and 14:28 to 14:30 (load 2.0 to 3.1). Each cell is the best over the two
+passes (2 × 2 measurements of 2 calls each); the two passes of each cell agree to within 2 %.
 
 ```bash
 uv run --locked python benchmarks/sasktran2_speed.py --hitran "$HOME/Library/Application Support/sasktran2/database/hitran_lines" \
@@ -166,9 +166,11 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md` (and the decided composite
    per-(line, tile) overhead grows in relative terms once the near-centre core is cheaper.
 5. **Validation edges.** The validation suite's `X_EDGES` and the edge lists of the Rust tests
    drop 8 (no longer an edge) and gain 5.75, 6.5 and, where |z| is scanned, 10⁵⁰.
-6. **The generator in CI.** `uv run tools/fast_rational.py --check` runs in the lint job (it
-   downloads the pinned sympy); the unit tests check the forms against the complex continued
-   fraction and Arb on every platform. Dependency audit (Task 1, 2026-11-02): sympy 1.14.0
+6. **The generator in CI.** `uv run --locked tools/fast_rational.py --check` runs in the lint
+   job: it downloads the pinned sympy, and `--locked` fails if the script's lock
+   (`tools/fast_rational.py.lock`, from `uv lock --script tools/fast_rational.py`) no longer
+   matches its header, so the run uses the locked versions and hashes. The unit tests check
+   the forms against the complex continued fraction and Arb on every platform. Dependency audit (Task 1, 2026-11-02): sympy 1.14.0
    (BSD-3-Clause, Python ≥ 3.9, needs mpmath < 1.4) and mpmath 1.3.0 (BSD-3-Clause); osv.dev:
    no advisory for either; generation time only, nothing shipped. Their `THIRD_PARTY.md` row
    (development tool only, not distributed) is **pending a maintainer's confirmation**.
@@ -236,9 +238,13 @@ The documentation's examples, built before (`f6361dc`) and after this phase on t
 HITRAN downloads, print the same figures except one: the O₂ example's check of ∂σ/∂T (the Fast
 tier's analytic derivative against a central difference of the Accurate tier) moved from
 4.2 × 10⁻⁸ to 1.3 × 10⁻⁷ of the largest |∂σ/∂T|: the Fast tier's derivative moved at the
-10⁻⁷ level, well within its accuracy. Separately, hitran.org now returns 454 O₂ lines for that example's window
-(12 925 to 13 225 cm⁻¹), where the build of 2026-10-16 got 1042, with either code: the
-examples follow the database's current contents.
+10⁻⁷ level, well within its accuracy.
+
+**hitran.org revised its O₂ data.** The O₂ example's request (every isotopologue,
+12 925 to 13 225 cm⁻¹) returned 1042 lines in the build of 2026-10-16 and 454 on 2026-11-02
+(174, 140 and 140 for isotopologues 1, 2 and 3), with the code before and after this phase
+alike: the examples follow the database's current contents. They now print the count per
+isotopologue as well as the total, so that a revision shows in the built page.
 
 Measurements from the task reviews (shared machine, under load; not the engine rows above):
 
@@ -286,5 +292,13 @@ Measurements from the task reviews (shared machine, under load; not the engine r
 - **Tile coverage of one test**: `a_unit_cotangent_picks_one_point_of_the_forward_derivatives`
   (`tests/engine_lines.rs`) has its points 2047 and 2048 inside one tile now; the tile
   boundaries are covered by the `long_grid` tests.
+- **x86-64 is not measured.** Every speed figure of this part is aarch64's (the Apple M4 Pro).
+  The baseline x86-64 wheels of `release.yml` are built without the `fma` target feature, so
+  they take the gate's separate multiply-and-add arm (Decision 8), whose speed nobody has
+  measured. Measure a baseline x86-64 wheel; consider x86-64-v3 wheels or runtime dispatch.
+  The gate's `target_feature = "fma"` arm on x86-64 is never compiled in CI either: a CI check
+  with `RUSTFLAGS=-Ctarget-feature=+fma` would cover it.
+- **Report the sasktran2 `Grid1DView::lower_bound` issue upstream** ("The comparison with
+  sasktran2" above): the maintainer's call.
 - **Pending confirmations**: the `THIRD_PARTY.md` rows of sympy with mpmath and of sasktran2
   (Decisions 6 and 7).

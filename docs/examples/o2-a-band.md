@@ -45,11 +45,18 @@ The lines come from [HITRAN](https://hitran.org), downloaded with HAPI when this
 built: every O₂ isotopologue, from 25 cm⁻¹ below to 25 cm⁻¹ above the window plotted here, so
 that the lines just outside it contribute their wings (25 cm⁻¹ is the default cutoff). The
 helper `_hitran.lines` (`docs/examples/_hitran.py`) fetches them and reads them with
-{meth}`absrbrs.LineList.from_hapi`.
+{meth}`absrbrs.LineList.from_hapi`. The page shows the database as it was when the page was
+built, and the counts per isotopologue make HITRAN's revisions visible: for this window,
+hitran.org returned 1042 lines in October 2026 and 454 in November 2026, after a revision of
+its O₂ data.
 
 ```{code-cell} ipython3
 lines = _hitran.lines("O2", 12925, 13225)
-print(f"{len(lines)} lines, isotopologues {np.unique(lines.isotopologue).tolist()}")
+isotopologues, counts = np.unique(lines.isotopologue, return_counts=True)
+per_isotopologue = ", ".join(
+    f"{i}: {n}" for i, n in zip(isotopologues.tolist(), counts.tolist())
+)
+print(f"{len(lines)} lines; per isotopologue {per_isotopologue}")
 ```
 
 ## A standard atmosphere

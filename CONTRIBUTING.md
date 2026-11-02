@@ -32,7 +32,7 @@ cargo +1.85.0 check --workspace --lib   # the MSRV: rustup toolchain install 1.8
 cargo package -p absrbrs                # add --allow-dirty while changes are uncommitted
 uv run ruff check .
 uv run ruff format --check .
-uv run tools/fast_rational.py --check
+uv run --locked tools/fast_rational.py --check
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
 uv run --directory reference python -m pytest
@@ -131,8 +131,11 @@ outputs together:
 
 - `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/fast/rational_coefficients.rs`,
   the Fast tier's rational forms of the continued fraction (depths 0 to 5), with sympy (pinned
-  in the script's header). `uv run tools/fast_rational.py --check` fails if the committed file
-  differs from the output; CI runs it. Never edit the generated file.
+  in the script's header and locked in `tools/fast_rational.py.lock`).
+  `uv run --locked tools/fast_rational.py --check` fails if the committed file differs from
+  the output, or the lock from the header; CI runs it. After changing the header's pins, run
+  `uv lock --script tools/fast_rational.py` and commit the lock. Never edit the generated
+  file.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,
