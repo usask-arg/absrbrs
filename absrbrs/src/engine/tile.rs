@@ -15,8 +15,10 @@ use crate::state::{
 
 /// The number of grid points in a tile (the last tile of each row may be shorter): each task
 /// of a call is one (condition, tile) pair. A constant, independent of the thread count, so the
-/// work decomposition is fixed; the results do not depend on it.
-pub const TILE: usize = 2048;
+/// work decomposition is fixed; the results do not depend on it. 8192 since phase 1d (2048
+/// before): fewer (line, tile) pairs, each with its line state and region ranges, made the
+/// single-threaded CO₂ benchmark about 15 % faster.
+pub const TILE: usize = 8192;
 
 /// The inputs shared by every task of one call.
 pub(super) struct Call<'a> {
@@ -290,9 +292,10 @@ impl LineByLine {
     }
 
     /// The combined task: σ, the N state directions `states` and the line parameters of
-    /// `layout` at the task's grid points, from one kernel triplet per point. Its slices of
-    /// `out`, of the state rows and of the line block are overwritten. σ and the state rows
-    /// equal those of [`jacobian_task`](Self::jacobian_task) bitwise.
+    /// `layout` at the task's grid points, from one kernel evaluation per point (the triplet, or
+    /// the rational form's parts). Its slices of `out`, of the state rows and of the line block
+    /// are overwritten. σ and the state rows equal those of
+    /// [`jacobian_task`](Self::jacobian_task) bitwise.
     pub(super) fn combined_task<const N: usize>(
         &self,
         call: &Call<'_>,
@@ -389,9 +392,9 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                |i, x, k| {
+                |i, x, point| {
                     for &(c, slice, offset) in &targets {
-                        lines[slice].values[offset + i] += c.term(x, k);
+                        lines[slice].values[offset + i] += c.term_at(x, point);
                     }
                 },
             );

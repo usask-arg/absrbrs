@@ -105,6 +105,7 @@ fn bench_regions(c: &mut Criterion) {
         ("weideman", 2.0, 0.5),
         ("taylor", 3.0, 1e-3),
         ("exp_cf5", 10.0, 1e-3),
+        ("cf5", 6.0, 1.0),
         ("cf4", 8.5, 0.5),
         ("cf3", 12.0, 1.0),
         ("cf2", 30.0, 1.0),

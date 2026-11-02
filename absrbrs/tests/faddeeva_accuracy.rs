@@ -211,7 +211,7 @@ fn kernel_value_equals_the_kernel_bitwise() {
     }
     let next =
         |v: f64, up: bool| f64::from_bits(if up { v.to_bits() + 1 } else { v.to_bits() - 1 });
-    for edge in [6.0, 8.0, 9.0, 15.0, 27.0, 50.0, 1750.0] {
+    for edge in [5.75, 6.0, 6.5, 9.0, 15.0, 27.0, 50.0, 1750.0, 1e50] {
         for y in [0.0, 1e-3, 0.01, next(0.01, true), 0.5, 3.0] {
             let x = (edge * edge - y * y).max(0.0).sqrt();
             for x in [next(x, false), x, next(x, true), next(edge, false), edge] {

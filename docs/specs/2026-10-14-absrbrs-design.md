@@ -9,9 +9,10 @@
 **Spec changes by phase.** Each phase records its changes to this spec, and the decisions that
 supersede it, in its follow-ups: `docs/plans/phase-0-followups.md`,
 `docs/plans/phase-1a-followups.md`, `docs/plans/phase-1b-followups.md`,
-`docs/plans/phase-1c-i-followups.md` (its "Spec changes (design §6)" section) and
-`docs/plans/phase-1c-ii-followups.md` (its "Spec changes (design §9)" section). Where they
-differ from the body below, the follow-ups win; the body is not edited.
+`docs/plans/phase-1c-i-followups.md` (its "Spec changes (design §6)" section),
+`docs/plans/phase-1c-ii-followups.md` (its "Spec changes (design §9)" section) and
+`docs/plans/phase-1d-followups.md` (its "Spec changes" section). Where they differ from the
+body below, the follow-ups win; the body is not edited.
 
 ## 1. Purpose
 

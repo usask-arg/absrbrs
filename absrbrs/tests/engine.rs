@@ -565,10 +565,10 @@ fn jacobian_arguments_are_checked() {
 }
 
 /// A call over several conditions gives, row for row, the results of one call per condition,
-/// bitwise (the grid spans two tiles).
+/// bitwise (the grid spans several tiles).
 #[test]
 fn a_multi_condition_jacobian_equals_per_condition_calls_bitwise() {
-    let grid = grid();
+    let grid = long_grid();
     let conditions = [
         AIR,
         Condition::new(230.0, 2e4, 0.4),
@@ -674,10 +674,10 @@ fn on_pool(
     (bits(&sigma), bits(&out), bits(&jac))
 }
 
-/// 20 000 points (10 tiles) from 985 to 1020 cm⁻¹.
+/// 80 000 points (about 9.8 tiles) from 985 to 1020 cm⁻¹.
 fn long_grid() -> Vec<f64> {
-    (0..20_000)
-        .map(|i| 985.0 + 35.0 * f64::from(i) / 19_999.0)
+    (0..80_000)
+        .map(|i| 985.0 + 35.0 * f64::from(i) / 79_999.0)
         .collect()
 }
 

@@ -32,6 +32,7 @@ cargo +1.85.0 check --workspace --lib   # the MSRV: rustup toolchain install 1.8
 cargo package -p absrbrs                # add --allow-dirty while changes are uncommitted
 uv run ruff check .
 uv run ruff format --check .
+uv run --locked tools/fast_rational.py --check
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
 uv run --directory reference python -m pytest
@@ -47,6 +48,19 @@ Wall-clock benchmarks of the Faddeeva kernels: `cargo bench -p absrbrs --bench f
 engine on the spec §10.1 workload, with the adjoint and the line-parameter rows (about 15
 minutes, on an idle machine): `cargo bench -p absrbrs --bench engine`; see
 `docs/plans/phase-1c-i-followups.md` and `docs/plans/phase-1c-ii-followups.md` for the protocol.
+
+The speed comparison with sasktran2's `LineAbsorber` on real HITRAN bands (spec §8.5) is
+`benchmarks/sasktran2_speed.py`. It reads your own HAPI tables (never committed) and runs
+sasktran2 only where it is installed, so CI does not run it:
+
+```bash
+uv run --locked python benchmarks/sasktran2_speed.py --hitran /path/to/hitran_lines \
+    --sasktran2-python /path/to/an/interpreter/with/sasktran2
+```
+
+The script's docstring describes the workloads and the protocol (fresh processes, the codes
+alternating, the load average recorded); `docs/plans/phase-1d-followups.md` has the last
+results.
 
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`
@@ -64,7 +78,8 @@ only to releases at least a week old.
 
 - `.github/workflows/ci.yml`, on every pull request and push to `main`:
   - lint: rustfmt, clippy, rustdoc, `cargo check` for the big-endian wheel target (s390x;
-    32-bit platforms are not supported), the crate package and its tests, ruff and actionlint;
+    32-bit platforms are not supported), the crate package and its tests, ruff and actionlint,
+    and the generated rational forms (`tools/fast_rational.py --check`);
   - the Rust tests on Linux, macOS and Windows, and `cargo check` of the libraries with Rust
     1.85.0 (the MSRV);
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
@@ -111,9 +126,16 @@ Without the variable it is skipped; CI never sets it.
 
 ## Generated data (`tools/`)
 
-Two uv scripts generate committed data; run them only to regenerate it, and commit the outputs
-together:
+Three uv scripts generate committed data; run them only to regenerate it, and commit the
+outputs together:
 
+- `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/fast/rational_coefficients.rs`,
+  the Fast tier's rational forms of the continued fraction (depths 0 to 5), with sympy (pinned
+  in the script's header and locked in `tools/fast_rational.py.lock`).
+  `uv run --locked tools/fast_rational.py --check` fails if the committed file differs from
+  the output, or the lock from the header; CI runs it. After changing the header's pins, run
+  `uv lock --script tools/fast_rational.py` and commit the lock. Never edit the generated
+  file.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,

@@ -734,10 +734,10 @@ fn pool(threads: usize) -> rayon::ThreadPool {
         .unwrap()
 }
 
-/// 20 000 points (10 tiles) from 985 to 1020 cm⁻¹.
+/// 80 000 points (about 9.8 tiles) from 985 to 1020 cm⁻¹.
 fn long_grid() -> Vec<f64> {
-    (0..20_000)
-        .map(|i| 985.0 + 35.0 * f64::from(i) / 19_999.0)
+    (0..80_000)
+        .map(|i| 985.0 + 35.0 * f64::from(i) / 79_999.0)
         .collect()
 }
 

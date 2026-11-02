@@ -43,19 +43,25 @@ const I: Complex64 = Complex64::new(0.0, 1.0);
 /// derivatives E′ and O′ with respect to Z², by the same Horner steps. `A` holds a_N, …, a₁,
 /// the coefficients of Z²³, …, Z⁰, so the odd powers are at the even indices. Returns
 /// (E, O, E′, O′). The value-only [`w`] ignores E′ and O′ (the compiler drops their chains,
-/// which do not feed E or O).
-#[inline]
+/// which do not feed E or O). The 11 steps are spelled out, and `halves` and [`w`] are
+/// `#[inline(always)]`: together they let the profile layer's loop over the grid points
+/// vectorise (phase 1d). As a loop, the compiler did not unroll the steps in the derivative's
+/// instantiation.
+#[inline(always)]
 fn halves(big_z: Complex64) -> (Complex64, Complex64, Complex64, Complex64) {
     let zz = big_z * big_z;
     let zero = Complex64::new(0.0, 0.0);
     let (mut e, mut de) = (Complex64::new(A[1], 0.0), zero);
     let (mut o, mut d_o) = (Complex64::new(A[0], 0.0), zero);
-    for j in (2..N).step_by(2) {
-        d_o = d_o * zz + o;
-        o = o * zz + A[j];
-        de = de * zz + e;
-        e = e * zz + A[j + 1];
+    macro_rules! steps {
+        ($($j:literal)*) => {$(
+            d_o = d_o * zz + o;
+            o = o * zz + A[$j];
+            de = de * zz + e;
+            e = e * zz + A[$j + 1];
+        )*};
     }
+    steps!(2 4 6 8 10 12 14 16 18 20 22);
     (e, o, de, d_o)
 }
 
@@ -63,7 +69,7 @@ fn halves(big_z: Complex64) -> (Complex64, Complex64, Complex64, Complex64) {
 /// (when `DERIVATIVE`; otherwise 0) its derivative. p and p′ use the even/odd split of
 /// [`halves`]: p′(Z) = O + 2Z (E′ + Z O′). The value is the same arithmetic in both
 /// instantiations, so it is bitwise equal.
-#[inline]
+#[inline(always)]
 pub(crate) fn w<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
     let inv = (L - I * z).inv();
     let big_z = (L + I * z) * inv;

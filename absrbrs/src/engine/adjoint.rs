@@ -1,7 +1,8 @@
 //! The adjoint (the phase 1c-ii design, §4): the vector–Jacobian product gᵀ ∂σ/∂θ for every
 //! field of every line and for the state at every condition, given g = ∂L/∂σ.
 //!
-//! For each (condition, line) the profile layer sums over the line's window, in grid order,
+//! For each (condition, line) the profile layer sums over the line's window, in grid order
+//! (on the Fast tier, region range by region range: `profile::adjoint_sums`),
 //! G₀ = Σ g K, G₁ = Σ g K_x, G₂ = Σ g x K_x and G₃ = Σ g K_y; then ∂L/∂θ = a G₀ + b G₁ + c G₂ +
 //! d G₃ for every θ, with the coefficients of the forward derivatives. Each window is summed in
 //! one piece (not tile by tile), so the result does not depend on the tiles, the thread count or
