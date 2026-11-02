@@ -430,7 +430,8 @@ mod tests {
         /// The region ranges give every point the value of point-by-point evaluation, bitwise.
         #[test]
         fn region_ranges_equal_pointwise_values((p, grid) in case()) {
-            let (mut ranged, mut pointwise) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
+            let n = grid.len();
+            let (mut ranged, mut pointwise) = (start(n, p.amplitude), start(n, p.amplitude));
             add_values(&grid, &p, Tier::Fast, &mut ranged);
             add_values_pointwise(&grid, &p, Tier::Fast, &mut pointwise);
             prop_assert_eq!(ranged, pointwise);
@@ -440,8 +441,8 @@ mod tests {
         #[test]
         fn region_ranges_equal_pointwise_derivatives((p, grid) in case()) {
             let n = grid.len();
-            let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
-            let (mut a1, mut b1, mut a2, mut b2) = (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+            let (mut o1, mut o2) = (start(n, p.amplitude), start(n, p.amplitude));
+            let (mut a1, mut b1, mut a2, mut b2) = (start(n, 1.0), start(n, -1.0), start(n, 1.0), start(n, -1.0));
             let coefficients = [
                 Coefficients::with(0.3, -1.7, 0.9, 2.2, p.y),
                 Coefficients::with(-1.0, -1.7, 0.9, 2.2, p.y),
@@ -469,6 +470,18 @@ mod tests {
                 row[i] = add_derivative(p, c, nu, Tier::Fast, row[i]);
             }
         }
+    }
+
+    /// A nonzero starting accumulator for the bitwise tests, so that a fused and an unfused
+    /// addition of a term differ: scale × m × 2⁻ᵉ at point i, with m in [1, 2) and e cycling
+    /// through 0 to 47, so that it is comparable to the terms somewhere on every grid.
+    fn start(n: usize, scale: f64) -> Vec<f64> {
+        (0..n)
+            .map(|i| {
+                let i = i as f64;
+                scale * (1.0 + (i * 0.618_033_988_749_895).fract()) * (-(i % 48.0)).exp2()
+            })
+            .collect()
     }
 
     /// The next double `n` ulps above (n > 0) or below (n < 0) a positive v.
@@ -545,14 +558,14 @@ mod tests {
                 Coefficients::with(-1.0, 0.4, -0.6, 1.1, y),
                 Coefficients::with(0.0, 1.0, 0.0, -0.5, y),
             ];
-            let (mut ranged, mut pointwise) = (vec![0.0; n], vec![0.0; n]);
+            let (mut ranged, mut pointwise) = (start(n, 1.0), start(n, 1.0));
             add_values(&grid, &p, Tier::Fast, &mut ranged);
             add_values_pointwise(&grid, &p, Tier::Fast, &mut pointwise);
             assert_eq!(bits(&ranged), bits(&pointwise), "values, y = {y:e}");
-            let (mut o1, mut o2) = (vec![0.0; n], vec![0.0; n]);
+            let (mut o1, mut o2) = (start(n, 1.0), start(n, 1.0));
             let (mut j1, mut j2) = (
-                [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
-                [vec![0.0; n], vec![0.0; n], vec![0.0; n]],
+                [start(n, 1.0), start(n, -1.0), start(n, 0.5)],
+                [start(n, 1.0), start(n, -1.0), start(n, 0.5)],
             );
             {
                 let [a, b, c] = &mut j1;

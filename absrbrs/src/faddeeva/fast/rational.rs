@@ -97,8 +97,8 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
-    /// s·A/B: K for s = C y. Every K of the Fast tier's rational regions, the kernel's and the
-    /// profile layer's (with s = amplitude × C y), is this product.
+    /// s·A/B: K for s = C y. Every K of the kernel in the Fast tier's rational regions (the
+    /// value-only and the full kernel's) is this product.
     #[inline(always)]
     pub(crate) fn scaled_k(&self, s: f64) -> f64 {
         s * self.a * self.inv

@@ -415,7 +415,8 @@ impl LineByLine {
 
     /// Cross sections, as [`cross_section`](Self::cross_section), with their derivatives with
     /// respect to the state directions and the line parameters of `derivatives`, in one pass
-    /// (one kernel triplet per point feeds both blocks):
+    /// (one kernel evaluation per point, the triplet or the rational form's parts, feeds both
+    /// blocks):
     ///
     /// - `state_jac`, row-major `[direction][condition][grid point]`, as in
     ///   [`cross_section_state_jacobian`](Self::cross_section_state_jacobian) (bitwise equal to

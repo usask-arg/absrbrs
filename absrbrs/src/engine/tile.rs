@@ -290,9 +290,10 @@ impl LineByLine {
     }
 
     /// The combined task: σ, the N state directions `states` and the line parameters of
-    /// `layout` at the task's grid points, from one kernel triplet per point. Its slices of
-    /// `out`, of the state rows and of the line block are overwritten. σ and the state rows
-    /// equal those of [`jacobian_task`](Self::jacobian_task) bitwise.
+    /// `layout` at the task's grid points, from one kernel evaluation per point (the triplet, or
+    /// the rational form's parts). Its slices of `out`, of the state rows and of the line block
+    /// are overwritten. σ and the state rows equal those of
+    /// [`jacobian_task`](Self::jacobian_task) bitwise.
     pub(super) fn combined_task<const N: usize>(
         &self,
         call: &Call<'_>,
