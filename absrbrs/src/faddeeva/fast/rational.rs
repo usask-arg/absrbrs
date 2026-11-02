@@ -54,7 +54,9 @@ fn horner_y(c: &[f64], t: f64) -> f64 {
 }
 
 impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Table<NA, NB, NX, NY> {
-    /// The form at y (y ≥ 0 with y·y finite): its polynomials in X.
+    /// The form at y, for y ≥ 0 within the depth's band (y < R[n − 1], R as in the band test;
+    /// for depth 0, |z| < 10⁵⁰): its polynomials in X. Above the band the high powers of Y can
+    /// overflow (depth 5's N_y for y above about 10¹⁴).
     #[inline(always)]
     pub(crate) fn at(&self, y: f64) -> Rational<NA, NB, NX, NY> {
         let yy = y * y;
@@ -155,8 +157,8 @@ mod tests {
 
     /// Every form equals the complex continued fraction of its depth (`cf::laplace_cf`) to
     /// rounding: K to 1e-14 of K, w to 1e-14 of |w| and w′ to 1e-14 of |w′|, on arcs of radius
-    /// 5.75 to 10⁴ at 33 angles (both signs of x, y = 0 and x = 0 included) and near the real
-    /// axis.
+    /// 5.75 to 10⁴ at 17 angles from 0 to π/2 for each sign of x (y = 0 included), at x = 0,
+    /// and near the real axis.
     #[test]
     fn forms_equal_the_continued_fraction() {
         let mut points = Vec::new();
@@ -170,6 +172,7 @@ mod tests {
                     (-r * theta.cos(), r * theta.sin()),
                 ]);
             }
+            points.push((0.0, r));
             for y in [1e-300, 1e-10, 1e-3] {
                 points.push((r, y));
             }

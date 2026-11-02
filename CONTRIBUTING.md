@@ -32,6 +32,7 @@ cargo +1.85.0 check --workspace --lib   # the MSRV: rustup toolchain install 1.8
 cargo package -p absrbrs                # add --allow-dirty while changes are uncommitted
 uv run ruff check .
 uv run ruff format --check .
+uv run tools/fast_rational.py --check
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
 uv run --directory reference python -m pytest
@@ -64,7 +65,8 @@ only to releases at least a week old.
 
 - `.github/workflows/ci.yml`, on every pull request and push to `main`:
   - lint: rustfmt, clippy, rustdoc, `cargo check` for the big-endian wheel target (s390x;
-    32-bit platforms are not supported), the crate package and its tests, ruff and actionlint;
+    32-bit platforms are not supported), the crate package and its tests, ruff and actionlint,
+    and the generated rational forms (`tools/fast_rational.py --check`);
   - the Rust tests on Linux, macOS and Windows, and `cargo check` of the libraries with Rust
     1.85.0 (the MSRV);
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
