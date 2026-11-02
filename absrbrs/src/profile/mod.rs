@@ -306,8 +306,11 @@ impl Coefficients {
 /// G₃ = Σ gᵢ K_y. The Accurate tier sums point by point in grid order, with the kernel
 /// triplets. The Fast tier sums each region range in grid order and adds the ranges' sums in
 /// grid order: outside Cf0 to Cf5 with the triplets, inside them with the parts of the rational
-/// form, the factors of `rational::scales` taken out of the range's sums (Σ gᵢ Aᵢ/Bᵢ,
-/// Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y, 2C y, 2C y and C).
+/// form, the factors C y, 2C y (`rational::scales`) and C taken out of the range's sums
+/// (Σ gᵢ Aᵢ/Bᵢ, Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y, 2C y,
+/// 2C y and C). The range's sums are accumulated with plain additions, not fused multiply-adds:
+/// a reduction accumulated with fma does not vectorise (phase 1d, Task 4 review: on aarch64 the
+/// loop's divisions then run one at a time, and the adjoint was 13 to 15 % slower).
 /// The sums depend on the window's grid points and weights only (not on the tiles).
 pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4] {
     let mut sums = [0.0; 4];
@@ -330,10 +333,10 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
                 for (&gi, &nu) in g.iter().zip(grid) {
                     let x = p.x(nu);
                     let q = r.parts(x);
-                    s[0] = fma(gi * q.a, q.inv, s[0]);
-                    s[1] = fma(gi, q.xn, s[1]);
-                    s[2] = fma(gi * x, q.xn, s[2]);
-                    s[3] = fma(gi, q.ny, s[3]);
+                    s[0] += gi * q.a * q.inv;
+                    s[1] += gi * q.xn;
+                    s[2] += gi * x * q.xn;
+                    s[3] += gi * q.ny;
                 }
                 let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
                 for j in 0..4 {

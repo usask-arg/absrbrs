@@ -180,7 +180,8 @@ fn w<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
 /// without per-point classification, on |x|. `region` is not one of Cf0 to Cf5: the profile
 /// layer evaluates those from the rational forms' parts (`with_rational!`), so the formulas
 /// here are those of the other regions only (Cf0 to Cf5 would get Weideman's, not bitwise the
-/// kernel's; the profile layer's bitwise tests against point-by-point evaluation guard it).
+/// kernel's: a debug assertion, on in the tests, and the profile layer's bitwise tests against
+/// point-by-point evaluation guard it).
 ///
 /// The loop is spelled out here and in [`triplets_in_region`] (the formulas are not): one
 /// loop shared by both, generic over the derivative, made the engine's O₂ values path 19%
@@ -191,6 +192,10 @@ pub(crate) fn values_in_region(
     xs: impl Iterator<Item = f64>,
     mut f: impl FnMut(usize, f64),
 ) {
+    debug_assert!(!matches!(
+        region,
+        Region::Cf0 | Region::Cf1 | Region::Cf2 | Region::Cf3 | Region::Cf4 | Region::Cf5
+    ));
     macro_rules! each {
         (|$a:ident| $w:expr) => {
             for (i, x) in xs.enumerate() {
@@ -218,6 +223,10 @@ pub(crate) fn triplets_in_region(
     xs: impl Iterator<Item = f64>,
     mut f: impl FnMut(usize, f64, Kernel),
 ) {
+    debug_assert!(!matches!(
+        region,
+        Region::Cf0 | Region::Cf1 | Region::Cf2 | Region::Cf3 | Region::Cf4 | Region::Cf5
+    ));
     macro_rules! each {
         (|$a:ident| $w:expr) => {
             for (i, x) in xs.enumerate() {

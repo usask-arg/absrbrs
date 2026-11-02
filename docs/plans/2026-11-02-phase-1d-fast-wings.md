@@ -2929,7 +2929,7 @@ Co-Authored-By: <the model that wrote it> <noreply@anthropic.com>"
 - Consumes: Task 3's profile layer (`fast_ranges`, `with_rational!`, `rational::scales`, `fma`).
 - Produces: `profile::adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4]`, signature unchanged; a private `add_triplet(sums: &mut [f64; 4], gi: f64, x: f64, k: Kernel)`.
 
-The adjoint sums each line's window in one piece (phase 1c-ii, decision 1). On the Fast tier it now sums each region range in grid order and adds the ranges' sums in grid order. In a rational range the factors, which are the same at every depth (C y for K, 2C y for K_x, C for K_y), come out of the range's sums: S₀ = Σ g·A/B, S₁ = Σ g·x Nₓ/B², S₂ = Σ g·x·x Nₓ/B², S₃ = Σ g·N_y/B² (each a fused multiply-add per point), then G₀ += C y·S₀, G₁ += 2C y·S₁, G₂ += 2C y·S₂, G₃ += C·S₃. Outside those ranges the sums are as before. The ranges depend on the window's grid points only, so the adjoint still does not depend on the tiles, the thread count, or the batch and chunk sizes; `line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall`, `line_blocks_and_the_adjoint_are_bitwise_identical_for_any_thread_count`, `the_gradient_of_a_line_is_that_of_the_line_alone`, the batch tests and the linearity test (8 g gives 8 × the gradient, bitwise: scaling by a power of two commutes with every rounding) keep passing unchanged. The adjoint was never bitwise equal to the forward blocks; its dot-product test against them (1e-12 of the term scale) is unchanged.
+The adjoint sums each line's window in one piece (phase 1c-ii, decision 1). On the Fast tier it now sums each region range in grid order and adds the ranges' sums in grid order. In a rational range the factors, which are the same at every depth (C y for K, 2C y for K_x, C for K_y), come out of the range's sums: S₀ = Σ g·A/B, S₁ = Σ g·x Nₓ/B², S₂ = Σ g·x·x Nₓ/B², S₃ = Σ g·N_y/B² (each a plain `+=` per point; the review of this task measured the alternative: a reduction accumulated with fused multiply-adds, `s = fma(…, …, s)`, does not vectorise, so the aarch64 build ran the loop's divisions one at a time (1 vector division in the adjoint instead of 14) and the adjoint was 13 to 15 % slower than before this task, which is why the adjoint uses `+=`; with it, 18 to 24 % faster than the fused version), then G₀ += C y·S₀, G₁ += 2C y·S₁, G₂ += 2C y·S₂, G₃ += C·S₃. Outside those ranges the sums are as before. The ranges depend on the window's grid points only, so the adjoint still does not depend on the tiles, the thread count, or the batch and chunk sizes; `line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall`, `line_blocks_and_the_adjoint_are_bitwise_identical_for_any_thread_count`, `the_gradient_of_a_line_is_that_of_the_line_alone`, the batch tests and the linearity test (8 g gives 8 × the gradient, bitwise: scaling by a power of two commutes with every rounding) keep passing unchanged. The adjoint was never bitwise equal to the forward blocks; its dot-product test against them (1e-12 of the term scale) is unchanged.
 
 The new proptest compares the sums with point-by-point sums of the kernel triplets, to 1e-13 of the sum of the terms' sizes. It passes before the change too (the old sums are its reference, exactly): it guards the refactor rather than failing first.
 
@@ -3025,8 +3025,11 @@ with
 /// G₃ = Σ gᵢ K_y. The Accurate tier sums point by point in grid order, with the kernel
 /// triplets. The Fast tier sums each region range in grid order and adds the ranges' sums in
 /// grid order: outside Cf0 to Cf5 with the triplets, inside them with the parts of the rational
-/// form, the factors of `rational::scales` taken out of the range's sums (Σ gᵢ Aᵢ/Bᵢ,
-/// Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y, 2C y, 2C y and C).
+/// form, the factors C y, 2C y (`rational::scales`) and C taken out of the range's sums
+/// (Σ gᵢ Aᵢ/Bᵢ, Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y, 2C y,
+/// 2C y and C). The range's sums are accumulated with plain additions, not fused multiply-adds:
+/// a reduction accumulated with fma does not vectorise (phase 1d, Task 4 review: on aarch64 the
+/// loop's divisions then run one at a time, and the adjoint was 13 to 15 % slower).
 /// The sums depend on the window's grid points and weights only (not on the tiles).
 pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4] {
     let mut sums = [0.0; 4];
@@ -3049,10 +3052,10 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
                 for (&gi, &nu) in g.iter().zip(grid) {
                     let x = p.x(nu);
                     let q = r.parts(x);
-                    s[0] = fma(gi * q.a, q.inv, s[0]);
-                    s[1] = fma(gi, q.xn, s[1]);
-                    s[2] = fma(gi * x, q.xn, s[2]);
-                    s[3] = fma(gi, q.ny, s[3]);
+                    s[0] += gi * q.a * q.inv;
+                    s[1] += gi * q.xn;
+                    s[2] += gi * x * q.xn;
+                    s[3] += gi * q.ny;
                 }
                 let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
                 for j in 0..4 {
@@ -3141,7 +3144,8 @@ git add absrbrs/src/profile/mod.rs absrbrs/src/engine/adjoint.rs
 git commit -m "profile: the adjoint sums the rational ranges with their factors taken out
 
 Each rational range sums g A/B, g x Nx/B^2, g x^2 Nx/B^2 and g Ny/B^2 with
-fused multiply-adds, then adds C y, 2 C y, 2 C y and C times them to the
+plain additions (a reduction accumulated with fma does not vectorise), then
+adds C y, 2 C y, 2 C y and C times them to the
 window's sums, in grid order. Still one piece per window: independent of
 tiles, threads, batches and chunks. Accurate tier bitwise unchanged.
 
@@ -3491,7 +3495,7 @@ In `absrbrs/src/profile/mod.rs`, replace
                 for (&gi, &nu) in g.iter().zip(grid) {
                     let x = p.x(nu);
                     let q = r.parts(x);
-                    s[0] = fma(gi * q.a, q.inv, s[0]);
+                    s[0] += gi * q.a * q.inv;
 ```
 
 with
@@ -3501,7 +3505,7 @@ with
                 for (&gi, &nu) in g.iter().zip(grid) {
                     let x = p.x_fast(nu);
                     let q = r.parts(x);
-                    s[0] = fma(gi * q.a, q.inv, s[0]);
+                    s[0] += gi * q.a * q.inv;
 ```
 
 In `absrbrs/src/profile/mod.rs`, replace
@@ -4439,7 +4443,8 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md` (and the decided composite
   fma(A C y·A(X), 1/B(X), σ[i]) instead of σ[i] + A·K, and each derivative a multiply-add
   chain on the form's parts with the coefficients folded into its factors (a C y, b 2C y,
   c 2C y, d C), the accumulator fused for the state rows and added after the chain for the line
-  parameters; the adjoint's G sums take the factors out of each rational range. The values are
+  parameters; the adjoint's G sums take the factors out of each rational range (summed with
+  plain additions: a reduction accumulated with fma does not vectorise). The values are
   those of A·K and a K + (b + c x) K_x + d K_y to the last bits, within the kernel's bounds.
 - **§6.4, x on the Fast tier** is fma(ν − ν₀, 1/σ_D, −Δ/σ_D); the Accurate tier keeps
   ((ν − ν₀) − Δ)/σ_D.
@@ -4453,7 +4458,11 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md` (and the decided composite
    lines' terms"; σ and the state rows keep every bitwise equality between the paths. The
    bitwise reference tests that used A × `kernel_value` or `Coefficients::term` with the kernel
    triplet use the profile layer's one-point functions instead (`add_value`, `add_derivative`,
-   `derivative_term`).
+   `derivative_term`). The adjoint's range sums are the exception (Task 4 review): a reduction
+   accumulated with fused multiply-adds does not vectorise (on aarch64 the rational loop's
+   divisions ran one at a time, and the adjoint was 13 to 15 % slower than before Task 4), so
+   the adjoint accumulates each range's sums with plain `+=` and multiplies the factors in
+   once per range (18 to 24 % faster than the fused accumulation, interleaved, load 5 to 6).
 2. **The Accurate tier keeps its x** (Task 5), so that it is bitwise unchanged on every
    platform: its kernel, its x and all its engine paths. Checked by a temporary fingerprint
    (the Accurate kernel, the Fast kernel outside the rational bands, and every Accurate engine
