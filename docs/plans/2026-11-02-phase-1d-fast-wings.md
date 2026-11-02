@@ -4531,6 +4531,12 @@ The adjoint against the forward derivatives in dot products: 1.4 × 10⁻¹⁵ o
 - **Re-measure on an idle machine**: every benchmark of this part ran under load, the 8-thread
   rows especially. With `TILE` = 8192 the CO₂ workload has 52 tasks (4 conditions × 13 tiles)
   for 8 threads; check its parallel efficiency then.
+- **Small grids lose parallelism at `TILE` = 8192**: one condition on 10⁴ points is now 2
+  tasks, so 8 threads reach only 1.22× of one, about 1.5× slower than at `TILE` = 2048
+  (measured under a load of about 7), and any single-condition call on ≤ 8192 points runs
+  serially. The results do not depend on the tiling, so a per-call tile size (with `TILE` as
+  its upper bound) is allowed. The parallel efficiency dropped too: the CO₂ Jacobian at 8
+  threads from 89 % to 82 % (under load), close to the 80 % floor.
 - **The rest of spec §8.5**: a scheduled job with pinned versions, the HAPI comparison, the
   sasktran2 derivative paths (through its `Atmosphere` API) and published results.
 - **Tile coverage of one test**: `a_unit_cotangent_picks_one_point_of_the_forward_derivatives`
@@ -4564,10 +4570,12 @@ with
   platform, and within the Fast tier's bounds everywhere; the Accurate tier is bitwise
   unchanged. Single-threaded, the engine benchmarks' values run 2.3× (O₂) and 4.8× (CO₂)
   faster, their state Jacobians 2.5× and 4.0×, their adjoints 1.9× and 2.6×.
-- `TILE` is 8192 (was 2048). Results do not depend on it.
 - `PartitionFunction` is implemented for `&P` and `Arc<P>` for every `P: PartitionFunction`
   (including `dyn PartitionFunction`), so `tips2021()` (a `&'static Tips2021`) can be passed
 ```
+
+The new `TILE` needs no Changed bullet: nothing is released yet, and Task 5's review already
+changed the Added entry of `absrbrs::engine` to "`absrbrs::TILE` = 8192 points".
 
 In `README.md`, replace
 

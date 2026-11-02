@@ -389,9 +389,9 @@ def test_to_scipy_without_scipy(monkeypatch):
 
 def test_num_threads_does_not_change_line_derivatives_or_the_gradient():
     lbl = LineByLine(lines())
-    kw = {**KW, "wavenumber": np.linspace(985.0, 1015.0, 9000), "temperature": [200.0, 250.0]}
+    kw = {**KW, "wavenumber": np.linspace(985.0, 1015.0, 20_000), "temperature": [200.0, 250.0]}
     params = [line_scale("gamma_air", lines=[0, 1, 2, 3]), line_param("nu", line=2)]
-    g = np.random.default_rng(5).uniform(-1.0, 1.0, (2, 9000))
+    g = np.random.default_rng(5).uniform(-1.0, 1.0, (2, 20_000))
     one = lbl.cross_section(**kw, line_derivatives=params, num_threads=1).line_jacobian
     grad_one = lbl.vjp(g, **kw, num_threads=1)
     for n in (2, 4):

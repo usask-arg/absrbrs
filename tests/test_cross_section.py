@@ -91,7 +91,7 @@ def test_derivatives_match_finite_differences():
 
 def test_num_threads_does_not_change_the_results():
     lbl = LineByLine(lines())
-    kw = dict(wavenumber=np.linspace(985.0, 1015.0, 9000), temperature=[200.0, 250.0, 296.0])
+    kw = dict(wavenumber=np.linspace(985.0, 1015.0, 20_000), temperature=[200.0, 250.0, 296.0])
     kw.update(pressure=1e4, vmr=0.5, derivatives=STATES)
     one = lbl.cross_section(**kw, num_threads=1)
     for n in (2, 4):

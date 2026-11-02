@@ -48,8 +48,10 @@ Accurate tier a worst value error of 6.5 × 10⁻¹¹, against 7.8 × 10⁻¹⁴
 
 The Fast tier forms the same x as one multiply-add, x = fma(ν − ν₀, 1/σ_D, −Δ/σ_D), fused
 where the platform has the instruction (see {doc}`faddeeva`): one rounding fewer in the
-loops, with the same exact ν − ν₀. Both forms are non-decreasing in ν, which the region
-ranges of the profile layer rely on.
+loops, with the same ν − ν₀, exact when ν and ν₀ are within a factor of two (as in every
+window of a line with ν₀ ≥ 2W) and correctly rounded otherwise. The error in x is then about
+ε(|x| + |Δ/σ_D|), with ε = 2⁻⁵³, far below the Fast tier's bound. Both forms are
+non-decreasing in ν, which the region ranges of the profile layer rely on.
 
 ## State derivatives
 

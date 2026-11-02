@@ -57,8 +57,9 @@ impl LineProfile {
     }
 
     /// x at `nu` as one multiply-add, fma(ν − ν₀, 1/σ_D, −shift/σ_D): the x of the Fast tier
-    /// (ν − ν₀ is exact for the grid points of a window; the compiler hoists −shift/σ_D out of
-    /// the loops). Non-decreasing in ν, as the region ranges need.
+    /// (ν − ν₀ is exact when ν and ν₀ are within a factor of two, as in every window of a line
+    /// with ν₀ ≥ 2W, and correctly rounded otherwise; the compiler hoists −shift/σ_D out of the
+    /// loops). Non-decreasing in ν, as the region ranges need.
     #[inline(always)]
     pub(crate) fn x_fast(&self, nu: f64) -> f64 {
         fma(
@@ -118,13 +119,20 @@ pub(crate) enum Point {
 }
 
 impl LineProfile {
-    /// `acc` plus this line's term of σ at a point: acc + A·K, or in the regions Cf0 to Cf5
-    /// fma(A C y·A(X), 1/B(X), acc), with A folded into the rational form's factor C y and the
-    /// addition fused with the last multiplication.
+    /// `acc` plus this line's term of σ where the kernel value is `k`: acc + A·k. Every path
+    /// adds σ's terms outside the regions Cf0 to Cf5 with this function.
+    #[inline(always)]
+    fn add_k(&self, k: f64, acc: f64) -> f64 {
+        acc + self.amplitude * k
+    }
+
+    /// `acc` plus this line's term of σ at a point: acc + A·K ([`add_k`](Self::add_k)), or in
+    /// the regions Cf0 to Cf5 fma(A C y·A(X), 1/B(X), acc), with A folded into the rational
+    /// form's factor C y and the addition fused with the last multiplication.
     #[inline(always)]
     fn add_value_at(&self, point: &Point, acc: f64) -> f64 {
         match point {
-            Point::Triplet(k) => acc + self.amplitude * k.k,
+            Point::Triplet(k) => self.add_k(k.k, acc),
             Point::Rational(parts) => {
                 let s = self.amplitude * scales(self.y + 0.0).0;
                 fma(s * parts.a, parts.inv, acc)
@@ -163,7 +171,7 @@ pub(crate) fn add_value(p: &LineProfile, nu: f64, tier: Tier, acc: f64) -> f64 {
             return p.add_value_at(&point, acc);
         }
     }
-    acc + p.amplitude * faddeeva::kernel_value(x, p.y, tier)
+    p.add_k(faddeeva::kernel_value(x, p.y, tier), acc)
 }
 
 /// `acc` plus this line's term of the state derivative with coefficients `c` at the grid point
@@ -191,8 +199,10 @@ pub(crate) fn derivative_term(p: &LineProfile, c: &Coefficients, nu: f64, tier: 
 /// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
 /// length: the line's window within a tile), as [`add_value`]. The Fast tier runs one loop per
 /// region range ([`fast_ranges`]); the Accurate tier runs point by point. Either way σ is
-/// bitwise that of [`add_values_and_derivatives`]: in the regions Cf0 to Cf5 each point is
-/// [`LineProfile::add_value_at`] (the loop still vectorises, its per-line factor hoisted).
+/// bitwise that of [`add_values_and_derivatives`], by construction: in the regions Cf0 to Cf5
+/// each point is [`LineProfile::add_value_at`] (the loop still vectorises, its per-line factor
+/// hoisted), elsewhere `LineProfile::add_k` with the value-only kernel, which is bitwise the
+/// triplet's K.
 pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
     if tier != Tier::Fast {
         return add_values_pointwise(grid, p, tier, out);
@@ -210,7 +220,7 @@ pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f
             },
             {
                 let xs = grid.iter().map(|&nu| p.x_fast(nu));
-                fast::values_in_region(region, y, xs, |i, k| out[i] += p.amplitude * k);
+                fast::values_in_region(region, y, xs, |i, k| out[i] = p.add_k(k, out[i]));
             }
         )
     });

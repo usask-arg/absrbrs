@@ -39,7 +39,7 @@ All notable changes to absrbrs are recorded here. The format follows
   state.
 - `absrbrs::engine`: `LineByLine`, `Options`, `Condition` and `State`; cross sections and their
   derivatives with respect to temperature, pressure and VMR on a wavenumber grid for many
-  conditions, on (condition, tile) tasks (`absrbrs::TILE` = 2048 points) that run on the
+  conditions, on (condition, tile) tasks (`absrbrs::TILE` = 8192 points) that run on the
   caller's rayon pool and give bitwise identical results for any thread count. rayon is a new
   dependency of the core and the binding.
 - `absrbrs::faddeeva::kernel_value`, the value-only Voigt kernel (bitwise equal to the full
