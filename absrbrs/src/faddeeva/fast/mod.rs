@@ -1,5 +1,10 @@
 //! The Fast tier (spec §6.3): the composite chosen in phase 0 (docs/plans/phase-0-followups.md).
 
+// The kernel does not use the rational forms yet.
+#[cfg_attr(not(test), allow(dead_code))]
+mod rational;
+#[cfg_attr(not(test), allow(dead_code))]
+mod rational_coefficients;
 mod taylor;
 mod weideman;
 
@@ -24,6 +29,23 @@ pub(crate) const R_CF2: f64 = 15.0;
 pub(crate) const R_HUMLICEK1: f64 = 50.0;
 /// Depth 0 (Lorentzian) for |z| ≥ R_LORENTZIAN.
 pub(crate) const R_LORENTZIAN: f64 = 1750.0;
+
+/// a·b + c: fused (one rounding) where the target has a fused multiply-add instruction (every
+/// aarch64 target, and x86-64 built with the `fma` target feature), a multiplication and an
+/// addition otherwise, where `f64::mul_add` would be a slow library call. The two kinds of
+/// target therefore give different last bits; on each, the results are deterministic.
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline(always)]
+pub(crate) fn fma(a: f64, b: f64, c: f64) -> f64 {
+    #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
+    {
+        a.mul_add(b, c)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_feature = "fma")))]
+    {
+        a * b + c
+    }
+}
 
 /// The regions of the composite, each named after its method.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

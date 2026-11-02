@@ -111,9 +111,13 @@ Without the variable it is skipped; CI never sets it.
 
 ## Generated data (`tools/`)
 
-Two uv scripts generate committed data; run them only to regenerate it, and commit the outputs
-together:
+Three uv scripts generate committed data; run them only to regenerate it, and commit the
+outputs together:
 
+- `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/fast/rational_coefficients.rs`,
+  the Fast tier's rational forms of the continued fraction (depths 0 to 5), with sympy (pinned
+  in the script's header). `uv run tools/fast_rational.py --check` fails if the committed file
+  differs from the output; CI runs it. Never edit the generated file.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,
