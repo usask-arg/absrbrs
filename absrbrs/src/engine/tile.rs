@@ -15,8 +15,10 @@ use crate::state::{
 
 /// The number of grid points in a tile (the last tile of each row may be shorter): each task
 /// of a call is one (condition, tile) pair. A constant, independent of the thread count, so the
-/// work decomposition is fixed; the results do not depend on it.
-pub const TILE: usize = 2048;
+/// work decomposition is fixed; the results do not depend on it. 8192 since phase 1d (2048
+/// before): fewer (line, tile) pairs, each with its line state and region ranges, made the
+/// single-threaded CO₂ benchmark about 15 % faster.
+pub const TILE: usize = 8192;
 
 /// The inputs shared by every task of one call.
 pub(super) struct Call<'a> {

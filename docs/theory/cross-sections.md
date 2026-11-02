@@ -46,6 +46,11 @@ is exact when ν and ν₀ are within a factor of two, so x keeps its relative a
 in the window. Against the Arb reference below, forming x as (ν − ν₀′)/σ_D instead gives the
 Accurate tier a worst value error of 6.5 × 10⁻¹¹, against 7.8 × 10⁻¹⁴ with this form.
 
+The Fast tier forms the same x as one multiply-add, x = fma(ν − ν₀, 1/σ_D, −Δ/σ_D), fused
+where the platform has the instruction (see {doc}`faddeeva`): one rounding fewer in the
+loops, with the same exact ν − ν₀. Both forms are non-decreasing in ν, which the region
+ranges of the profile layer rely on.
+
 ## State derivatives
 
 For each requested direction θ ∈ {T, p, VMR}, each line adds
@@ -144,7 +149,7 @@ designed, would make it depend on the tiles.
   function, or whose partition function does not cover 296 K.
 - **Per call**, ln(Q(296)/Q(T)) and d ln Q/dT are evaluated once per (condition, isotopologue),
   before any work starts; a temperature outside a table is an error.
-- **Tasks.** The grid is cut into tiles of `TILE` = 2048 points, a constant. Each task is one
+- **Tasks.** The grid is cut into tiles of `TILE` = 8192 points, a constant. Each task is one
   (condition, tile) pair: it finds its lines by binary search over the sorted ν₀ for
   [first point − W, last point + W], computes their line state itself, and adds their
   profiles, in sorted-ν₀ order, into its own slice of the outputs. A line whose window spans

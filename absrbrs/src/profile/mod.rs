@@ -1,6 +1,8 @@
 //! The profile layer (spec §6.4): one line's contribution over the grid points of its window,
-//! from its shape quantities q = (A, ν₀′, σ_D, y). The reduced offset is formed as
-//! x = ((ν − ν₀) − Δ)/σ_D with Δ = ν₀′ − ν₀ (see [`LineProfile::x`]), not as (ν − ν₀′)/σ_D.
+//! from its shape quantities q = (A, ν₀′, σ_D, y). The reduced offset is formed from ν − ν₀
+//! and Δ = ν₀′ − ν₀, not as (ν − ν₀′)/σ_D: x = ((ν − ν₀) − Δ)/σ_D on the Accurate tier
+//! ([`LineProfile::x`]), fma(ν − ν₀, 1/σ_D, −Δ/σ_D) on the Fast tier
+//! ([`LineProfile::x_fast`]).
 //!
 //! On the Fast tier, in the continued-fraction regions (Cf0 to Cf5, the line wings), the line's
 //! constants are folded into the rational forms of `faddeeva::fast::rational`, so that each
@@ -46,11 +48,34 @@ impl LineProfile {
         }
     }
 
-    /// x = ((ν − ν₀) − shift)/σ_D at the grid point `nu`. Every path computes x with this
-    /// function, so the values and the Jacobian see the same x.
+    /// x = ((ν − ν₀) − shift)/σ_D at the grid point `nu`: the x of the Accurate tier. Every path
+    /// of a tier computes x with one function ([`x_on`](Self::x_on)), so the values and the
+    /// Jacobians see the same x.
     #[inline]
     pub(crate) fn x(&self, nu: f64) -> f64 {
         ((nu - self.nu0) - self.shift) * self.inv_width
+    }
+
+    /// x at `nu` as one multiply-add, fma(ν − ν₀, 1/σ_D, −shift/σ_D): the x of the Fast tier
+    /// (ν − ν₀ is exact for the grid points of a window; the compiler hoists −shift/σ_D out of
+    /// the loops). Non-decreasing in ν, as the region ranges need.
+    #[inline(always)]
+    pub(crate) fn x_fast(&self, nu: f64) -> f64 {
+        fma(
+            nu - self.nu0,
+            self.inv_width,
+            -(self.shift * self.inv_width),
+        )
+    }
+
+    /// x at `nu` on `tier`: [`x_fast`](Self::x_fast) or [`x`](Self::x).
+    #[inline(always)]
+    pub(crate) fn x_on(&self, nu: f64, tier: Tier) -> f64 {
+        if tier == Tier::Fast {
+            self.x_fast(nu)
+        } else {
+            self.x(nu)
+        }
     }
 }
 
@@ -61,15 +86,15 @@ impl LineProfile {
 ///
 /// This relies on the classification being monotone in |x| at fixed y, and it is: `fast::region`
 /// compares x·x + y·y with each band edge, and IEEE multiplication and addition are monotone, so
-/// each edge is crossed once; and x = `LineProfile::x(ν)` is non-decreasing in ν (IEEE
-/// subtraction and multiplication by a positive 1/σ_D are monotone).
+/// each edge is crossed once; and x = `LineProfile::x_fast(ν)` is non-decreasing in ν (IEEE
+/// subtraction is monotone, and so is a multiply-add by a positive 1/σ_D, fused or not).
 /// `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at every edge.
 fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
     let region_at = |nu: f64| {
-        let x = p.x(nu);
+        let x = p.x_fast(nu);
         fast::region(if x < 0.0 { -x } else { x }, y)
     };
-    let centre = grid.partition_point(|&nu| p.x(nu) < 0.0);
+    let centre = grid.partition_point(|&nu| p.x_fast(nu) < 0.0);
     for side in [0..centre, centre..grid.len()] {
         let mut i = side.start;
         while i < side.end {
@@ -129,7 +154,7 @@ fn point(p: &LineProfile, x: f64, tier: Tier) -> Point {
 /// path computes there ([`LineProfile::add_value_at`]). Outside the regions Cf0 to Cf5 it uses
 /// the value-only kernel. The values path of the Accurate tier, and the tests' references.
 pub(crate) fn add_value(p: &LineProfile, nu: f64, tier: Tier, acc: f64) -> f64 {
-    let x = p.x(nu);
+    let x = p.x_on(nu, tier);
     if tier == Tier::Fast {
         let y = p.y + 0.0;
         let region = fast::region(if x < 0.0 { -x } else { x }, y);
@@ -151,7 +176,7 @@ pub(crate) fn add_derivative(
     tier: Tier,
     acc: f64,
 ) -> f64 {
-    let x = p.x(nu);
+    let x = p.x_on(nu, tier);
     c.add_term_at(x, &point(p, x, tier), acc)
 }
 
@@ -159,14 +184,15 @@ pub(crate) fn add_derivative(
 /// `nu`, one point at a time ([`Coefficients::term_at`]). The tests' references.
 #[cfg(test)]
 pub(crate) fn derivative_term(p: &LineProfile, c: &Coefficients, nu: f64, tier: Tier) -> f64 {
-    let x = p.x(nu);
+    let x = p.x_on(nu, tier);
     c.term_at(x, &point(p, x, tier))
 }
 
 /// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
 /// length: the line's window within a tile), as [`add_value`]. The Fast tier runs one loop per
 /// region range ([`fast_ranges`]); the Accurate tier runs point by point. Either way σ is
-/// bitwise that of [`add_values_and_derivatives`].
+/// bitwise that of [`add_values_and_derivatives`]: in the regions Cf0 to Cf5 each point is
+/// [`LineProfile::add_value_at`] (the loop still vectorises, its per-line factor hoisted).
 pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f64]) {
     if tier != Tier::Fast {
         return add_values_pointwise(grid, p, tier, out);
@@ -178,14 +204,12 @@ pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f
             region,
             y,
             |r| {
-                let s = p.amplitude * scales(y).0;
                 for (o, &nu) in out.iter_mut().zip(grid) {
-                    let parts = r.parts(p.x(nu));
-                    *o = fma(s * parts.a, parts.inv, *o);
+                    *o = p.add_value_at(&Point::Rational(r.parts(p.x_fast(nu))), *o);
                 }
             },
             {
-                let xs = grid.iter().map(|&nu| p.x(nu));
+                let xs = grid.iter().map(|&nu| p.x_fast(nu));
                 fast::values_in_region(region, y, xs, |i, k| out[i] += p.amplitude * k);
             }
         )
@@ -331,7 +355,7 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
             |r| {
                 let mut s = [0.0; 4];
                 for (&gi, &nu) in g.iter().zip(grid) {
-                    let x = p.x(nu);
+                    let x = p.x_fast(nu);
                     let q = r.parts(x);
                     s[0] += gi * q.a * q.inv;
                     s[1] += gi * q.xn;
@@ -344,7 +368,7 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
                 }
             },
             {
-                let xs = grid.iter().map(|&nu| p.x(nu));
+                let xs = grid.iter().map(|&nu| p.x_fast(nu));
                 fast::triplets_in_region(region, y, xs, |i, x, k| {
                     add_triplet(&mut sums, g[i], x, k)
                 });
@@ -404,7 +428,7 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
             y,
             |r| {
                 for (i, &nu) in grid.iter().enumerate() {
-                    let x = p.x(nu);
+                    let x = p.x_fast(nu);
                     let point = Point::Rational(r.parts(x));
                     out[i] = p.add_value_at(&point, out[i]);
                     for (row, c) in rows.iter_mut().zip(coefficients) {
@@ -414,7 +438,7 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
                 }
             },
             {
-                let xs = grid.iter().map(|&nu| p.x(nu));
+                let xs = grid.iter().map(|&nu| p.x_fast(nu));
                 fast::triplets_in_region(region, y, xs, |i, x, k| {
                     let point = Point::Triplet(k);
                     out[i] = p.add_value_at(&point, out[i]);
@@ -499,7 +523,7 @@ mod tests {
             let sums = adjoint_sums(&grid, &g, &p, Tier::Fast);
             let (mut expected, mut size) = ([0.0; 4], [0.0; 4]);
             for (&gi, &nu) in g.iter().zip(&grid) {
-                let x = p.x(nu);
+                let x = p.x_on(nu, Tier::Fast);
                 let k = faddeeva::kernel(x, p.y, Tier::Fast);
                 let terms = [gi * k.k, gi * k.k_x, gi * x * k.k_x, gi * k.k_y];
                 for (j, t) in terms.into_iter().enumerate() {

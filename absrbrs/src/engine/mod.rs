@@ -710,12 +710,12 @@ mod tests {
         .unwrap()
     }
 
-    /// 5 000 points from 980 to 1020 cm⁻¹, with a spacing that varies (so that the tiles
-    /// cover different widths).
+    /// 20 000 points (about 2.4 tiles) from 980 to 1020 cm⁻¹, with a spacing that varies (so
+    /// that the tiles cover different widths).
     fn grid() -> Vec<f64> {
-        (0..5000)
+        (0..20_000)
             .map(|i| {
-                let s = i as f64 / 4999.0;
+                let s = i as f64 / 19_999.0;
                 980.0 + 40.0 * (s + 0.05 * (std::f64::consts::PI * s).sin())
             })
             .collect()
