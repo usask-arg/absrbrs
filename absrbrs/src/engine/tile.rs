@@ -389,9 +389,9 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                |i, x, k| {
+                |i, x, point| {
                     for &(c, slice, offset) in &targets {
-                        lines[slice].values[offset + i] += c.term(x, k);
+                        lines[slice].values[offset + i] += c.term_at(x, point);
                     }
                 },
             );

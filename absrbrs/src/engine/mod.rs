@@ -671,7 +671,7 @@ mod tests {
     use crate::faddeeva;
     use crate::lines::LineColumns;
     use crate::partition::tips2021;
-    use crate::profile::{Coefficients, LineProfile};
+    use crate::profile::{self, Coefficients, LineProfile};
     use crate::state::{
         StateCondition, line_shape, line_shape_line_jacobian, line_shape_state_jacobian, line_shift,
     };
@@ -728,7 +728,7 @@ mod tests {
     ];
 
     /// σ at one point by a naive sum over every line, in sorted order, without tiles or line
-    /// selection.
+    /// selection, of each line's term there (`profile::add_value`).
     fn naive(lbl: &LineByLine, c: &Condition, nu: f64) -> f64 {
         let sc = StateCondition {
             temperature: c.temperature,
@@ -749,14 +749,15 @@ mod tests {
             let log_q_ratio = s.ln_q_ref - value.unwrap().q.ln();
             let q = line_shape(&sc, &line.params, &line.constants, log_q_ratio);
             let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
-            sigma += p.amplitude * faddeeva::kernel(p.x(nu), p.y, lbl.options.tier).k;
+            sigma = profile::add_value(&p, nu, lbl.options.tier, sigma);
         }
         sigma
     }
 
-    /// This checks bookkeeping (line selection, windows, tiling and summation order) against
-    /// a naive sum that uses the same per-term arithmetic, not physics: the values are checked
-    /// against Arb in Task 3 (the cross-section reference tests).
+    /// This checks bookkeeping (line selection, windows, tiling, the region ranges and
+    /// summation order) against a naive sum that uses the same per-term arithmetic
+    /// (`profile::add_value`), not physics: the values are checked against Arb in the
+    /// cross-section reference tests.
     #[test]
     fn values_equal_a_naive_sum_bitwise() {
         let grid = grid();
@@ -831,8 +832,6 @@ mod tests {
             };
             let (q, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
             let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
-            let x = p.x(nu);
-            let k = faddeeva::kernel(x, p.y, lbl.options.tier);
             for (j, entries) in resolved.iter().enumerate() {
                 let weights: Vec<(LineField, f64)> = entries
                     .iter()
@@ -841,7 +840,8 @@ mod tests {
                     .collect();
                 if !weights.is_empty() {
                     let dq = tile::combine(&dl, &weights);
-                    d[j] += Coefficients::new(&q, &dq).term(x, k);
+                    let c = Coefficients::new(&q, &dq);
+                    d[j] += profile::derivative_term(&p, &c, nu, lbl.options.tier);
                 }
             }
         }
@@ -849,9 +849,10 @@ mod tests {
     }
 
     /// The line block, made dense, equals a naive sum at every point bitwise, and is zero
-    /// outside the segments. The naive sum shares `resolve`, `combine`, `Coefficients::term`
-    /// and `line_shape_line_jacobian` with the code, so this checks the bookkeeping (segments,
-    /// tiles, the split of the block, the value indices, summation order), not those. The
+    /// outside the segments. The naive sum shares `resolve`, `combine`, the per-point terms
+    /// (`profile::derivative_term`) and `line_shape_line_jacobian` with the code, so this
+    /// checks the bookkeeping (segments, tiles, the split of the block, the value indices, the
+    /// region ranges, summation order), not those. The
     /// derivatives themselves are checked against Arb and finite differences in
     /// `tests/cross_section_reference.rs` and `tests/engine_lines.rs`.
     #[test]

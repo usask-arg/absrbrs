@@ -104,6 +104,7 @@ macro_rules! with_rational {
         }
     }};
 }
+pub(crate) use with_rational;
 
 /// The region of the composite at x + iy, for x ≥ 0 and y ≥ 0: the first matching row of the
 /// table in docs/theory/faddeeva.md. The near-axis strip is tested first; the |z| bands then
