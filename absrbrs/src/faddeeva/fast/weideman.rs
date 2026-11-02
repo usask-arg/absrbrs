@@ -43,9 +43,10 @@ const I: Complex64 = Complex64::new(0.0, 1.0);
 /// derivatives E′ and O′ with respect to Z², by the same Horner steps. `A` holds a_N, …, a₁,
 /// the coefficients of Z²³, …, Z⁰, so the odd powers are at the even indices. Returns
 /// (E, O, E′, O′). The value-only [`w`] ignores E′ and O′ (the compiler drops their chains,
-/// which do not feed E or O). The 11 steps are spelled out: as a loop, the compiler did not
-/// unroll them in the derivative's instantiation, which kept the profile layer's loop over the
-/// grid points from vectorising (phase 1d).
+/// which do not feed E or O). The 11 steps are spelled out, and `halves` and [`w`] are
+/// `#[inline(always)]`: together they let the profile layer's loop over the grid points
+/// vectorise (phase 1d). As a loop, the compiler did not unroll the steps in the derivative's
+/// instantiation.
 #[inline(always)]
 fn halves(big_z: Complex64) -> (Complex64, Complex64, Complex64, Complex64) {
     let zz = big_z * big_z;

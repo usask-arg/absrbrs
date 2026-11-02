@@ -23,8 +23,9 @@ pub(crate) const X_GAUSS_MAX: f64 = 27.0;
 /// (with `R[−1]` = R_HUGE). Each `R[n]`² is exact in f64, and [`region`] compares x·x + y·y
 /// with it.
 pub(crate) const R: [f64; 6] = [1750.0, 50.0, 15.0, 9.0, 6.5, 5.75];
-/// The |z| from which depth 0 is evaluated through `hypot` ([`Region::Lorentzian`]): the rational
-/// form's B² = (x² + y²)² would overflow near |z| = 10⁷⁷.
+/// The |z| from which depth 0 is evaluated through `hypot` ([`Region::Lorentzian`]): in the
+/// rational form, 1/B² underflows (the derivative loses precision) near |z| = 10⁷⁷, and X
+/// overflows near 10¹⁵⁴.
 pub(crate) const R_HUGE: f64 = 1e50;
 
 /// a·b + c: fused (one rounding) where the target has a fused multiply-add instruction (every
@@ -73,30 +74,30 @@ pub(crate) enum Region {
 /// or evaluates `$other` outside the regions `Cf0` to `Cf5`.
 macro_rules! with_rational {
     ($region:expr, $y:expr, |$r:ident| $body:expr, $other:expr) => {{
-        use $crate::faddeeva::fast as f;
+        use $crate::faddeeva::fast;
         match $region {
-            f::Region::Cf0 => {
-                let $r = f::DEPTH_0.at($y);
+            fast::Region::Cf0 => {
+                let $r = fast::DEPTH_0.at($y);
                 $body
             }
-            f::Region::Cf1 => {
-                let $r = f::DEPTH_1.at($y);
+            fast::Region::Cf1 => {
+                let $r = fast::DEPTH_1.at($y);
                 $body
             }
-            f::Region::Cf2 => {
-                let $r = f::DEPTH_2.at($y);
+            fast::Region::Cf2 => {
+                let $r = fast::DEPTH_2.at($y);
                 $body
             }
-            f::Region::Cf3 => {
-                let $r = f::DEPTH_3.at($y);
+            fast::Region::Cf3 => {
+                let $r = fast::DEPTH_3.at($y);
                 $body
             }
-            f::Region::Cf4 => {
-                let $r = f::DEPTH_4.at($y);
+            fast::Region::Cf4 => {
+                let $r = fast::DEPTH_4.at($y);
                 $body
             }
-            f::Region::Cf5 => {
-                let $r = f::DEPTH_5.at($y);
+            fast::Region::Cf5 => {
+                let $r = fast::DEPTH_5.at($y);
                 $body
             }
             _ => $other,

@@ -323,7 +323,7 @@ mod tests {
         let mut radii = R.to_vec();
         radii.push(R_HUGE);
         let mut ys = vec![0.0, -0.0, 5e-324, 1e-300, 1e-8, 0.005];
-        for e in [Y_NEAR_AXIS, R[1], R[2], R[3], R[4], R[5]] {
+        for &e in [Y_NEAR_AXIS].iter().chain(&radii) {
             ys.extend((-2..=2).map(|k| ulps(e, k)));
         }
         ys.extend((0..120).map(|i| 10f64.powf(-9.0 + 12.3 * f64::from(i) / 119.0)));

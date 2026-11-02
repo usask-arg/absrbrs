@@ -78,8 +78,9 @@ point too. `tools/fast_rational.py` derives the coefficients with sympy and writ
 `absrbrs/src/faddeeva/fast/rational_coefficients.rs`; unit tests check each form against the
 complex continued fraction (to 1e-14, rounding only) and, in its band, against Arb.
 
-Beyond |z| = 10⁵⁰ the depth-0 form would overflow (B² = |z|⁴), and the Lorentzian is computed
-from r = `hypot(x, y)` instead, finite up to |z| = f64::MAX.
+Beyond |z| = 10⁵⁰ the Lorentzian is computed from r = `hypot(x, y)` instead of the depth-0
+form, and is finite up to |z| = f64::MAX: in the form, 1/B² underflows (the derivative loses
+precision) near |z| = 10⁷⁷, and X overflows near 10¹⁵⁴.
 
 ### Fused multiply-add
 
