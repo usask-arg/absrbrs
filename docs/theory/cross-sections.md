@@ -77,17 +77,19 @@ bitwise.
 
 **Fused loops (Fast tier).** In the continued-fraction regions of the Fast tier (|z| ≥ 5.75
 outside the Taylor patches and the Gauss continued fraction, where most of a window's points
-lie), the kernel is a rational
-function of X = x² whose coefficients depend on y only ({doc}`faddeeva`, "Rational forms"),
-and the line's constants are folded into its factors once per line: A·C y for σ, and a·C y,
-b·2C y, c·2C y and d·C for each direction. Each grid point then costs the form's parts,
-A(X), 1/B(X), x Nₓ(X)/B² and N_y(X)/B², and a short chain of multiply-adds that ends in the
-accumulator:
+lie), the kernel is a rational function of X = x² whose coefficients depend on y only
+({doc}`faddeeva`, "Rational forms"), and the line's constants are folded into its factors once per line and range: A·C y into A's
+coefficients for σ, and a·C y, b·2C y, c·2C y and d·C for each direction. Each grid point then
+costs the form's parts, (A C y)·A(X), 1/B(X), k = A(X)/B(X), x Nₓ(X)/B² and x² Nₓ(X)/B² (k and
+the last two computed once for all directions) and N_y(X)/B², and a short chain of
+multiply-adds that ends in the accumulator:
 
-σ ← fma(A C y · A, 1/B, σ), ∂σ/∂θ ← fma(a C y · A, 1/B, fma(fma(c 2C y, x, b 2C y), x Nₓ/B²,
-fma(d C, N_y/B², ∂σ/∂θ))),
+σ ← fma((A C y)·A, 1/B, σ), ∂σ/∂θ ← fma(a C y, k, fma(c 2C y, x² Nₓ/B², fma(b 2C y, x Nₓ/B²,
+fma(d C, N_y/B², ∂σ/∂θ)))),
 
-fused where the platform has the instruction. The values path, the state Jacobian and the
+and for the pressure and VMR directions, where a = c = 0 exactly (neither A nor σ_D depends on
+them), the last two links only. The multiply-adds are fused where the platform has the
+instruction. The values path, the state Jacobian and the
 combined call evaluate every point with the same functions, so σ and the state rows still
 agree bitwise across them. A line parameter's term is the same chain without the accumulator,
 then added, so that an offset over several lines stays bitwise the sum of the single lines'

@@ -67,6 +67,7 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Table<N
             nx: self.nx.map(|c| horner_y(c, yy)),
             ny: self.ny.map(|c| horner_y(c, yy)),
             ai: self.ai.map(|c| horner_y(c, yy)),
+            sa: self.a.map(|c| horner_y(c, yy)),
             cy,
             c2y,
         }
@@ -82,18 +83,26 @@ pub(crate) struct Rational<const NA: usize, const NB: usize, const NX: usize, co
     nx: [f64; NX],
     ny: [f64; NY],
     ai: [f64; NA],
+    /// A's coefficients times a line's factor s ([`with_factor`](Self::with_factor)), or
+    /// times 1.
+    sa: [f64; NA],
     cy: f64,
     c2y: f64,
 }
 
-/// The parts of a form at one x: A(X), 1/B(X), x Nₓ(X)/B(X)² and N_y(X)/B(X)². With
-/// (cy, c2y) = [`scales`]`(y)`: K = cy·A·(1/B), K_x = c2y·(x Nₓ/B²) and K_y = C·(N_y/B²).
+/// The parts of a form at one x: 1/B(X), k = A(X)/B(X), x Nₓ(X)/B(X)², x² Nₓ(X)/B(X)² and
+/// N_y(X)/B(X)². With (cy, c2y) = [`scales`]`(y)`: K = cy·k, K_x = c2y·(x Nₓ/B²),
+/// x K_x = c2y·(x² Nₓ/B²) and K_y = C·(N_y/B²). k and x² Nₓ/B² are computed once per point, so
+/// that every row of the profile layer's chains is a multiply-add on them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Parts {
-    pub(crate) a: f64,
     pub(crate) inv: f64,
+    pub(crate) k: f64,
     pub(crate) xn: f64,
+    pub(crate) xxn: f64,
     pub(crate) ny: f64,
+    /// s·A(X) with the factor s of [`Rational::with_factor`].
+    pub(crate) sa: f64,
 }
 
 impl Parts {
@@ -101,23 +110,34 @@ impl Parts {
     /// value-only and the full kernel's) is this product.
     #[inline(always)]
     pub(crate) fn scaled_k(&self, s: f64) -> f64 {
-        s * self.a * self.inv
+        s * self.k
     }
 }
 
 impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rational<NA, NB, NX, NY> {
-    /// The parts at x. Where only A and 1/B are used, the compiler drops the rest.
+    /// The parts at x. Where only k is used, the compiler drops the rest.
     #[inline(always)]
     pub(crate) fn parts(&self, x: f64) -> Parts {
         let xx = x * x;
         let inv = 1.0 / horner(&self.b, xx);
         let inv2 = inv * inv;
+        let n = horner(&self.nx, xx) * inv2;
         Parts {
-            a: horner(&self.a, xx),
             inv,
-            xn: x * horner(&self.nx, xx) * inv2,
+            k: horner(&self.a, xx) * inv,
+            xn: x * n,
+            xxn: xx * n,
             ny: horner(&self.ny, xx) * inv2,
+            sa: horner(&self.sa, xx),
         }
+    }
+
+    /// The form with A's coefficients also multiplied by `s` (once per line and range), so that
+    /// s·A(X)/B(X) costs one multiplication less per point ([`Parts::sa`]).
+    #[inline(always)]
+    pub(crate) fn with_factor(mut self, s: f64) -> Self {
+        self.sa = self.sa.map(|c| s * c);
+        self
     }
 
     /// w and (when `DERIVATIVE`; otherwise 0) w′ = K_x − i K_y at x + iy. K is

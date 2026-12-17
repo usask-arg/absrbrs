@@ -119,6 +119,12 @@ pub(crate) enum Point {
 }
 
 impl LineProfile {
+    /// A C y: the line's factor of A(X)/B(X) in σ's term in the rational regions.
+    #[inline(always)]
+    fn factor(&self) -> f64 {
+        self.amplitude * scales(self.y + 0.0).0
+    }
+
     /// `acc` plus this line's term of σ where the kernel value is `k`: acc + A·k. Every path
     /// adds σ's terms outside the rational regions with this function.
     #[inline(always)]
@@ -127,16 +133,15 @@ impl LineProfile {
     }
 
     /// `acc` plus this line's term of σ at a point: acc + A·K ([`add_k`](Self::add_k)), or in
-    /// the rational regions fma(A C y·A(X), 1/B(X), acc), with A folded into the rational
-    /// form's factor C y and the addition fused with the last multiplication.
+    /// the rational regions fma((A C y)·A(X), 1/B(X), acc), with the line's factor A C y
+    /// ([`factor`](Self::factor)) folded into A's coefficients once per range
+    /// (`Rational::with_factor`) and the addition fused with the last multiplication. Every
+    /// path builds the point's parts from the form with that factor, so σ agrees bitwise.
     #[inline(always)]
     fn add_value_at(&self, point: &Point, acc: f64) -> f64 {
         match point {
             Point::Triplet(k) => self.add_k(k.k, acc),
-            Point::Rational(parts) => {
-                let s = self.amplitude * scales(self.y + 0.0).0;
-                fma(s * parts.a, parts.inv, acc)
-            }
+            Point::Rational(parts) => fma(parts.sa, parts.inv, acc),
         }
     }
 }
@@ -153,7 +158,7 @@ fn point(p: &LineProfile, x: f64, tier: Tier) -> Point {
     with_rational!(
         region,
         y,
-        |r| Point::Rational(r.parts(x)),
+        |r| Point::Rational(r.with_factor(p.factor()).parts(x)),
         Point::Triplet(faddeeva::kernel(x, p.y, tier))
     )
 }
@@ -166,8 +171,12 @@ pub(crate) fn add_value(p: &LineProfile, nu: f64, tier: Tier, acc: f64) -> f64 {
     if tier == Tier::Fast {
         let y = p.y + 0.0;
         let region = fast::region(if x < 0.0 { -x } else { x }, y);
-        if let Some(point) = with_rational!(region, y, |r| Some(Point::Rational(r.parts(x))), None)
-        {
+        if let Some(point) = with_rational!(
+            region,
+            y,
+            |r| Some(Point::Rational(r.with_factor(p.factor()).parts(x))),
+            None
+        ) {
             return p.add_value_at(&point, acc);
         }
     }
@@ -214,6 +223,7 @@ pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f
             region,
             y,
             |r| {
+                let r = r.with_factor(p.factor());
                 for (o, &nu) in out.iter_mut().zip(grid) {
                     *o = p.add_value_at(&Point::Rational(r.parts(p.x_fast(nu))), *o);
                 }
@@ -237,7 +247,8 @@ fn add_values_pointwise(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f6
 /// without the pedestal term): ∂σ/∂θ = a·K + (b + c·x)·K_x + d·K_y, with a = ∂A/∂θ,
 /// b = −A (∂ν₀′/∂θ)/σ_D, c = −A (∂σ_D/∂θ)/σ_D and d = A ∂y/∂θ; and the same folded into the
 /// factors of the rational forms at the line's y (`rational::scales`): a·C y, b·2C y, c·2C y
-/// and d·C.
+/// and d·C. `lean` marks a = c = 0 exactly (the pressure and VMR directions, where neither A
+/// nor σ_D depends on θ): the rational regions' chain then has two multiply-adds, not four.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Coefficients {
     a: f64,
@@ -245,6 +256,7 @@ pub(crate) struct Coefficients {
     c: f64,
     d: f64,
     folded: [f64; 4],
+    lean: bool,
 }
 
 impl Coefficients {
@@ -278,6 +290,7 @@ impl Coefficients {
             c,
             d,
             folded: [a * cy, b * c2y, c * c2y, d * FRAC_1_SQRT_PI],
+            lean: a == 0.0 && c == 0.0,
         }
     }
 
@@ -289,34 +302,38 @@ impl Coefficients {
 
     /// `acc` plus the line's ∂σ/∂θ at x at the point `point`: acc + [`term`](Self::term), or in
     /// the rational regions, with the folded coefficients and the parts of the rational form,
-    /// (a C y)·A·(1/B) + (b 2C y + c 2C y·x)·(x Nₓ/B²) + (d C)·(N_y/B²) + acc as a chain of fused
-    /// multiply-adds that starts from acc. The state rows (every path) use this.
+    /// (a C y)·(A/B) + (c 2C y)·(x² Nₓ/B²) + (b 2C y)·(x Nₓ/B²) + (d C)·(N_y/B²) + acc as a chain
+    /// of fused multiply-adds that starts from acc; for a `lean` direction (a = c = 0) the chain
+    /// has its last two links only. A row's chain depends on its own coefficients only, so it
+    /// does not depend on the other directions of the call. The state rows (every path) use
+    /// this.
     #[inline(always)]
     pub(crate) fn add_term_at(&self, x: f64, point: &Point, acc: f64) -> f64 {
         match point {
             Point::Triplet(k) => acc + self.term(x, *k),
             Point::Rational(p) => {
                 let [fa, fb, fc, fd] = self.folded;
-                fma(
-                    fa * p.a,
-                    p.inv,
-                    fma(fma(fc, x, fb), p.xn, fma(fd, p.ny, acc)),
-                )
+                let tail = fma(fb, p.xn, fma(fd, p.ny, acc));
+                if self.lean {
+                    tail
+                } else {
+                    fma(fa, p.k, fma(fc, p.xxn, tail))
+                }
             }
         }
     }
 
     /// The line's ∂σ/∂θ at x at the point `point`: [`term`](Self::term), or in the rational
-    /// regions the chain of [`add_term_at`](Self::add_term_at) without acc. The line parameters
-    /// (every path) add this term to their sums, so that the sum over the lines of an offset is
-    /// the sum of the single lines' terms.
+    /// regions the chain of [`add_term_at`](Self::add_term_at) (all four links) without acc.
+    /// The line parameters (every path) add this term to their sums, so that the sum over the
+    /// lines of an offset is the sum of the single lines' terms.
     #[inline(always)]
     pub(crate) fn term_at(&self, x: f64, point: &Point) -> f64 {
         match point {
             Point::Triplet(k) => self.term(x, *k),
             Point::Rational(p) => {
                 let [fa, fb, fc, fd] = self.folded;
-                fma(fa * p.a, p.inv, fma(fma(fc, x, fb), p.xn, fd * p.ny))
+                fma(fa, p.k, fma(fc, p.xxn, fma(fb, p.xn, fd * p.ny)))
             }
         }
     }
@@ -367,9 +384,9 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
                 for (&gi, &nu) in g.iter().zip(grid) {
                     let x = p.x_fast(nu);
                     let q = r.parts(x);
-                    s[0] += gi * q.a * q.inv;
+                    s[0] += gi * q.k;
                     s[1] += gi * q.xn;
-                    s[2] += gi * x * q.xn;
+                    s[2] += gi * q.xxn;
                     s[3] += gi * q.ny;
                 }
                 let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
@@ -437,6 +454,7 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
             region,
             y,
             |r| {
+                let r = r.with_factor(p.factor());
                 for (i, &nu) in grid.iter().enumerate() {
                     let x = p.x_fast(nu);
                     let point = Point::Rational(r.parts(x));
@@ -545,6 +563,38 @@ mod tests {
                 prop_assert!(
                     (sums[j] - expected[j]).abs() <= 1e-13 * size[j],
                     "G{}: {} vs {}", j, sums[j], expected[j]
+                );
+            }
+        }
+    }
+
+    /// A lean direction (a = c = 0: pressure, VMR) is the full chain with those zeros: its two
+    /// links give the four links' value to rounding (here exactly, since the dropped products
+    /// are exact zeros), and a row with a or c nonzero is not lean.
+    #[test]
+    fn lean_rows_equal_the_full_chain_with_zero_a_and_c() {
+        let y = 0.37;
+        let lean = Coefficients::with(0.0, -1.7, 0.0, 2.2, y);
+        let nearly = Coefficients::with(0.0, -1.7, 1e-300, 2.2, y);
+        assert!(lean.lean && !nearly.lean);
+        assert!(!Coefficients::with(1e-300, -1.7, 0.0, 2.2, y).lean);
+        let r = fast::DEPTH_1.at(y);
+        for x in [-300.0, -51.0, 60.0, 900.0, 1700.0] {
+            let point = Point::Rational(r.parts(x));
+            let Point::Rational(parts) = point else {
+                unreachable!()
+            };
+            let [fa, fb, fc, fd] = lean.folded;
+            for acc in [0.0, 1.0, -3e-3] {
+                let full = fma(
+                    fa,
+                    parts.k,
+                    fma(fc, parts.xxn, fma(fb, parts.xn, fma(fd, parts.ny, acc))),
+                );
+                assert_eq!(
+                    lean.add_term_at(x, &point, acc),
+                    full,
+                    "x = {x}, acc = {acc}"
                 );
             }
         }
