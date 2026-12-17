@@ -75,6 +75,8 @@ jobs:
           uv run --locked --only-group dev ruff format --check .
       - name: The generated rational forms are up to date
         run: uv run --locked tools/fast_rational.py --check
+      - name: The generated Taylor patches are up to date
+        run: uv run --locked tools/fast_taylor.py --check
       - name: Lint the workflows
         run: uvx --from actionlint-py==1.7.12.25 actionlint
 

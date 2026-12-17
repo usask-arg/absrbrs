@@ -39,7 +39,7 @@ Weideman's region). The first matching row wins:
 
 | Region | Method |
 |---|---|
-| y ≤ 0.01 and \|x\| < 6 | Taylor series in iy, order 3, with Dawson's integral |
+| y ≤ 0.01 and \|x\| < 6 | Taylor patches: complex Taylor polynomials of order 9 about the real axis |
 | y ≤ 0.01 and 6 ≤ \|x\| < 27 | exp(−z²) + continued fraction, depth 5 |
 | \|z\| ≥ 10⁵⁰ | continued fraction, depth 0 (Lorentzian), through `hypot` |
 | 1750 ≤ \|z\| < 10⁵⁰ | continued fraction, depth 0 (Lorentzian) |
@@ -55,8 +55,24 @@ monotone in |x| at fixed y, so along a line's window each band is one range of g
 each side of the centre (see {doc}`cross-sections`).
 
 Each method returns the derivative of its own formula, so values and derivatives are mutually
-consistent. In the Taylor region, which is not analytic in z, K_x and K_y are the formula's
-partial derivatives.
+consistent. Every method is analytic in z, so K_x = Re w′ and K_y = −Im w′ everywhere.
+
+### Taylor patches
+
+Near the real axis, for 0 ≤ x < 6 and y ≤ 0.01, w is a polynomial in z − xₖ about the patch
+centre xₖ = kh nearest to x, with h = 1/8 and k = 0, …, 48 (so w(0) = 1 exactly):
+
+w(z) ≈ Σₙ cₖ,ₙ (z − xₖ)ⁿ, n = 0, …, 9, with cₖ,ₙ = w⁽ⁿ⁾(xₖ)/n!,
+
+and w′ is the derivative of the same polynomial. The coefficients follow from
+w(x) = exp(−x²) + (2i/√π) F(x), where F is Dawson's integral, and from the recurrence
+w⁽ⁿ⁺¹⁾ = −2x w⁽ⁿ⁾ − 2n w⁽ⁿ⁻¹⁾. `tools/fast_taylor.py` computes them with mpmath at 60 digits and
+rounds each once to the nearest double; they are committed in
+`absrbrs/src/faddeeva/fast/taylor_coefficients.rs` (49 × 10 complex values, 7.8 KB). |z − xₖ| is
+at most about 0.063, so the truncation error is about 1.2 × 10⁻⁸ of K at worst, near x = 6
+on the axis. The error of w′ is about 10⁻¹² of |w′|. Phase 1d part 2 replaced the order-3 series in
+iy used here before. That series called `exp` and Dawson's integral at every point, and its
+derivative was not analytic in z.
 
 ### Rational forms
 

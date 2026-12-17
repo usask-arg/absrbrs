@@ -4,6 +4,7 @@
 pub(crate) mod rational;
 mod rational_coefficients;
 mod taylor;
+mod taylor_coefficients;
 mod weideman;
 
 use num_complex::Complex64;
@@ -13,9 +14,9 @@ pub(crate) use rational_coefficients::{DEPTH_0, DEPTH_1, DEPTH_2, DEPTH_3, DEPTH
 use super::cf::gauss_cf;
 use super::{FRAC_1_SQRT_PI, Kernel};
 
-/// Near-axis threshold: y ≤ Y_NEAR_AXIS selects the Gauss continued fraction or the Taylor series.
+/// Near-axis threshold: y ≤ Y_NEAR_AXIS selects the Gauss continued fraction or the Taylor patches.
 pub(crate) const Y_NEAR_AXIS: f64 = 0.01;
-/// Near the axis, the Taylor series for x < X_TAYLOR_GAUSS, the Gauss continued fraction above.
+/// Near the axis, the Taylor patches for x < X_TAYLOR_GAUSS, the Gauss continued fraction above.
 pub(crate) const X_TAYLOR_GAUSS: f64 = 6.0;
 /// Near the axis, the Gauss continued fraction for x < X_GAUSS_MAX.
 pub(crate) const X_GAUSS_MAX: f64 = 27.0;
@@ -49,8 +50,8 @@ pub(crate) fn fma(a: f64, b: f64, c: f64) -> f64 {
 pub(crate) enum Region {
     /// y ≤ Y_NEAR_AXIS and X_TAYLOR_GAUSS ≤ x < X_GAUSS_MAX: `gauss_cf(z, 5)`.
     GaussCf5,
-    /// y ≤ Y_NEAR_AXIS and x < X_TAYLOR_GAUSS: the order-3 Taylor series.
-    Taylor3,
+    /// y ≤ Y_NEAR_AXIS and x < X_TAYLOR_GAUSS: the Taylor patches of order 9.
+    Taylor,
     /// |z|² ≥ R_HUGE²: depth 0 through `hypot`, finite up to |z| = f64::MAX.
     Lorentzian,
     /// `R[0]` ≤ |z| < R_HUGE: depth 0 (the Lorentzian), rational in x².
@@ -114,7 +115,7 @@ pub(crate) use with_rational;
 pub(crate) fn region(x: f64, y: f64) -> Region {
     if y <= Y_NEAR_AXIS {
         if x < X_TAYLOR_GAUSS {
-            return Region::Taylor3;
+            return Region::Taylor;
         }
         if x < X_GAUSS_MAX {
             return Region::GaussCf5;
@@ -140,9 +141,7 @@ pub(crate) fn region(x: f64, y: f64) -> Region {
     }
 }
 
-/// w(z) and w′(z) for Re z ≥ 0 and Im z ≥ 0, by the method of [`region`]. In the Taylor region
-/// the series is not analytic in z, and the "w′" returned is K_x − iK_y of that formula: its
-/// imaginary part is −K_y, not ∂ Im w/∂x.
+/// w(z) and w′(z) for Re z ≥ 0 and Im z ≥ 0, by the method of [`region`].
 pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
     w::<true>(z)
 }
@@ -155,8 +154,7 @@ pub(crate) fn k(x: f64, y: f64) -> f64 {
 }
 
 /// w(z) and (when `DERIVATIVE`; otherwise 0) w′(z) for Re z ≥ 0 and Im z ≥ 0, by the method of
-/// [`region`]: the one implementation behind [`w_and_derivative`] and [`k`]. In the Taylor
-/// region the "w′" is K_x − iK_y of the series, as in [`w_and_derivative`].
+/// [`region`]: the one implementation behind [`w_and_derivative`] and [`k`].
 #[inline]
 fn w<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
     let (x, y) = (z.re, z.im);
@@ -167,7 +165,7 @@ fn w<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
         |r| r.w::<DERIVATIVE>(x),
         match region {
             Region::GaussCf5 => gauss_cf::<DERIVATIVE>(z, 5),
-            Region::Taylor3 => taylor::w::<DERIVATIVE>(x, y),
+            Region::Taylor => taylor::w::<DERIVATIVE>(x, y),
             Region::Lorentzian => lorentzian::<DERIVATIVE>(x, y, x.hypot(y)),
             _ => weideman::w::<DERIVATIVE>(z),
         }
@@ -207,7 +205,7 @@ pub(crate) fn values_in_region(
     }
     match region {
         Region::GaussCf5 => each!(|a| gauss_cf::<false>(Complex64::new(a, y), 5)),
-        Region::Taylor3 => each!(|a| taylor::w::<false>(a, y)),
+        Region::Taylor => each!(|a| taylor::w::<false>(a, y)),
         Region::Lorentzian => each!(|a| lorentzian::<false>(a, y, a.hypot(y))),
         _ => each!(|a| weideman::w::<false>(Complex64::new(a, y))),
     }
@@ -248,7 +246,7 @@ pub(crate) fn triplets_in_region(
     }
     match region {
         Region::GaussCf5 => each!(|a| gauss_cf::<true>(Complex64::new(a, y), 5)),
-        Region::Taylor3 => each!(|a| taylor::w::<true>(a, y)),
+        Region::Taylor => each!(|a| taylor::w::<true>(a, y)),
         Region::Lorentzian => each!(|a| lorentzian::<true>(a, y, a.hypot(y))),
         _ => each!(|a| weideman::w::<true>(Complex64::new(a, y))),
     }
@@ -309,8 +307,8 @@ mod tests {
             ((10.0, 5.0), Cf3),
             ((6.0, 5.5), Cf4),
             ((5.0, 3.2), Cf5),
-            ((2.0, 0.001), Taylor3),
-            ((5.9, 0.005), Taylor3),
+            ((2.0, 0.001), Taylor),
+            ((5.9, 0.005), Taylor),
             ((2.0, 1.0), Weideman24),
         ];
         // (below the edge, at the edge): points on both sides of every boundary.
@@ -321,7 +319,7 @@ mod tests {
             // The x thresholds of the strip.
             (
                 (down(X_TAYLOR_GAUSS), 0.0),
-                Taylor3,
+                Taylor,
                 (X_TAYLOR_GAUSS, 0.0),
                 GaussCf5,
             ),
@@ -329,11 +327,11 @@ mod tests {
             // The y threshold: (at the edge, above it) here, so the order is reversed.
             (
                 (2.0, Y_NEAR_AXIS),
-                Taylor3,
+                Taylor,
                 (2.0, up(Y_NEAR_AXIS)),
                 Weideman24,
             ),
-            ((5.9, Y_NEAR_AXIS), Taylor3, (5.9, up(Y_NEAR_AXIS)), Cf5),
+            ((5.9, Y_NEAR_AXIS), Taylor, (5.9, up(Y_NEAR_AXIS)), Cf5),
             ((10.0, Y_NEAR_AXIS), GaussCf5, (10.0, up(Y_NEAR_AXIS)), Cf3),
             ((7.0, Y_NEAR_AXIS), GaussCf5, (7.0, up(Y_NEAR_AXIS)), Cf4),
         ];

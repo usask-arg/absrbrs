@@ -33,6 +33,7 @@ cargo package -p absrbrs                # add --allow-dirty while changes are un
 uv run ruff check .
 uv run ruff format --check .
 uv run --locked tools/fast_rational.py --check
+uv run --locked tools/fast_taylor.py --check
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
 uv run --directory reference python -m pytest
@@ -79,7 +80,8 @@ only to releases at least a week old.
 - `.github/workflows/ci.yml`, on every pull request and push to `main`:
   - lint: rustfmt, clippy, rustdoc, `cargo check` for the big-endian wheel target (s390x;
     32-bit platforms are not supported), the crate package and its tests, ruff and actionlint,
-    and the generated rational forms (`tools/fast_rational.py --check`);
+    and the generated rational forms and Taylor patches (`tools/fast_rational.py --check`,
+    `tools/fast_taylor.py --check`);
   - the Rust tests on Linux, macOS and Windows, and `cargo check` of the libraries with Rust
     1.85.0 (the MSRV);
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
@@ -136,6 +138,10 @@ outputs together:
   the output, or the lock from the header; CI runs it. After changing the header's pins, run
   `uv lock --script tools/fast_rational.py` and commit the lock. Never edit the generated
   file.
+- `uv run tools/fast_taylor.py` writes `absrbrs/src/faddeeva/fast/taylor_coefficients.rs`, the
+  Fast tier's Taylor patches along the real axis, with mpmath (pinned in the script's header and
+  locked in `tools/fast_taylor.py.lock`). `--check`, the lock and CI work as for
+  `tools/fast_rational.py`.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,
