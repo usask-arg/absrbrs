@@ -140,6 +140,39 @@ fn band(x: f64, y: f64) -> Region {
     }
 }
 
+/// The values of |x| at which [`region`] changes along a line of constant y ≥ 0, in increasing
+/// order (at most 5 of the 7 slots are used): the near-axis strip's x edges where y is in the
+/// strip, and √(R² − y²) for each |z| edge R > y that is not inside the strip's regions. Each is
+/// the analytic edge, a hint only: the profile layer starts its search for the region's exact end
+/// there (`fast::region` itself decides).
+pub(crate) fn x_edges(y: f64) -> ([f64; 7], usize) {
+    let mut edges = [0.0; 7];
+    let mut n = 0;
+    let strip = y <= Y_NEAR_AXIS;
+    let gauss = y < Y_GAUSS;
+    let mut push = |e: f64| {
+        edges[n] = e;
+        n += 1;
+    };
+    if strip {
+        push(X_TAYLOR_GAUSS);
+    }
+    if gauss {
+        push(X_GAUSS_MAX);
+    }
+    for r in [R[3], R[2], R[1], R[0], R_HUGE] {
+        if y >= r {
+            continue;
+        }
+        let x = ((r - y) * (r + y)).sqrt();
+        if (strip && x < X_TAYLOR_GAUSS) || (gauss && x < X_GAUSS_MAX) {
+            continue;
+        }
+        push(x);
+    }
+    (edges, n)
+}
+
 /// w(z) and w′(z) for Re z ≥ 0 and Im z ≥ 0, by the method of [`region`].
 pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
     w::<true>(z)

@@ -81,30 +81,153 @@ impl LineProfile {
 }
 
 /// The ranges of `grid` (a line's window, in order) over which the Fast tier's region does not
-/// change, with `f(region, range)` called for each. The region depends on |x| for the line's
-/// y only, and |x| falls, then rises, along the window, so each region is one range on each
-/// side of the centre, found by binary search with the kernel's own classification.
+/// change, with `f(region, range)` called for each, in grid order ([`region_ranges`]).
+#[inline(always)]
+fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
+    let ranges = region_ranges(grid, p, y);
+    for &(region, start, end) in &ranges.items[..ranges.len] {
+        f(region, start..end);
+    }
+}
+
+/// The region ranges of a window: at most 6 on each side of the line centre (one per region the
+/// side crosses; `fast::x_edges` has at most 5 edges).
+struct Ranges {
+    items: [(Region, usize, usize); 12],
+    len: usize,
+}
+
+/// The region ranges of `grid` (a line's window, in order) for the line `p` at y. The region
+/// depends on |x| for the line's y only, and |x| falls, then rises, along the window, so each
+/// region is one range on each side of the centre. Each range's end is found from a guess, the
+/// grid index of the next region edge in |x| (`fast::x_edges`) on the window's mean spacing,
+/// by galloping from it ([`first_not`]) with the kernel's own classification of each point: the
+/// ranges are therefore exactly those of a binary search with that classification, whatever the
+/// guess (on a uniform grid the guess is usually exact, and costs two classifications).
 ///
 /// This relies on the classification being monotone in |x| at fixed y, and it is: `fast::region`
 /// compares x·x + y·y with each band edge, and IEEE multiplication and addition are monotone, so
 /// each edge is crossed once; and x = `LineProfile::x_fast(ν)` is non-decreasing in ν (IEEE
 /// subtraction is monotone, and so is a multiply-add by a positive 1/σ_D, fused or not).
-/// `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at every edge.
-fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, Range<usize>)) {
-    let region_at = |nu: f64| {
-        let x = p.x_fast(nu);
+/// `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at every edge, and
+/// `tests::galloping_ranges_equal_the_binary_search` checks the ranges against a binary search.
+///
+/// Out of line, so that the profile loops around its one call site are compiled on their own.
+#[inline(never)]
+fn region_ranges(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
+    let mut ranges = Ranges {
+        items: [(Region::Weideman24, 0, 0); 12],
+        len: 0,
+    };
+    let n = grid.len();
+    if n == 0 {
+        return ranges;
+    }
+    let region_at = |i: usize| {
+        let x = p.x_fast(grid[i]);
         fast::region(if x < 0.0 { -x } else { x }, y)
     };
-    let centre = grid.partition_point(|&nu| p.x_fast(nu) < 0.0);
-    for side in [0..centre, centre..grid.len()] {
-        let mut i = side.start;
-        while i < side.end {
-            let region = region_at(grid[i]);
-            let end = i + grid[i..side.end].partition_point(|&nu| region_at(nu) == region);
-            f(region, i..end);
-            i = end;
+    let (edges, n_edges) = fast::x_edges(y);
+    let edges = &edges[..n_edges];
+    // The index guess of the first grid point at or above ν, on the window's mean spacing.
+    let (first, spacing) = (
+        grid[0],
+        if n > 1 {
+            (grid[n - 1] - grid[0]) / (n - 1) as f64
+        } else {
+            1.0
+        },
+    );
+    let guess = |nu: f64| {
+        let i = ((nu - first) / spacing).ceil();
+        if i > 0.0 { (i as usize).min(n) } else { 0 }
+    };
+    let width = 1.0 / p.inv_width;
+    let centre_nu = p.nu0 + p.shift;
+    let left = |i: usize| p.x_fast(grid[i]) < 0.0;
+    let centre = if left(0) {
+        first_not(0, n, guess(centre_nu), left)
+    } else {
+        0
+    };
+    // Below the centre, |x| falls: a range ends where |x| drops below the largest edge ≤ |xᵢ|.
+    let mut i = 0;
+    while i < centre {
+        let region = region_at(i);
+        let x = -p.x_fast(grid[i]);
+        let end = match edges.iter().rev().find(|&&e| e <= x) {
+            Some(&e) => first_not(i, centre, guess(centre_nu - e * width), |j| {
+                region_at(j) == region
+            }),
+            None => centre,
+        };
+        ranges.items[ranges.len] = (region, i, end);
+        ranges.len += 1;
+        i = end;
+    }
+    // From the centre on, |x| rises: a range ends where |x| reaches the smallest edge > |xᵢ|.
+    while i < n {
+        let region = region_at(i);
+        let x = p.x_fast(grid[i]);
+        let end = match edges.iter().find(|&&e| e > x) {
+            Some(&e) => first_not(i, n, guess(centre_nu + e * width), |j| {
+                region_at(j) == region
+            }),
+            None => n,
+        };
+        ranges.items[ranges.len] = (region, i, end);
+        ranges.len += 1;
+        i = end;
+    }
+    ranges
+}
+
+/// The first index j in lo..hi with `holds(j)` false, or `hi`, given that `holds(lo)` is true and
+/// that `holds` is true then false over lo..hi: by galloping from the guess `g` (steps 1, 2,
+/// 4, … forward or backward, to bracket the change), then a binary search of the bracket.
+#[inline(always)]
+fn first_not(lo: usize, hi: usize, g: usize, holds: impl Fn(usize) -> bool) -> usize {
+    if lo >= hi {
+        return hi;
+    }
+    let g = g.clamp(lo + 1, hi);
+    // `t` holds, `f` does not (or is hi): the change is in t + 1..=f.
+    let (mut t, mut f) = (lo, hi);
+    if g < hi && holds(g) {
+        t = g;
+        let mut step = 1;
+        while t + step < hi {
+            if holds(t + step) {
+                t += step;
+                step *= 2;
+            } else {
+                f = t + step;
+                break;
+            }
+        }
+    } else {
+        f = g;
+        let mut step = 1;
+        while step < f - lo {
+            if holds(f - step) {
+                t = f - step;
+                break;
+            }
+            f -= step;
+            step *= 2;
         }
     }
+    // Binary search of t + 1..f (`holds` is true at t and false at f, or f = hi).
+    let (mut a, mut b) = (t + 1, f);
+    while a < b {
+        let m = a + (b - a) / 2;
+        if holds(m) {
+            a = m + 1;
+        } else {
+            b = m;
+        }
+    }
+    a
 }
 
 /// The kernel at one grid point of a line's window, in the form that the profile loops use there:
@@ -566,6 +689,106 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The ranges by binary search with the kernel's classification: the reference of
+    /// [`region_ranges`] (phase 1d part 1's `fast_ranges`).
+    fn ranges_by_bisection(grid: &[f64], p: &LineProfile, y: f64) -> Vec<(Region, usize, usize)> {
+        let region_at = |nu: f64| {
+            let x = p.x_fast(nu);
+            fast::region(if x < 0.0 { -x } else { x }, y)
+        };
+        let centre = grid.partition_point(|&nu| p.x_fast(nu) < 0.0);
+        let mut out = Vec::new();
+        for side in [0..centre, centre..grid.len()] {
+            let mut i = side.start;
+            while i < side.end {
+                let region = region_at(grid[i]);
+                let end = i + grid[i..side.end].partition_point(|&nu| region_at(nu) == region);
+                out.push((region, i, end));
+                i = end;
+            }
+        }
+        out
+    }
+
+    /// A window of `n` points from `lo` to `hi` (σ_D units about the centre), spaced uniformly,
+    /// geometrically from the centre outwards, or in clusters.
+    fn window(kind: u8, n: usize, lo: f64, hi: f64) -> Vec<f64> {
+        let t = |i: usize| {
+            if n > 1 {
+                i as f64 / (n - 1) as f64
+            } else {
+                0.0
+            }
+        };
+        let mut xs: Vec<f64> = match kind {
+            0 => (0..n).map(|i| lo + (hi - lo) * t(i)).collect(),
+            1 => (0..n)
+                .map(|i| {
+                    let s = 2.0 * t(i) - 1.0;
+                    s.signum() * s.abs().powi(3) * lo.abs().max(hi.abs())
+                })
+                .collect(),
+            _ => (0..n)
+                .map(|i| {
+                    lo + (hi - lo) * ((i / 7) as f64 / (n / 7 + 1) as f64 + 1e-4 * (i % 7) as f64)
+                })
+                .collect(),
+        };
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        xs
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        /// The galloping ranges are exactly those of the binary search: windows uniform,
+        /// geometric and clustered, of 1 to 3000 points, the centre inside, left of or right of
+        /// the window, y from 0 to 10⁴ (every region).
+        #[test]
+        fn galloping_ranges_equal_the_binary_search(
+            kind in 0u8..3,
+            n in 1usize..3000,
+            lo in -4000.0..100.0f64,
+            span in 1e-3..6000.0f64,
+            y in prop::option::weighted(0.85, -9.0..4.0f64),
+            width in -4.0..-1.0f64,
+            shift in -1e-3..1e-3f64,
+        ) {
+            let sigma = 10f64.powf(width);
+            let p = LineProfile {
+                nu0: 1000.0,
+                shift,
+                inv_width: 1.0 / sigma,
+                amplitude: 1.0,
+                y: y.map_or(0.0, |e| 10f64.powf(e)),
+            };
+            let grid: Vec<f64> =
+                window(kind, n, lo, lo + span).iter().map(|x| 1000.0 + x * sigma).collect();
+            let y = p.y + 0.0;
+            let ranges = region_ranges(&grid, &p, y);
+            let expected = ranges_by_bisection(&grid, &p, y);
+            prop_assert_eq!(ranges.items[..ranges.len].to_vec(), expected);
+        }
+    }
+
+    /// [`first_not`] finds the change from any guess, at every position of the change.
+    #[test]
+    fn first_not_finds_the_change_from_any_guess() {
+        for (lo, hi) in [(0, 1), (0, 2), (3, 4), (0, 37), (5, 300)] {
+            for change in lo + 1..=hi {
+                for g in 0..=hi + 3 {
+                    assert_eq!(
+                        first_not(lo, hi, g, |j| j < change),
+                        change,
+                        "{lo}..{hi}, change {change}, guess {g}"
+                    );
+                }
+            }
+        }
+        assert_eq!(first_not(4, 4, 0, |_| true), 4);
     }
 
     /// A lean direction (a = c = 0: pressure, VMR) is the full chain with those zeros: its two

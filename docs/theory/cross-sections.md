@@ -197,14 +197,17 @@ designed, would make it depend on the tiles.
 - The values path uses a **value-only kernel** (`faddeeva::kernel_value`), which skips w′. In
   every Fast-tier region it uses the full kernel's arithmetic for the value, so its K is
   bitwise equal to the full kernel's; on the Accurate tier it is Johnson's value without the
-  derivative. In the rational regions the values path uses only A(X) and 1/B(X) of the
-  form's parts, with the fused chain above.
+  derivative. In the rational regions the values path uses only (A C y)·A(X) and 1/B(X) of
+  the form's parts, with the fused chain above.
 - **Region ranges** (Fast tier). The Fast tier's region depends on |x| for the line's y only,
   and |x| falls, then rises, along a window. So each window splits into at most one range per
-  region on each side of the centre, found by binary search with the kernel's own
-  classification (x·x + y·y against the exact squares of the band edges, monotone in |x|),
-  and each range runs one formula in a loop without per-point classification. Each point gets
-  what point-by-point evaluation gives it, bitwise. The Accurate tier runs point by point.
+  region on each side of the centre. Each range's end is guessed from the analytic edge in |x|
+  (√(R² − y²), or an x edge of the near-axis strip) on the window's mean spacing, then found
+  exactly by galloping from the guess with the kernel's own classification (x·x + y·y against
+  the exact squares of the band edges, monotone in |x|). The ranges are therefore those of a
+  binary search, and on a uniform grid a range usually costs two classifications. Each range
+  runs one formula in a loop without per-point classification. Each point gets what
+  point-by-point evaluation gives it, bitwise. The Accurate tier runs point by point.
 
 ## Accuracy
 
