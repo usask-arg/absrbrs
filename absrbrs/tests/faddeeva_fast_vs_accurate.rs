@@ -63,7 +63,7 @@ fn down(v: f64) -> f64 {
 #[test]
 fn fast_tier_is_within_its_targets_at_every_boundary() {
     let mut points = Vec::new();
-    for r in [5.75, 6.5, 9.0, 15.0, 50.0, 1750.0f64] {
+    for r in [5.75, 15.0, 50.0, 1750.0f64] {
         for j in 0..=200 {
             let theta = std::f64::consts::FRAC_PI_2 * f64::from(j) / 200.0;
             for s in [1.0 - 1e-15, 1.0, 1.0 + 1e-15] {
@@ -71,19 +71,19 @@ fn fast_tier_is_within_its_targets_at_every_boundary() {
             }
         }
     }
-    for r in [5.75, 6.5, 9.0, 15.0, 50.0, 1750.0f64] {
-        for y in [1e-300, 1e-30, 1e-10, 1e-4, 0.01, up(0.01)] {
+    for r in [5.75, 15.0, 50.0, 1750.0f64] {
+        for y in [1e-300, 1e-30, 1e-10, down(1e-6), 1e-6, 1e-4, 0.01, up(0.01)] {
             points.extend([(down(r), y), (r, y)]);
         }
     }
     for x in [6.0, 27.0f64] {
-        for y in [0.0, 1e-30, 1e-10, 1e-4, 0.01, up(0.01)] {
+        for y in [0.0, 1e-30, 1e-10, down(1e-6), 1e-6, 1e-4, 0.01, up(0.01)] {
             points.extend([(down(x), y), (x, y)]);
         }
     }
     for i in 0..=600 {
         let x = f64::from(i) * 0.05;
-        points.extend([(x, 0.01), (x, up(0.01))]);
+        points.extend([(x, 0.01), (x, up(0.01)), (x, down(1e-6)), (x, 1e-6)]);
     }
     let mut worst = (0.0f64, 0.0f64);
     for (x, y) in points {

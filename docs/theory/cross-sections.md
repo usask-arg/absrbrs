@@ -76,7 +76,8 @@ which others were requested; the values of the Jacobian path equal those of the 
 bitwise.
 
 **Fused loops (Fast tier).** In the continued-fraction regions of the Fast tier (|z| ≥ 5.75
-outside the near-axis strip, where most of a window's points lie), the kernel is a rational
+outside the Taylor patches and the Gauss continued fraction, where most of a window's points
+lie), the kernel is a rational
 function of X = x² whose coefficients depend on y only ({doc}`faddeeva`, "Rational forms"),
 and the line's constants are folded into its factors once per line: A·C y for σ, and a·C y,
 b·2C y, c·2C y and d·C for each direction. Each grid point then costs the form's parts,

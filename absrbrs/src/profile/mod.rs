@@ -4,7 +4,7 @@
 //! ([`LineProfile::x`]), fma(ν − ν₀, 1/σ_D, −Δ/σ_D) on the Fast tier
 //! ([`LineProfile::x_fast`]).
 //!
-//! On the Fast tier, in the continued-fraction regions (Cf0 to Cf5, the line wings), the line's
+//! On the Fast tier, in the rational regions (Cf0, Cf1, Cf2 and Cf5: the line wings), the line's
 //! constants are folded into the rational forms of `faddeeva::fast::rational`, so that each
 //! grid point costs a short chain of multiply-adds on the form's parts: σ gets
 //! fma(A C y·A(X), 1/B(X), σ) ([`LineProfile::add_value_at`]), not σ + A × K, and the
@@ -107,9 +107,9 @@ fn fast_ranges(grid: &[f64], p: &LineProfile, y: f64, mut f: impl FnMut(Region, 
     }
 }
 
-/// The kernel at one grid point of a line's window, in the form that the profile loops use
-/// there: the parts of the rational form in the Fast tier's regions Cf0 to Cf5, the triplet
-/// (K, K_x, K_y) elsewhere and on the Accurate tier.
+/// The kernel at one grid point of a line's window, in the form that the profile loops use there:
+/// the parts of the rational form in the Fast tier's rational regions (Cf0, Cf1, Cf2, Cf5), the
+/// triplet (K, K_x, K_y) elsewhere and on the Accurate tier.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Point {
     /// The triplet, bitwise `faddeeva::kernel(x, y, tier)`.
@@ -120,14 +120,14 @@ pub(crate) enum Point {
 
 impl LineProfile {
     /// `acc` plus this line's term of σ where the kernel value is `k`: acc + A·k. Every path
-    /// adds σ's terms outside the regions Cf0 to Cf5 with this function.
+    /// adds σ's terms outside the rational regions with this function.
     #[inline(always)]
     fn add_k(&self, k: f64, acc: f64) -> f64 {
         acc + self.amplitude * k
     }
 
     /// `acc` plus this line's term of σ at a point: acc + A·K ([`add_k`](Self::add_k)), or in
-    /// the regions Cf0 to Cf5 fma(A C y·A(X), 1/B(X), acc), with A folded into the rational
+    /// the rational regions fma(A C y·A(X), 1/B(X), acc), with A folded into the rational
     /// form's factor C y and the addition fused with the last multiplication.
     #[inline(always)]
     fn add_value_at(&self, point: &Point, acc: f64) -> f64 {
@@ -159,7 +159,7 @@ fn point(p: &LineProfile, x: f64, tier: Tier) -> Point {
 }
 
 /// `acc` plus this line's term of σ at the grid point `nu`, one point at a time: what every
-/// path computes there ([`LineProfile::add_value_at`]). Outside the regions Cf0 to Cf5 it uses
+/// path computes there ([`LineProfile::add_value_at`]). Outside the rational regions it uses
 /// the value-only kernel. The values path of the Accurate tier, and the tests' references.
 pub(crate) fn add_value(p: &LineProfile, nu: f64, tier: Tier, acc: f64) -> f64 {
     let x = p.x_on(nu, tier);
@@ -199,7 +199,7 @@ pub(crate) fn derivative_term(p: &LineProfile, c: &Coefficients, nu: f64, tier: 
 /// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
 /// length: the line's window within a tile), as [`add_value`]. The Fast tier runs one loop per
 /// region range ([`fast_ranges`]); the Accurate tier runs point by point. Either way σ is
-/// bitwise that of [`add_values_and_derivatives`], by construction: in the regions Cf0 to Cf5
+/// bitwise that of [`add_values_and_derivatives`], by construction: in the rational regions
 /// each point is [`LineProfile::add_value_at`] (the loop still vectorises, its per-line factor
 /// hoisted), elsewhere `LineProfile::add_k` with the value-only kernel, which is bitwise the
 /// triplet's K.
@@ -288,7 +288,7 @@ impl Coefficients {
     }
 
     /// `acc` plus the line's ∂σ/∂θ at x at the point `point`: acc + [`term`](Self::term), or in
-    /// the regions Cf0 to Cf5, with the folded coefficients and the parts of the rational form,
+    /// the rational regions, with the folded coefficients and the parts of the rational form,
     /// (a C y)·A·(1/B) + (b 2C y + c 2C y·x)·(x Nₓ/B²) + (d C)·(N_y/B²) + acc as a chain of fused
     /// multiply-adds that starts from acc. The state rows (every path) use this.
     #[inline(always)]
@@ -306,8 +306,8 @@ impl Coefficients {
         }
     }
 
-    /// The line's ∂σ/∂θ at x at the point `point`: [`term`](Self::term), or in the regions Cf0
-    /// to Cf5 the chain of [`add_term_at`](Self::add_term_at) without acc. The line parameters
+    /// The line's ∂σ/∂θ at x at the point `point`: [`term`](Self::term), or in the rational
+    /// regions the chain of [`add_term_at`](Self::add_term_at) without acc. The line parameters
     /// (every path) add this term to their sums, so that the sum over the lines of an offset is
     /// the sum of the single lines' terms.
     #[inline(always)]
@@ -339,13 +339,13 @@ impl Coefficients {
 /// (spec §6.4; `g` has the length of `grid`): G₀ = Σ gᵢ K, G₁ = Σ gᵢ K_x, G₂ = Σ gᵢ xᵢ K_x and
 /// G₃ = Σ gᵢ K_y. The Accurate tier sums point by point in grid order, with the kernel
 /// triplets. The Fast tier sums each region range in grid order and adds the ranges' sums in
-/// grid order: outside Cf0 to Cf5 with the triplets, inside them with the parts of the rational
-/// form, the factors C y, 2C y (`rational::scales`) and C taken out of the range's sums
-/// (Σ gᵢ Aᵢ/Bᵢ, Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y, 2C y,
-/// 2C y and C). The range's sums are accumulated with plain additions, not fused multiply-adds:
-/// a reduction accumulated with fma does not vectorise (phase 1d, Task 4 review: on aarch64 the
-/// loop's divisions then run one at a time, and the adjoint was 13 to 15 % slower).
-/// The sums depend on the window's grid points and weights only (not on the tiles).
+/// grid order: outside the rational regions with the triplets, inside them with the parts of
+/// the rational form, the factors C y, 2C y (`rational::scales`) and C taken out of the range's
+/// sums (Σ gᵢ Aᵢ/Bᵢ, Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y,
+/// 2C y, 2C y and C). The range's sums are accumulated with plain additions, not fused
+/// multiply-adds: a reduction accumulated with fma does not vectorise (phase 1d, Task 4 review:
+/// on aarch64 the loop's divisions then run one at a time, and the adjoint was 13 to 15 %
+/// slower). The sums depend on the window's grid points and weights only (not on the tiles).
 pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4] {
     let mut sums = [0.0; 4];
     if tier != Tier::Fast {
@@ -606,11 +606,11 @@ mod tests {
     /// the values and for the derivatives.
     #[test]
     fn thresholds_are_monotone_and_ranges_bitwise_exact() {
-        use crate::faddeeva::fast::{R, R_HUGE, X_GAUSS_MAX, X_TAYLOR_GAUSS, Y_NEAR_AXIS};
+        use crate::faddeeva::fast::{R, R_HUGE, X_GAUSS_MAX, X_TAYLOR_GAUSS, Y_GAUSS, Y_NEAR_AXIS};
         let mut radii = R.to_vec();
         radii.push(R_HUGE);
         let mut ys = vec![0.0, -0.0, 5e-324, 1e-300, 1e-8, 0.005];
-        for &e in [Y_NEAR_AXIS].iter().chain(&radii) {
+        for &e in [Y_NEAR_AXIS, Y_GAUSS].iter().chain(&radii) {
             ys.extend((-2..=2).map(|k| ulps(e, k)));
         }
         ys.extend((0..120).map(|i| 10f64.powf(-9.0 + 12.3 * f64::from(i) / 119.0)));

@@ -132,7 +132,7 @@ Three uv scripts generate committed data; run them only to regenerate it, and co
 outputs together:
 
 - `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/fast/rational_coefficients.rs`,
-  the Fast tier's rational forms of the continued fraction (depths 0 to 5), with sympy (pinned
+  the Fast tier's rational forms of the continued fraction (depths 0, 1, 2 and 5), with sympy (pinned
   in the script's header and locked in `tools/fast_rational.py.lock`).
   `uv run --locked tools/fast_rational.py --check` fails if the committed file differs from
   the output, or the lock from the header; CI runs it. After changing the header's pins, run

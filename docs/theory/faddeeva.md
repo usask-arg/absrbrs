@@ -33,26 +33,32 @@ the derivative to a few 1e-13 for |z| ≥ 6, so they are consistent to that leve
 ## Fast tier
 
 A region-switched composite, chosen by measurement in phase 0
-({doc}`/validation/faddeeva-prototype`), with the continued-fraction bands of phase 1d
-(depth 4 extended down from |z| = 8 to 6.5, and a depth-5 band from 5.75 to 6.5, both taken from
-Weideman's region). The first matching row wins:
+({doc}`/validation/faddeeva-prototype`), with the continued-fraction bands of phase 1d. Part 1
+of phase 1d extended depth 4 down from |z| = 8 to 6.5 and added a depth-5 band from 5.75 to 6.5,
+both taken from Weideman's region. Part 2 merged depths 3 to 5 into one depth-5 band from 5.75
+to 15. It also confined the Gauss continued fraction, which calls `exp`, to y < 10⁻⁶, so the
+bands now also serve the near-axis strip above that. The first matching row wins:
 
 | Region | Method |
 |---|---|
 | y ≤ 0.01 and \|x\| < 6 | Taylor patches: complex Taylor polynomials of order 9 about the real axis |
-| y ≤ 0.01 and 6 ≤ \|x\| < 27 | exp(−z²) + continued fraction, depth 5 |
+| y < 10⁻⁶ and 6 ≤ \|x\| < 27 | exp(−z²) + continued fraction, depth 5 |
 | \|z\| ≥ 10⁵⁰ | continued fraction, depth 0 (Lorentzian), through `hypot` |
 | 1750 ≤ \|z\| < 10⁵⁰ | continued fraction, depth 0 (Lorentzian) |
 | 50 ≤ \|z\| < 1750 | continued fraction, depth 1 (Humlíček region I) |
 | 15 ≤ \|z\| < 50 | continued fraction, depth 2 |
-| 9 ≤ \|z\| < 15 | continued fraction, depth 3 |
-| 6.5 ≤ \|z\| < 9 | continued fraction, depth 4 |
-| 5.75 ≤ \|z\| < 6.5 | continued fraction, depth 5 |
+| 5.75 ≤ \|z\| < 15 | continued fraction, depth 5 |
 | otherwise | Weideman's rational approximation, 24 terms |
 
 The |z| bands are tested as x·x + y·y ≥ R², with each R² exact in f64: the comparison is
 monotone in |x| at fixed y, so along a line's window each band is one range of grid points on
 each side of the centre (see {doc}`cross-sections`).
+
+In the strip y ≤ 0.01, 6 ≤ |x| < 27, the bands lack w's exp(−x²) term, whose share of K grows as
+y falls. At x = 6 their value error reaches 5 × 10⁻⁷ (half the bound) near y = 4 × 10⁻⁸ and the
+bound near 1.5 × 10⁻⁸. The threshold y = 10⁻⁶ keeps a margin of more than 20, and a unit test
+scans the strip from y = 10⁻⁷. The worst error of the bands there is 4.75 × 10⁻⁷, at the depth-2
+edge |z| = 15, the same as off the strip.
 
 Each method returns the derivative of its own formula, so values and derivatives are mutually
 consistent. Every method is analytic in z, so K_x = Re w′ and K_y = −Im w′ everywhere.

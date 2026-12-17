@@ -12,7 +12,7 @@
     "exempt": 5243,
     "max_derivative_error": 4.897960786159643e-07,
     "max_value_error": 4.897960785604479e-07,
-    "points": 348050,
+    "points": 350224,
     "tier": "fast",
     "value_target": 1e-06
   },
@@ -29,7 +29,7 @@
     "exempt": 5243,
     "max_derivative_error": 8.821011155482334e-13,
     "max_value_error": 9.614515050289672e-14,
-    "points": 348050,
+    "points": 350224,
     "tier": "accurate",
     "value_target": 2e-13
   }

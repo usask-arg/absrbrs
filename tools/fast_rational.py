@@ -3,8 +3,8 @@
 # dependencies = ["sympy==1.14.0", "mpmath==1.3.0"]
 # ///
 """Generate absrbrs/src/faddeeva/fast/rational_coefficients.rs: the Laplace continued fraction
-of depth n = 0, ..., 5 as rational functions of X = x² whose coefficients are polynomials in
-Y = y² (docs/theory/faddeeva.md, "Rational forms").
+of depth n = 0, 1, 2 and 5 (the depths of the Fast tier's |z| bands) as rational functions of
+X = x² whose coefficients are polynomials in Y = y² (docs/theory/faddeeva.md, "Rational forms").
 
 The depth-n fraction is w = (i/√π) / (z − ½/(z − 1/(z − (3/2)/(z − ...)))), with the n
 coefficients k/2 (k = n, ..., 1) of `laplace_cf` in absrbrs/src/faddeeva/cf.rs. Written as
@@ -39,7 +39,7 @@ from fractions import Fraction
 
 import sympy
 
-DEPTHS = range(6)
+DEPTHS = (0, 1, 2, 5)
 OUT = (
     pathlib.Path(__file__).resolve().parents[1]
     / "absrbrs"
@@ -211,7 +211,7 @@ def main() -> int:
         print(f"{OUT}: up to date")
         return 0
     OUT.write_text(text, encoding="utf-8")
-    print(f"{OUT}: depths 0 to {DEPTHS[-1]}")
+    print(f"{OUT}: depths {', '.join(map(str, DEPTHS))}")
     return 0
 
 
