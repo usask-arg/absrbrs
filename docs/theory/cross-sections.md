@@ -178,16 +178,19 @@ designed, would make it depend on the tiles.
   function, or whose partition function does not cover 296 K.
 - **Per call**, ln(Q(296)/Q(T)) and d ln Q/dT are evaluated once per (condition, isotopologue),
   before any work starts; a temperature outside a table is an error.
-- **Tasks.** The grid is cut into tiles of `TILE` = 8192 points, a constant. Each task is one
-  (condition, tile) pair: it finds its lines by binary search over the sorted ν₀ for
-  [first point − W, last point + W], computes their line state itself, and adds their
-  profiles, in sorted-ν₀ order, into its own slice of the outputs. A line whose window spans
-  k tiles therefore has its state computed k times (the design estimated about 30 ns per
-  recomputation, against about 25 µs of kernel work per window; this was not measured
-  separately). The tasks run on the caller's rayon pool, or in order on the calling thread
-  without one.
+- **Tasks.** The grid is cut into tiles, chosen per call: about 16 tasks per thread of the
+  pool (⌈grid points × conditions / (16 × threads)⌉, rounded up to a multiple of 64), at
+  least 1024 and at most `TILE` = 8192 points; a serial call, or a pool of one thread, gets
+  `TILE`. Each task is one (condition, tile) pair: it finds its lines by binary search over
+  the sorted ν₀ for [first point − W, last point + W], computes their line state itself, and
+  adds their profiles, in sorted-ν₀ order, into its own slice of the outputs. A line whose
+  window spans k tiles therefore has its state computed k times (the design estimated about
+  30 ns per recomputation, against about 25 µs of kernel work per window; this was not
+  measured separately). The tasks run on the caller's rayon pool, or in order on the calling
+  thread without one.
 - **Parallelism comes from the tasks only.** A call with one condition on a grid of at most
-  `TILE` points is a single task and runs on one thread, whatever the pool.
+  1024 points is a single task and runs on one thread, whatever the pool; a grid of 10⁴
+  points has 10 tasks.
 - **Determinism.** Every grid point therefore sums the same terms in the same order whatever
   the tiling, the thread count and where the grid starts: the results are bitwise identical
   at 1, 2 or 8 threads, and for any slice of a grid.

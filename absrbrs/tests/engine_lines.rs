@@ -892,6 +892,39 @@ fn line_blocks_and_the_adjoint_are_bitwise_identical_for_any_thread_count() {
     }
 }
 
+/// Fixed tile sizes for the tiling tests: the smallest a call chooses, one that is not a power
+/// of two, the tile of phase 1c, and the largest.
+const TILES: [usize; 4] = [1024, 1344, 2048, TILE];
+
+/// The tile size changes the work decomposition only: each fixed size, serially and on 8
+/// threads, gives the bits of the size the calls choose, for the line block too.
+#[test]
+fn line_blocks_do_not_depend_on_the_tile_size() {
+    let grid = long_grid();
+    let g = cotangent(grid.len() * CONDITIONS.len());
+    for (list, params) in lists_and_params() {
+        for tier in [Tier::Fast, Tier::Accurate] {
+            let options = Options::default().with_tier(tier).with_cutoff(CUTOFF);
+            let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
+            let chosen = on_pool(&lbl, &params, &grid, &g, Some(&pool(8)));
+            for tile in TILES {
+                let lbl = LineByLine::new(&list, tips2021(), options)
+                    .unwrap()
+                    .with_tile_size(tile);
+                for (threads, pool) in [(0, None), (8, Some(pool(8)))] {
+                    let fixed = on_pool(&lbl, &params, &grid, &g, pool.as_ref());
+                    assert_eq!(
+                        fixed,
+                        chosen,
+                        "{} lines, {tier:?}, tile {tile}, {threads} threads",
+                        list.len()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The gradient of a line's fields does not depend on the other lines nor on the chunk of the
 /// adjoint it falls in: the list of 40 lines (chunks of 16) gives, for every line, the bits of
 /// the list of that line alone. (A mix-up of the chunks' line indices would show here, not in
@@ -931,7 +964,7 @@ fn the_gradient_of_a_line_is_that_of_the_line_alone() {
 }
 
 /// The tiles start at different grid points when the grid starts elsewhere. The line block
-/// keeps its value at every point bitwise; so does the adjoint for a cotangent that is zero
+/// keeps its value at every point bitwise, at every tile size of `TILES`; so does the adjoint for a cotangent that is zero
 /// outside the slice, since each line's window is summed in one piece, in grid order (adding
 /// the zeros changes no bit). The slices put the edges of two windows (lines 2 and 3) on tile
 /// boundaries, start and end inside windows, and hold a window or none.
@@ -957,18 +990,22 @@ fn line_blocks_and_the_adjoint_do_not_depend_on_where_the_tiles_fall() {
         assert!(line_jac.iter().all(|v| v.is_finite()), "{tier:?}");
         for (start, end) in slices {
             let slice = &grid[start..end];
-            let (_, _, sliced, layout) = jacobian(&lbl, slice, &CONDITIONS, &[], &params).unwrap();
-            assert!(layout.total_nnz() > 0, "{tier:?}, {start}..{end}");
-            assert!(sliced.iter().all(|v| v.is_finite()), "{tier:?}");
-            for c in 0..CONDITIONS.len() {
-                for j in 0..params.len() {
-                    let whole = dense(&full, &line_jac, j, c);
-                    let part = dense(&layout, &sliced, j, c);
-                    assert_eq!(
-                        bits(&part),
-                        bits(&whole[start..end]),
-                        "{tier:?}, {start}..{end}, c = {c}, j = {j}"
-                    );
+            for tile in TILES {
+                let tiled = calculator(Options::default().with_tier(tier)).with_tile_size(tile);
+                let (_, _, sliced, layout) =
+                    jacobian(&tiled, slice, &CONDITIONS, &[], &params).unwrap();
+                assert!(layout.total_nnz() > 0, "{tier:?}, {start}..{end}");
+                assert!(sliced.iter().all(|v| v.is_finite()), "{tier:?}");
+                for c in 0..CONDITIONS.len() {
+                    for j in 0..params.len() {
+                        let whole = dense(&full, &line_jac, j, c);
+                        let part = dense(&layout, &sliced, j, c);
+                        assert_eq!(
+                            bits(&part),
+                            bits(&whole[start..end]),
+                            "{tier:?}, tile {tile}, {start}..{end}, c = {c}, j = {j}"
+                        );
+                    }
                 }
             }
             let g_slice = cotangent(slice.len() * CONDITIONS.len());
