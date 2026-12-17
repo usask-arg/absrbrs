@@ -432,12 +432,23 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                |i, x, point| {
-                    for &(c, slice, offset) in &targets {
-                        lines[slice].values[offset + i] += c.term_at(x, point);
-                    }
-                },
+                each_target(&targets, &mut lines),
             );
+        }
+    }
+}
+
+/// The parameter terms of a line with several targets ((coefficients, slice of `lines`, offset
+/// of the window's first point in it)), added at each point. A loop over the targets inside the
+/// profile's loop over the points: that loop does not vectorise, and `tools/check_vectorised.py`
+/// expects so of the instantiations with this closure, which it finds by this function's name.
+fn each_target<'t>(
+    targets: &'t [(Coefficients, usize, usize)],
+    lines: &'t mut [LineSlice<'_>],
+) -> impl FnMut(usize, f64, &profile::Point) + 't {
+    move |i, x, point| {
+        for &(c, slice, offset) in targets {
+            lines[slice].values[offset + i] += c.term_at(x, point);
         }
     }
 }

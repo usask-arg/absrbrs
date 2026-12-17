@@ -16,7 +16,7 @@
 
 use std::ops::Range;
 
-use crate::faddeeva::fast::rational::{Parts, scales};
+use crate::faddeeva::fast::rational::{Parts, Rational, scales};
 use crate::faddeeva::fast::{self, Region, fma, with_rational};
 use crate::faddeeva::{self, FRAC_1_SQRT_PI, Kernel, Tier};
 use crate::state::LineShape;
@@ -345,12 +345,7 @@ pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f
         with_rational!(
             region,
             y,
-            |r| {
-                let r = r.with_factor(p.factor());
-                for (o, &nu) in out.iter_mut().zip(grid) {
-                    *o = p.add_value_at(&Point::Rational(r.parts(p.x_fast(nu))), *o);
-                }
-            },
+            |r| rational_values(&r.with_factor(p.factor()), p, grid, out),
             {
                 let xs = grid.iter().map(|&nu| p.x_fast(nu));
                 fast::values_in_region(region, y, xs, |i, k| out[i] = p.add_k(k, out[i]));
@@ -503,15 +498,7 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
             region,
             y,
             |r| {
-                let mut s = [0.0; 4];
-                for (&gi, &nu) in g.iter().zip(grid) {
-                    let x = p.x_fast(nu);
-                    let q = r.parts(x);
-                    s[0] += gi * q.k;
-                    s[1] += gi * q.xn;
-                    s[2] += gi * q.xxn;
-                    s[3] += gi * q.ny;
-                }
+                let s = rational_adjoint(&r, p, grid, g);
                 let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
                 for j in 0..4 {
                     sums[j] = fma(factors[j], s[j], sums[j]);
@@ -578,15 +565,8 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
             y,
             |r| {
                 let r = r.with_factor(p.factor());
-                for (i, &nu) in grid.iter().enumerate() {
-                    let x = p.x_fast(nu);
-                    let point = Point::Rational(r.parts(x));
-                    out[i] = p.add_value_at(&point, out[i]);
-                    for (row, c) in rows.iter_mut().zip(coefficients) {
-                        row[i] = c.add_term_at(x, &point, row[i]);
-                    }
-                    more(start + i, x, &point);
-                }
+                let more = |i, x, point: &Point| more(start + i, x, point);
+                rational_derivatives(&r, p, coefficients, grid, out, &mut rows, more);
             },
             {
                 let xs = grid.iter().map(|&nu| p.x_fast(nu));
@@ -601,6 +581,85 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
             }
         )
     });
+}
+
+/// The loops of the rational regions (Cf0 to Cf5), one function per path: the hot loops of the
+/// Fast tier. Inlined into their paths; built with `--cfg absrbrs_check_vectorised`, they are
+/// out of line instead, so that `tools/check_vectorised.py` finds each by name in that build and
+/// checks that it kept its packed divisions (nothing else notices when a change stops them
+/// vectorising: the results are the same). Out of line in every build they would cost 10 to
+/// 15 % on some paths (the values on x86-64, the Jacobians with FMA; i9-7920X).
+///
+/// [`add_values`]'s loop: adds s·A/B to `out[i]` at each `grid[i]` (`r` carries the line's
+/// factor s, [`Rational::with_factor`]).
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn rational_values<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    grid: &[f64],
+    out: &mut [f64],
+) {
+    for (o, &nu) in out.iter_mut().zip(grid) {
+        *o = p.add_value_at(&Point::Rational(r.parts(p.x_fast(nu))), *o);
+    }
+}
+
+/// [`adjoint_sums`]' loop: the sums over the points of `gᵢ` times k, x Nₓ/B², x² Nₓ/B² and
+/// N_y/B². Plain additions: a reduction accumulated with fused multiply-adds does not vectorise
+/// on aarch64 (phase 1d, Task 4 review). On x86-64 the loop does not vectorise either way
+/// (LLVM vectorises in-order floating-point reductions on aarch64 only).
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn rational_adjoint<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    grid: &[f64],
+    g: &[f64],
+) -> [f64; 4] {
+    let mut s = [0.0; 4];
+    for (&gi, &nu) in g.iter().zip(grid) {
+        let q = r.parts(p.x_fast(nu));
+        s[0] += gi * q.k;
+        s[1] += gi * q.xn;
+        s[2] += gi * q.xxn;
+        s[3] += gi * q.ny;
+    }
+    s
+}
+
+/// [`add_values_and_derivatives`]' loop: σ into `out`, each direction's term into its row of
+/// `rows`, then `more(i, xᵢ, point)` (every slice has the length of `grid`).
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn rational_derivatives<
+    const N: usize,
+    const NA: usize,
+    const NB: usize,
+    const NX: usize,
+    const NY: usize,
+>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    grid: &[f64],
+    out: &mut [f64],
+    rows: &mut [&mut [f64]; N],
+    mut more: impl FnMut(usize, f64, &Point),
+) {
+    // Every slice cut to the length n, so that the indexing below needs no check.
+    let n = grid.len();
+    let out = &mut out[..n];
+    let mut rows = rows.each_mut().map(|row| &mut row[..n]);
+    for (i, &nu) in grid.iter().enumerate() {
+        let x = p.x_fast(nu);
+        let point = Point::Rational(r.parts(x));
+        out[i] = p.add_value_at(&point, out[i]);
+        for (row, c) in rows.iter_mut().zip(coefficients) {
+            row[i] = c.add_term_at(x, &point, row[i]);
+        }
+        more(i, x, &point);
+    }
 }
 
 #[cfg(test)]

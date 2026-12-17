@@ -104,6 +104,40 @@ jobs:
       - name: Run the tests
         run: cargo test --workspace --locked -- --nocapture
 
+  vectorised:
+    name: Vectorised loops (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86-64
+            os: ubuntu-latest
+            rustflags: ""
+          - name: x86-64 +fma
+            os: ubuntu-latest
+            rustflags: "-C target-feature=+fma"
+          - name: aarch64
+            os: macos-latest
+            rustflags: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Disassembles the engine benchmark (release profile, fat LTO) and checks that the
+      # rational-region loops kept their packed divisions (CONTRIBUTING.md).
+      - name: Check the hot loops are vectorised
+        run: python3 tools/check_vectorised.py
+
   msrv:
     name: Rust 1.85.0 (MSRV)
     runs-on: ubuntu-latest
@@ -252,7 +286,7 @@ jobs:
   all-checks:
     name: All checks passed
     if: always()
-    needs: [lint, rust-test, msrv, python, docs, reference, validation]
+    needs: [lint, rust-test, vectorised, msrv, python, docs, reference, validation]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

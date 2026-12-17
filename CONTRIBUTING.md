@@ -34,6 +34,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run --locked tools/fast_rational.py --check
 uv run --locked tools/fast_taylor.py --check
+python3 tools/check_vectorised.py   # the hot loops keep their packed divisions (needs objdump)
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
 uv run --directory reference python -m pytest
@@ -84,6 +85,8 @@ only to releases at least a week old.
     `tools/fast_taylor.py --check`);
   - the Rust tests on Linux, macOS and Windows, and `cargo check` of the libraries with Rust
     1.85.0 (the MSRV);
+  - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, with and
+    without `+fma`, and on macOS aarch64;
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
     and on Linux also with Python 3.11 and the oldest supported numpy (1.26);
   - the strict documentation build and the type stubs;
@@ -100,6 +103,38 @@ only to releases at least a week old.
 - `.github/workflows/scheduled.yml`, every Monday: the Rust tests on Intel macOS, and a
   regeneration of every reference file on Linux and macOS that fails on any difference from
   the committed data.
+
+## Keeping the hot loops vectorised
+
+The Fast tier's time goes mostly into the loops of the rational regions (Cf0 to Cf5): a few
+multiply-adds and one division per point, which the compiler vectorises (two or four points per
+division). A change that stops one vectorising leaves every result bitwise the same and makes
+its path 40 to 100 % slower, so `tools/check_vectorised.py` checks the release build: it
+disassembles the engine benchmark and fails if an instantiation of one of the loops has no packed
+division (`divpd`/`vdivpd`, or `fdiv` on `.2d` vectors). The loops are the functions
+`rational_values`, `rational_derivatives` and `rational_adjoint` in `absrbrs/src/profile/mod.rs`:
+inlined into their paths, and out of line in the check's build (`--cfg
+absrbrs_check_vectorised`, which the script adds) so that each keeps its symbol. Two exceptions are
+expected and not checked: the line block's instances for a line with several parameter targets
+(`engine::tile::each_target`: a loop over the targets at each point), and the adjoint's loop on
+x86-64 (LLVM vectorises in-order floating-point reductions on aarch64 only).
+
+What phase 1d learned about keeping them vectorised:
+
+- **Fuse into per-point outputs, never into loop-carried reductions.** σ[i] = fma(a, b, σ[i])
+  vectorises; s = fma(gᵢ, kᵢ, s) summed over the points does not (on aarch64 the adjoint's
+  divisions then ran one at a time, 13 to 15 % slower). Reductions use plain `+=` and
+  multiply their factors in once per range.
+- **Keep range finding out of line.** `profile::region_ranges` is one non-generic
+  `#[inline(never)]` function; inlined, its searches and branches end up in the functions of
+  the loops around it.
+- **Keep one loop per region.** Each region range gets its own loop with its form fixed
+  (`fast::with_rational!`); a loop that picks the region or the form per point does not
+  vectorise.
+
+If the check fails after a change, compare the timing of the affected path (the engine
+benchmark) before and after, and restructure the loop. If a new loop is hot, give it a named
+function with the same two `cfg_attr` inline attributes and add it to `LOOPS` in the script.
 
 ## Reference data
 
