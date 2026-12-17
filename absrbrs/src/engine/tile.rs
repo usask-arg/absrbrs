@@ -385,6 +385,21 @@ impl LineByLine {
                 );
                 continue;
             }
+            if let [(c, slice, offset)] = targets[..] {
+                // One parameter term on this line (the common case): its slice directly, the
+                // same arithmetic as the loop below, without the loop over the targets.
+                let values = &mut lines[slice].values[offset..];
+                profile::add_values_and_derivatives(
+                    &grid[window.clone()],
+                    &p,
+                    &coefficients,
+                    self.options.tier,
+                    &mut out[window],
+                    &mut rows,
+                    |i, x, point| values[i] += c.term_at(x, point),
+                );
+                continue;
+            }
             profile::add_values_and_derivatives(
                 &grid[window.clone()],
                 &p,
