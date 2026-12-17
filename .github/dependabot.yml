@@ -8,6 +8,15 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # pyo3, numpy and pyo3-build-config move together, and with scatrs (design spec §9.3): a new
+    # minor version is a deliberate upgrade of all three, not a weekly bump.
+    ignore:
+      - dependency-name: pyo3
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: numpy
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: pyo3-build-config
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       cargo:
         patterns: ["*"]
