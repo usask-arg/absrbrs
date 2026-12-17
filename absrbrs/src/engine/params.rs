@@ -568,10 +568,11 @@ mod tests {
         columns.deltap_air = Some(vec![3e-5, f64::NAN]);
         let l = LineList::from_columns(columns).unwrap();
         let lbl = calculator(&l, 1.0, None);
-        for i in 0..2 {
+        assert_eq!(lbl.lines.len(), 2);
+        for (i, line) in lbl.lines.iter().enumerate() {
             for field in LineField::ALL {
                 assert_eq!(
-                    field_value(&lbl.lines[i].params, field),
+                    field_value(&line.params, field),
                     l.value(field, i),
                     "line {i}, {}",
                     field.name()
