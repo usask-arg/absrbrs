@@ -2,7 +2,9 @@
 
 Phase 1d, part 1 (a faster Fast tier) follows
 `docs/specs/2026-11-02-phase-1d-fast-wings-design.md`. This file records what was decided and
-measured while implementing it, and what moves to part 2.
+measured while implementing it, and what moves to part 2. Part 2 (a faster Fast-tier core)
+follows `docs/specs/2026-11-12-phase-1d-part2-design.md` and the plan
+`docs/plans/2026-12-17-phase-1d-part2-fast-core.md`; its records are in "Part 2" at the end.
 
 ## Benchmarks (`cargo bench -p absrbrs --bench engine`)
 
@@ -302,3 +304,261 @@ Measurements from the task reviews (shared machine, under load; not the engine r
   sasktran2" above): the maintainer's call.
 - **Pending confirmations**: the `THIRD_PARTY.md` rows of sympy with mpmath and of sasktran2
   (Decisions 6 and 7).
+
+## Part 2: a faster Fast-tier core
+
+Part 2 implements the seven items of its design (§2): Taylor patches of order 9 replace the
+order-3 series (`7ab4082`); the near-axis strip uses the |z| bands down to y = 10⁻⁶, and depths
+3 to 5 merge into one depth-5 band (`fc6f054`); leaner derivative chains (`e44c081`); region
+ranges by galloping from the analytic edges (`52ad377`); a direct path for a line with one
+parameter target (`55426d2`); a tile size chosen per call (`8330cbd`); and a CI check that the
+hot loops stay vectorised (`739c5b4`). Two items that these left open followed: the adjoint's
+rational loop vectorises on x86-64 (`dbc2200`), and so does the line block with several
+parameters or with state rows (`32af693`). Every figure below is from an Intel i9-7920X
+(Skylake-X, 12 cores, 24 threads; FMA, AVX2 and AVX-512), Ubuntu 22.04, a shared machine,
+2026-12-17 (the adjoint and the line block: 2026-12-21): **the first x86-64 measurements of the
+project.** Part 1's figures are an Apple M4 Pro's; aarch64 was not re-measured in part 2.
+
+### Benchmarks
+
+The engine benchmark's workloads (O₂ 10³ lines and 100 conditions, CO₂ 3 × 10⁴ lines and
+4 conditions, 10⁵ points, W = 25 cm⁻¹, Fast tier), timed by a scratch harness that runs the
+same calls as `benches/engine.rs` (best of 3 calls on 1 thread pinned to one core, best of 5 on
+8 threads pinned to 8 cores; best of 3 interleaved rounds of before and after; load 2.4 to 4.7,
+16:49 to 17:20). Before is `35a64e2` (part 1, merged); after is `739c5b4`, and for the adjoint
+`32af693` (one round, load 3.2 to 5.8). "Default" is the
+baseline x86-64 target (SSE2, no FMA: the gate's separate multiply-and-add arm, as the x86-64
+wheels are built); "+fma" is `RUSTFLAGS="-C target-feature=+fma"` (the fused arm, as aarch64).
+Every cell's bits were the same in all rounds.
+
+| Row | Default before | Default after | Change | +fma before | +fma after | Change |
+|---|---|---|---|---|---|---|
+| O₂ values, 1 thread | 3.333 s | 2.819 s | −15 % | 2.152 s | 1.436 s | −33 % |
+| O₂ Jacobian, 1 | 10.96 s | 10.52 s | −4 % | 5.690 s | 4.469 s | −21 % |
+| O₂ adjoint, 1 | 14.17 s | 9.890 s | −30 % | 12.92 s | 5.770 s | −55 % |
+| CO₂ values, 1 | 2.555 s | 2.318 s | −9 % | 1.822 s | 1.546 s | −15 % |
+| CO₂ Jacobian, 1 | 10.57 s | 9.907 s | −6 % | 4.800 s | 4.187 s | −13 % |
+| CO₂ adjoint, 1 | 12.59 s | 9.247 s | −27 % | 11.17 s | 5.754 s | −48 % |
+| O₂ values, 8 threads | 0.473 s | 0.362 s | −23 % | 0.292 s | 0.204 s | −30 % |
+| O₂ Jacobian, 8 | 1.566 s | 1.440 s | −8 % | 0.782 s | 0.622 s | −20 % |
+| O₂ adjoint, 8 | 1.977 s | 1.302 s | −34 % | 1.707 s | 0.771 s | −55 % |
+| CO₂ values, 8 | 0.383 s | 0.342 s | −11 % | 0.254 s | 0.224 s | −12 % |
+| CO₂ Jacobian, 8 | 1.547 s | 1.437 s | −7 % | 0.689 s | 0.615 s | −11 % |
+| CO₂ adjoint, 8 | 1.755 s | 1.207 s | −31 % | 1.525 s | 0.748 s | −51 % |
+
+- **The FMA arm is about twice as fast** as the default one on this machine (O₂ values 1.44
+  against 2.82 s, Jacobians 4.2 to 4.5 against 9.9 to 10.5 s): the default target has neither
+  fused multiply-adds nor more than two lanes.
+- **Jacobian ÷ values** (spec §10.2 as amended, ≤ 3.5): +fma 3.11 (O₂) and 2.71 (CO₂) on one
+  thread, 3.06 and 2.74 on 8: met. Default 3.73 and 4.27 on one thread, 3.98 and 4.20 on 8: not
+  met; without fusion every link of the derivative chains costs two operations.
+- **Parallel efficiency** on 8 threads (values, 1-thread time ÷ 8-thread time): +fma 7.05× (O₂)
+  and 6.89× (CO₂), default 7.79× and 6.77×, so 85 to 97 % (process CPU time ÷ wall time 7.6 to
+  8.0): above spec §10.2's 80 %, at a load of 2.4 to 4.7.
+- **The adjoint costs about as much as the state Jacobian** (default 9.9 and 9.2 s against 10.5
+  and 9.9 s; +fma 5.8 s against 4.5 and 4.2 s), for the gradient with respect to every line
+  field and the state. At `739c5b4` it cost about twice as much with FMA (9.7 and 9.2 s): its
+  rational loop was scalar (Decision 8).
+
+The line block (`32af693` against its parent `dbc2200`; 1 thread pinned, process CPU time, best of
+3 interleaved rounds of 2 calls, load 2 to 3; O₂ with 10 of the 100 conditions, CO₂ with one;
+the scales are over every line, the four those of S_ref, γ_air, n_air and δ_air):
+
+| Row | Default before | Default after | Change | +fma before | +fma after | Change |
+|---|---|---|---|---|---|---|
+| O₂, γ_air scale | 0.960 s | 0.918 s | −4 % | 0.360 s | 0.353 s | −2 % |
+| O₂, four scales | 3.618 s | 1.659 s | −54 % | 2.644 s | 0.835 s | −68 % |
+| O₂, state rows and one scale | 2.671 s | 1.380 s | −48 % | 1.864 s | 0.681 s | −63 % |
+| O₂, state rows and four scales (`jacobian_four_scales`) | 4.396 s | 1.941 s | −56 % | 3.114 s | 0.969 s | −69 % |
+| O₂, state rows and S_ref of five lines (`jacobian_s_ref_sparse`) | 2.121 s | 1.063 s | −50 % | 1.421 s | 0.458 s | −68 % |
+| CO₂, state rows and four scales | 11.90 s | 5.117 s | −57 % | 8.423 s | 2.563 s | −70 % |
+
+The other paths' code did not change speed (values, state Jacobian, adjoint: within 4 %). On 8
+threads the last three rows' CPU times fall by 50 to 69 % too. Five parameters on scattered
+lines now cost what the state Jacobian alone does (1.063 against 1.056 s, +fma 0.458 against
+0.456 s); before, they doubled or tripled it.
+
+Single-condition grids, 8 threads on 8 cores, +fma (Task 6, best of 3 rounds against
+`55426d2`): 10⁴ points, values 1.5 → 0.6 ms and Jacobian 4.6 → 1.4 ms; 2 × 10⁴ points, values
+1.6 → 0.7 ms, Jacobian 4.6 → 2.0 ms and the γ_air-scale line block 3.4 → 1.8 ms; within the
+design's 2 to 4.5×. One thread is unchanged (`TILE`).
+
+The tasks' own measurements (10 O₂ and 2 to 4 CO₂ conditions, 1 thread pinned, process CPU
+time, under the load noted; each against its parent): leaner chains, +fma Jacobians −9 %
+(load 8 to 20); galloping ranges, +fma values −6 % and CO₂ adjoint −11 % (load 44 to 50);
+the single-target line block, γ_air-scale row +fma 2.32 → 0.53 s and default 2.79 → 1.28 s
+(load 34 to 37).
+
+### The comparison with sasktran2 (`benchmarks/sasktran2_speed.py`)
+
+O₂ only: sasktran2's HAPI tables on this machine (`~/.local/share/sasktran2/database/
+hitran_lines`) hold O₂ and H₂O, not CO₂, and nothing is downloaded. Every O₂ line (29 793),
+2 × 10⁴ points, 51 levels, `--repeats 2 --calls 2`, two passes of each tree; sasktran2
+2026.11.0 (its PyPI wheel, the release of the local checkout at `85147f2`) with HAPI 1.3, in a
+scratch environment; absrbrs's extension built by `uv sync` (release profile) for the default
+target, and once more with `+fma` (a separate session of two passes, sasktran2 alternating with
+it again). Load 2.3 to 4.1. Each cell is the best of its passes; each ratio is against
+sasktran2 in the same session.
+
+| Threads | absrbrs before (`35a64e2`) | after | sasktran2 | after ÷ sasktran2 | after, +fma | sasktran2 | +fma ÷ sasktran2 |
+|---|---|---|---|---|---|---|---|
+| 1 | 0.175 s | 0.138 s | 0.108 s | 1.28 | 0.0766 s | 0.106 s | 0.72 |
+| 8 | 0.0277 s | 0.0227 s | 0.0283 s | 0.80 | 0.0153 s | 0.0274 s | 0.56 |
+
+- With the default target absrbrs is still 1.28× behind sasktran2 on one thread (on the M4 Pro,
+  part 1 ended 1.18× behind) and 1.25× ahead on 8; built with FMA it is 1.4× ahead on one
+  thread and 1.8× on 8.
+  The wheels' x86-64 target decides which of these users get ("Later phases" below).
+- `values_tp` (values with ∂σ/∂T and ∂σ/∂p) after: 0.427 s on one thread (0.464 s before),
+  0.203 s with +fma; 0.0726 s on 8 (0.0818 s), 0.0367 s with +fma.
+- The two codes' sums of σ agree to 6.1 × 10⁻⁶ relative, as in part 1; absrbrs before and after
+  to 6.3 × 10⁻¹⁰.
+- sasktran2's `Grid1DView::lower_bound` issue (part 1, above) is unchanged in 2026.11.0
+  (`rust/sasktran2-rs/src/interpolation/grid1d.rs:83` at `85147f2`).
+
+```bash
+uv run --locked python benchmarks/sasktran2_speed.py --hitran ~/.local/share/sasktran2/database/hitran_lines \
+    --sasktran2-python <venv with sasktran2[hapi]==2026.11.0>/bin/python --bands o2 \
+    --points 20000 --levels 51 --repeats 2 --calls 2
+```
+
+### Spec changes
+
+These amend `docs/specs/2026-10-14-absrbrs-design.md`, after part 1's above:
+
+- **§6.1, the derivative in the Taylor region.** The Fast tier's near-axis region (y ≤ 0.01,
+  x < 6) evaluates complex Taylor polynomials of w of order 9 about x_k = k/8, k = 0 to 48, and
+  w′ is the derivative of the same polynomial: analytic, so K_x = Re w′ and K_y = −Im w′ hold
+  there too (phase 0's note that the Taylor region's derivatives are the formula's partial
+  derivatives no longer applies).
+- **§6.3, the Fast composite.** In order: the near-axis strip (y ≤ 0.01) takes the Taylor
+  patches for x < 6, and the Gauss continued fraction (CF5) for y < 10⁻⁶ and 6 ≤ x < 27;
+  everywhere else the |z| bands, depth n for R[n] ≤ |z| < R[n − 1] with R = 1750, 50, 15, 5.75
+  (depths 0, 1, 2 and 5; depths 3 and 4 are gone), tested as x·x + y·y ≥ R²; Weideman's
+  24-term rational below |z| = 5.75 off the strip; depth 0 through `hypot` for |z| ≥ 10⁵⁰.
+- **§10.2, the derivative cost.** "values + 3 state derivatives ≤ 1.5 × values" becomes
+  **≤ 3.5 × values** (about 0.8 × values per extra direction), the operation-count floor being
+  about 3.3× (maintainer decision, 2026-11-12, part 2 design §3). Speed work targets absolute
+  time.
+
+### Decisions
+
+1. **Taylor patches centred on k/8** (Task 1), not on (k + ½)/8 as the design had: a centre at
+   x = 0 makes w(0) = 1 and Im w(0) = 0 exact, as the test of known values expects; the worst
+   distance to a centre is h/2 either way. The coefficients w⁽ⁿ⁾(x_k)/n! come from
+   `tools/fast_taylor.py` (mpmath 1.3.0 at 60 digits, rounded once), with a `--check` in the
+   lint job; mpmath was audited in part 1 (Decision 6), so no dependency is added.
+2. **Gauss + CF5 below y = 10⁻⁶ only** (Task 2). The bands lack w's exp(−x²) term, so at
+   x = 6 their value error grows as 1/y: 6.1 × 10⁻⁷ at y = 3 × 10⁻⁸, 1.6 × 10⁻⁶ at 10⁻⁸ (the
+   bound is crossed near 1.5 × 10⁻⁸, half of it near 4 × 10⁻⁸). The unit test
+   `strip_bands_have_a_margin_below_y_gauss` scans the strip from y = 10⁻⁷ to 0.01 against the
+   Accurate tier with phase 0's half-targets.
+3. **One depth-5 band for 5.75 ≤ |z| < 15** (Task 2): depths 3 and 4 add nothing the band's
+   accuracy needs (worst 1.5 × 10⁻⁷ on the committed grid), and fewer bands mean fewer ranges.
+   `tools/fast_rational.py` emits depths 0, 1, 2 and 5.
+4. **Lean rows by their own coefficients** (Task 3): a direction with a = c = 0 exactly
+   (pressure and VMR) keeps the last two links of the chain. Lean-ness is a property of the
+   row, so a row's arithmetic does not depend on the other directions of the call. The line's
+   factor A C y is folded into A's coefficients once per range (`Rational::with_factor`); a
+   variant without the folding measured about 3 % slower.
+5. **Ranges by galloping from the analytic edges** (Task 4): the guess is the grid index of
+   the next region edge in |x| on the window's mean spacing; the predicate is the kernel's own
+   classification, so the ranges are exactly the binary search's whatever the guess (a
+   proptest of 2000 cases checks it against the binary search, kept as the reference). Part 1's
+   analytic variant (its Decision 4) was slower; this one differs in guessing from the spacing
+   and galloping instead of binary-searching on x.
+6. **The tile size per call** (Task 6): about 16 tasks per thread, a multiple of 64 points,
+   between 1024 and `TILE` = 8192. One thread, or a serial call, keeps `TILE` for any grid (the
+   plan's formula would have cut small serial grids into tiles that only add per-tile costs).
+   CO₂ on 8 threads (4 conditions) now gets tiles of 3136 points: the same wall time, about 3 %
+   more CPU time from the extra (line, tile) pieces. The tests run every path at fixed sizes of
+   1024, 1344, 2048 and `TILE` through a hidden `LineByLine::with_tile_size`, bitwise against
+   the chosen size.
+7. **The vectorisation check looks at named loops, where they are inlined** (Task 7,
+   `32af693`). The plan's first form, packed divisions counted over each path's functions in
+   the release binary, was too blunt: a de-vectorised values loop removed 4 of the 25 packed
+   divisions under `add_values` and the check still passed. The rational-region loops are now
+   functions of their own, `#[inline(always)]` as before. The second form (`739c5b4`) built
+   them out of line (`--cfg absrbrs_check_vectorised`; in every build that would cost 10 to 15
+   % on the default target's values and the +fma Jacobians) and counted by symbol. It missed
+   that the copies inlined into `combined_task` with three state rows were scalar: out of line,
+   the compiler knows that the loop's arguments do not overlap; inlined there, it read the
+   line's constants again at every point. The present form counts per inlined copy, in the
+   ordinary release build with line tables, by the chain of inlined calls that `addr2line`
+   gives for each operation: 124 copies, none exempt. It also covers the loops that do not
+   divide (`block_update`, by their multiplications). It fails on the code of `dbc2200` (23
+   copies), on the line's constants read through references, and on two ways of writing
+   `block_update`'s loop that LLVM unrolled into scalar steps. macOS has no `addr2line` and
+   keeps the second form. LLVM's loop-vectorize remarks were tried too, and are not emitted
+   through rustc 1.100.
+8. **Two passes where one loop does not vectorise** (`dbc2200`, `32af693`). LLVM vectorises
+   in-order floating-point reductions on aarch64 only, so on x86-64 the adjoint writes its
+   terms into a buffer of 32 points and sums them in a second pass, in the same order; aarch64
+   keeps the one loop, which vectorises there. The line block's one loop does not vectorise
+   with several parameters (it loops over them at each point), nor with one parameter and two
+   or more state rows (too many outputs). There the points' rational parts go into a buffer of
+   32 points, and σ, each state row and each parameter read it in a loop of their own. Every
+   output gets the same terms in the same order, by the same functions, so both are bitwise
+   what they were. Where the one loop vectorises it stays, being up to 37 % faster (+fma): the
+   state Jacobian, and one parameter with at most one state row. Blocks of 16 to 256 points
+   were tried for the adjoint and 16 to 64 for the line block; 32 was the best or close to it.
+
+### Measured
+
+Kernel against Arb: the validation suite (350 224 points computed at run time,
+`docs/validation/data/faddeeva-accuracy.json`): Fast 4.9 × 10⁻⁷ for values and derivatives
+(at |z| = 1750, the depth-0 edge; the derivative was 1.8 × 10⁻⁶, in the Taylor region, before
+part 2); Accurate unchanged, 9.6 × 10⁻¹⁴ and 8.8 × 10⁻¹³. The Taylor patches against the
+Accurate tier over every patch: K 1.17 × 10⁻⁸ (on the axis near x = 6, the truncation) and w′
+1.23 × 10⁻¹², in both arms of the fused multiply-add; neighbouring patches agree at their
+common edge. The strip scan (Decision 2): worst 4.75 × 10⁻⁷ for K and w′, at the depth-2 edge
+|z| = 15, as off the strip. The committed Arb grid has 313 points in the depth-5 band (worst
+1.5 × 10⁻⁷) and 992 in depth 2 (worst 4.75 × 10⁻⁷).
+
+Cross sections against Arb (`tests/cross_section_reference.rs`, unchanged tolerances):
+
+| Tier | Values | State derivatives (of the term scale) | Line-field derivatives | Target |
+|---|---|---|---|---|
+| Fast | 3.9 × 10⁻⁷ (part 1: 4.6 × 10⁻⁷) | 3.9 × 10⁻⁷ (4.2 × 10⁻⁷) | 4.8 × 10⁻⁷ (unchanged) | 10⁻⁶, 10⁻⁵ |
+| Accurate | 7.8 × 10⁻¹⁴ | 8.9 × 10⁻¹³ | 9.15 × 10⁻¹³ | 10⁻¹² |
+
+The Accurate tier is bitwise unchanged: its kernel's code is not touched; a temporary
+fingerprint of its values and state Jacobian (O₂ single condition and CO₂, never committed)
+was the same before and after the leaner chains (Task 3); and the engine changes of Tasks 4
+to 7 change no result by construction, which the bitwise path and tiling tests check on both
+tiers.
+
+### Part 1's items for part 2
+
+- **A cheaper near-centre core**: done for the Taylor series and the strip (Decisions 1 and 2);
+  Weideman is unchanged (design §5 deferred it, 2 to 4 %).
+- **The derivative-cost target**: the target is now ≤ 3.5× (spec changes); met with FMA, not
+  on the default x86-64 target ("Benchmarks").
+- **Re-measure on an idle machine; 8-thread efficiency**: 85 to 97 % on x86-64 at a load of 2.4
+  to 4.7 ("Benchmarks"); aarch64 not re-measured.
+- **Small grids lose parallelism at `TILE` = 8192**: closed by the per-call tile size.
+- **The line block's per-point closure is scalar**: closed (Decision 8).
+- **`Table::at` is out of line**: unchanged (design §5 deferred it).
+- **Tile coverage of one test**: closed; the tile-size tests run at 1024 points, where 2047 and
+  2048 sit on either side of a tile boundary.
+- **x86-64 is not measured**: closed ("Benchmarks"). The gate's `+fma` arm on x86-64 is now
+  compiled in CI by the vectorisation job.
+- **The rest of spec §8.5, the sasktran2 issue upstream, the pending `THIRD_PARTY.md`
+  confirmations**: unchanged, below.
+
+### Later phases
+
+- **The x86-64 wheel target.** The default target is about twice as slow as `+fma` here, and
+  1.28× behind sasktran2 on O₂ on one thread where `+fma` is 1.4× ahead. x86-64-v3 wheels (AVX2
+  and FMA; Haswell, 2013, and later) or a second wheel set would give users the fused arm;
+  runtime dispatch conflicts with `forbid(unsafe_code)` (design §5). The maintainer's call.
+- **CO₂ against sasktran2 on x86-64**: needs a CO₂ HAPI table here.
+- **aarch64 re-measurement**: the engine rows and the sasktran2 comparison of this part on the
+  M4 Pro. The line block with state rows was scalar there too, and now vectorises (from the
+  assembly of a build for `aarch64-apple-darwin`; not timed).
+- **The vectorisation check on macOS** does not see inlined copies (Decision 7). An aarch64
+  Linux runner would.
+- **Deferred by the design (§5)**: a cheaper Weideman; `Table::at` once per region.
+- **From part 1, unchanged**: the rest of spec §8.5; reporting the sasktran2
+  `Grid1DView::lower_bound` issue upstream (the maintainer's call); the `THIRD_PARTY.md`
+  confirmations of sympy with mpmath and of sasktran2.

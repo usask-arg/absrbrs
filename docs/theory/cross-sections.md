@@ -76,17 +76,20 @@ which others were requested; the values of the Jacobian path equal those of the 
 bitwise.
 
 **Fused loops (Fast tier).** In the continued-fraction regions of the Fast tier (|z| ≥ 5.75
-outside the near-axis strip, where most of a window's points lie), the kernel is a rational
-function of X = x² whose coefficients depend on y only ({doc}`faddeeva`, "Rational forms"),
-and the line's constants are folded into its factors once per line: A·C y for σ, and a·C y,
-b·2C y, c·2C y and d·C for each direction. Each grid point then costs the form's parts,
-A(X), 1/B(X), x Nₓ(X)/B² and N_y(X)/B², and a short chain of multiply-adds that ends in the
-accumulator:
+outside the Taylor patches and the Gauss continued fraction, where most of a window's points
+lie), the kernel is a rational function of X = x² whose coefficients depend on y only
+({doc}`faddeeva`, "Rational forms"), and the line's constants are folded into its factors once per line and range: A·C y into A's
+coefficients for σ, and a·C y, b·2C y, c·2C y and d·C for each direction. Each grid point then
+costs the form's parts, (A C y)·A(X), 1/B(X), k = A(X)/B(X), x Nₓ(X)/B² and x² Nₓ(X)/B² (k and
+the last two computed once for all directions) and N_y(X)/B², and a short chain of
+multiply-adds that ends in the accumulator:
 
-σ ← fma(A C y · A, 1/B, σ), ∂σ/∂θ ← fma(a C y · A, 1/B, fma(fma(c 2C y, x, b 2C y), x Nₓ/B²,
-fma(d C, N_y/B², ∂σ/∂θ))),
+σ ← fma((A C y)·A, 1/B, σ), ∂σ/∂θ ← fma(a C y, k, fma(c 2C y, x² Nₓ/B², fma(b 2C y, x Nₓ/B²,
+fma(d C, N_y/B², ∂σ/∂θ)))),
 
-fused where the platform has the instruction. The values path, the state Jacobian and the
+and for the pressure and VMR directions, where a = c = 0 exactly (neither A nor σ_D depends on
+them), the last two links only. The multiply-adds are fused where the platform has the
+instruction. The values path, the state Jacobian and the
 combined call evaluate every point with the same functions, so σ and the state rows still
 agree bitwise across them. A line parameter's term is the same chain without the accumulator,
 then added, so that an offset over several lines stays bitwise the sum of the single lines'
@@ -175,16 +178,19 @@ designed, would make it depend on the tiles.
   function, or whose partition function does not cover 296 K.
 - **Per call**, ln(Q(296)/Q(T)) and d ln Q/dT are evaluated once per (condition, isotopologue),
   before any work starts; a temperature outside a table is an error.
-- **Tasks.** The grid is cut into tiles of `TILE` = 8192 points, a constant. Each task is one
-  (condition, tile) pair: it finds its lines by binary search over the sorted ν₀ for
-  [first point − W, last point + W], computes their line state itself, and adds their
-  profiles, in sorted-ν₀ order, into its own slice of the outputs. A line whose window spans
-  k tiles therefore has its state computed k times (the design estimated about 30 ns per
-  recomputation, against about 25 µs of kernel work per window; this was not measured
-  separately). The tasks run on the caller's rayon pool, or in order on the calling thread
-  without one.
+- **Tasks.** The grid is cut into tiles, chosen per call: about 16 tasks per thread of the
+  pool (⌈grid points × conditions / (16 × threads)⌉, rounded up to a multiple of 64), at
+  least 1024 and at most `TILE` = 8192 points; a serial call, or a pool of one thread, gets
+  `TILE`. Each task is one (condition, tile) pair: it finds its lines by binary search over
+  the sorted ν₀ for [first point − W, last point + W], computes their line state itself, and
+  adds their profiles, in sorted-ν₀ order, into its own slice of the outputs. A line whose
+  window spans k tiles therefore has its state computed k times (the design estimated about
+  30 ns per recomputation, against about 25 µs of kernel work per window; this was not
+  measured separately). The tasks run on the caller's rayon pool, or in order on the calling
+  thread without one.
 - **Parallelism comes from the tasks only.** A call with one condition on a grid of at most
-  `TILE` points is a single task and runs on one thread, whatever the pool.
+  1024 points is a single task and runs on one thread, whatever the pool; a grid of 10⁴
+  points has 10 tasks.
 - **Determinism.** Every grid point therefore sums the same terms in the same order whatever
   the tiling, the thread count and where the grid starts: the results are bitwise identical
   at 1, 2 or 8 threads, and for any slice of a grid.
@@ -194,14 +200,17 @@ designed, would make it depend on the tiles.
 - The values path uses a **value-only kernel** (`faddeeva::kernel_value`), which skips w′. In
   every Fast-tier region it uses the full kernel's arithmetic for the value, so its K is
   bitwise equal to the full kernel's; on the Accurate tier it is Johnson's value without the
-  derivative. In the rational regions the values path uses only A(X) and 1/B(X) of the
-  form's parts, with the fused chain above.
+  derivative. In the rational regions the values path uses only (A C y)·A(X) and 1/B(X) of
+  the form's parts, with the fused chain above.
 - **Region ranges** (Fast tier). The Fast tier's region depends on |x| for the line's y only,
   and |x| falls, then rises, along a window. So each window splits into at most one range per
-  region on each side of the centre, found by binary search with the kernel's own
-  classification (x·x + y·y against the exact squares of the band edges, monotone in |x|),
-  and each range runs one formula in a loop without per-point classification. Each point gets
-  what point-by-point evaluation gives it, bitwise. The Accurate tier runs point by point.
+  region on each side of the centre. Each range's end is guessed from the analytic edge in |x|
+  (√(R² − y²), or an x edge of the near-axis strip) on the window's mean spacing, then found
+  exactly by galloping from the guess with the kernel's own classification (x·x + y·y against
+  the exact squares of the band edges, monotone in |x|). The ranges are therefore those of a
+  binary search, and on a uniform grid a range usually costs two classifications. Each range
+  runs one formula in a loop without per-point classification. Each point gets what
+  point-by-point evaluation gives it, bitwise. The Accurate tier runs point by point.
 
 ## Accuracy
 

@@ -31,3 +31,7 @@ harness = false
 [[bench]]
 name = "engine"
 harness = false
+
+[lints.rust]
+# Set by tools/check_vectorised.py: the hot loops out of line, for the check (profile/mod.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(absrbrs_check_vectorised)"] }

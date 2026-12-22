@@ -33,6 +33,8 @@ cargo package -p absrbrs                # add --allow-dirty while changes are un
 uv run ruff check .
 uv run ruff format --check .
 uv run --locked tools/fast_rational.py --check
+uv run --locked tools/fast_taylor.py --check
+python3 tools/check_vectorised.py   # the hot loops keep their packed divisions (needs objdump)
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
 uv run --directory reference python -m pytest
@@ -79,9 +81,12 @@ only to releases at least a week old.
 - `.github/workflows/ci.yml`, on every pull request and push to `main`:
   - lint: rustfmt, clippy, rustdoc, `cargo check` for the big-endian wheel target (s390x;
     32-bit platforms are not supported), the crate package and its tests, ruff and actionlint,
-    and the generated rational forms (`tools/fast_rational.py --check`);
+    and the generated rational forms and Taylor patches (`tools/fast_rational.py --check`,
+    `tools/fast_taylor.py --check`);
   - the Rust tests on Linux, macOS and Windows, and `cargo check` of the libraries with Rust
     1.85.0 (the MSRV);
+  - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, with and
+    without `+fma`, and on macOS aarch64;
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
     and on Linux also with Python 3.11 and the oldest supported numpy (1.26);
   - the strict documentation build and the type stubs;
@@ -98,6 +103,51 @@ only to releases at least a week old.
 - `.github/workflows/scheduled.yml`, every Monday: the Rust tests on Intel macOS, and a
   regeneration of every reference file on Linux and macOS that fails on any difference from
   the committed data.
+
+## Keeping the hot loops vectorised
+
+The Fast tier's time goes mostly into the loops of the rational regions (Cf0 to Cf5): a few
+multiply-adds and at most one division per point, which the compiler vectorises (two or four
+points at a time). A change that stops one vectorising leaves every result bitwise the same and
+makes its path 40 % slower or worse, up to three times, so `tools/check_vectorised.py` checks
+the release build: it disassembles the engine benchmark and fails if a copy of one of the loops
+has no packed operation. The loops are functions in `absrbrs/src/profile/mod.rs`:
+`rational_values`, `rational_derivatives`, `rational_block`, `block_update`, `rational_terms`
+(the adjoint) and `rational_sums` (the adjoint on aarch64).
+
+They are inlined into their paths, and a loop can vectorise in one place and not in another. On
+Linux the check looks at each inlined copy, which it finds with `addr2line` in a build with line
+tables. On macOS, which has no `addr2line`, it builds with `--cfg absrbrs_check_vectorised`, which
+keeps the loops out of line, and checks one copy of each instantiation: run it on Linux before
+relying on a change to these loops.
+
+What phase 1d learned about keeping them vectorised:
+
+- **Fuse into per-point outputs, never into loop-carried reductions.** σ[i] = fma(a, b, σ[i])
+  vectorises; s = fma(gᵢ, kᵢ, s) summed over the points does not (on aarch64 the adjoint's
+  divisions then ran one at a time, 13 to 15 % slower). Reductions use plain `+=` and
+  multiply their factors in once per range.
+- **Keep in-order sums out of the loop that divides.** LLVM vectorises a loop with an in-order
+  floating-point sum on aarch64, not on x86-64. There the adjoint computes its terms into a
+  small buffer (`rational_terms`, vectorised) and sums them in a second pass: the same
+  additions in the same order, so the same bits, and about twice as fast.
+- **Write one thing per loop when there are many outputs.** The one loop over σ, the state rows
+  and a line parameter stops vectorising from two state rows. Then the points go through a
+  buffer of 32 (`Block`): one loop evaluates the rational form, and one loop per output reads it.
+- **Copy what a loop only reads.** Behind a reference, the line's constants may overlap the
+  memory that the loop writes, as far as the compiler knows; `rational_derivatives` works on
+  local copies. Whether it needs them depends on where it is inlined.
+- **Keep range finding out of line.** `profile::region_ranges` is one non-generic
+  `#[inline(never)]` function; inlined, its searches and branches end up in the functions of
+  the loops around it.
+- **Keep one loop per region.** Each region range gets its own loop with its form fixed
+  (`fast::with_rational!`); a loop that picks the region or the form per point does not
+  vectorise.
+
+If the check fails after a change, compare the timing of the affected path (the engine
+benchmark) before and after, and restructure the loop. If a new loop is hot, give it a named
+function with the same two `cfg_attr` inline attributes and add it to `LOOPS` in the script,
+with the operation that it must have packed.
 
 ## Reference data
 
@@ -130,12 +180,16 @@ Three uv scripts generate committed data; run them only to regenerate it, and co
 outputs together:
 
 - `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/fast/rational_coefficients.rs`,
-  the Fast tier's rational forms of the continued fraction (depths 0 to 5), with sympy (pinned
+  the Fast tier's rational forms of the continued fraction (depths 0, 1, 2 and 5), with sympy (pinned
   in the script's header and locked in `tools/fast_rational.py.lock`).
   `uv run --locked tools/fast_rational.py --check` fails if the committed file differs from
   the output, or the lock from the header; CI runs it. After changing the header's pins, run
   `uv lock --script tools/fast_rational.py` and commit the lock. Never edit the generated
   file.
+- `uv run tools/fast_taylor.py` writes `absrbrs/src/faddeeva/fast/taylor_coefficients.rs`, the
+  Fast tier's Taylor patches along the real axis, with mpmath (pinned in the script's header and
+  locked in `tools/fast_taylor.py.lock`). `--check`, the lock and CI work as for
+  `tools/fast_rational.py`.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,

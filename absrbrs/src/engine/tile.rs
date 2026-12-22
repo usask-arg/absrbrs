@@ -7,18 +7,41 @@ use std::ops::Range;
 
 use super::{Condition, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
-use crate::profile::{self, Coefficients, LineProfile};
+use crate::profile::{self, Block, Coefficients, LineProfile, LineTerms, Point};
 use crate::state::{
     LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape, line_shape_jacobians,
     line_shape_state_jacobian, line_shift,
 };
 
-/// The number of grid points in a tile (the last tile of each row may be shorter): each task
-/// of a call is one (condition, tile) pair. A constant, independent of the thread count, so the
-/// work decomposition is fixed; the results do not depend on it. 8192 since phase 1d (2048
-/// before): fewer (line, tile) pairs, each with its line state and region ranges, made the
-/// single-threaded CO₂ benchmark about 15 % faster.
+/// The largest number of grid points in a tile: each task of a call is one (condition, tile)
+/// pair, and each call chooses its tile size from the grid length, the condition count and
+/// the pool's thread count (about 16 tasks per thread, at least 1024 points, at most `TILE`;
+/// the last tile of each row may be shorter). The results do not depend on the tiling. 8192 since phase 1d (2048 before): fewer
+/// (line, tile) pairs, each with its line state and region ranges, made the single-threaded
+/// CO₂ benchmark about 15 % faster.
 pub const TILE: usize = 8192;
+
+/// The smallest tile of a call: below about a thousand points the per-(line, tile) costs
+/// (the line state, the region ranges) outweigh the gain in parallelism.
+pub(super) const MIN_TILE: usize = 1024;
+
+/// The tasks per thread that [`tile_size`] aims at, enough to balance the load when the lines
+/// are unevenly spread along the grid.
+const TASKS_PER_THREAD: usize = 16;
+
+/// The tile size of a call of `n_conditions` rows of `n_grid` points on `threads` threads:
+/// about [`TASKS_PER_THREAD`] tasks per thread, rounded up to a multiple of 64 points, at
+/// least [`MIN_TILE`] and at most [`TILE`]. One thread (or none, a serial call) gains nothing
+/// from smaller tiles and gets [`TILE`]. The choice changes the work decomposition only, never
+/// the results.
+pub(super) fn tile_size(n_grid: usize, n_conditions: usize, threads: usize) -> usize {
+    if threads <= 1 {
+        return TILE;
+    }
+    let points = n_grid.saturating_mul(n_conditions);
+    let per_task = points.div_ceil(TASKS_PER_THREAD.saturating_mul(threads));
+    per_task.min(TILE).next_multiple_of(64).max(MIN_TILE)
+}
 
 /// The inputs shared by every task of one call.
 pub(super) struct Call<'a> {
@@ -49,21 +72,22 @@ pub(super) struct LineSlice<'a> {
 }
 
 /// Splits `out` (`[condition][point]`, rows of `n_grid` > 0 points) and `jac`
-/// (`[direction][condition][point]`, N directions) into the tasks of a call, in
-/// (condition, tile) order. The lengths must have been checked.
+/// (`[direction][condition][point]`, N directions) into the tasks of a call, tiles of `tile`
+/// > 0 points, in (condition, tile) order. The lengths must have been checked.
 pub(super) fn split<'a, const N: usize>(
     out: &'a mut [f64],
     jac: &'a mut [f64],
     n_grid: usize,
+    tile: usize,
 ) -> Vec<Task<'a, N>> {
     let n_rows = out.len() / n_grid;
     let mut rows: Vec<_> = jac
         .chunks_mut(n_rows * n_grid)
-        .map(|d| d.chunks_mut(n_grid).flat_map(|row| row.chunks_mut(TILE)))
+        .map(|d| d.chunks_mut(n_grid).flat_map(|row| row.chunks_mut(tile)))
         .collect();
-    let mut tasks = Vec::with_capacity(n_rows * n_grid.div_ceil(TILE));
+    let mut tasks = Vec::with_capacity(n_rows * n_grid.div_ceil(tile));
     for (condition, row) in out.chunks_mut(n_grid).enumerate() {
-        for (t, out) in row.chunks_mut(TILE).enumerate() {
+        for (t, out) in row.chunks_mut(tile).enumerate() {
             let jac = std::array::from_fn(|d| {
                 rows[d]
                     .next()
@@ -71,7 +95,7 @@ pub(super) fn split<'a, const N: usize>(
             });
             tasks.push(Task {
                 condition,
-                start: t * TILE,
+                start: t * tile,
                 out,
                 jac,
                 lines: Vec::new(),
@@ -82,7 +106,7 @@ pub(super) fn split<'a, const N: usize>(
 }
 
 /// Gives each task of `tasks` (from [`split`], in (condition, tile) order, for a grid of
-/// `n_grid` > 0 points) its parts of the line-parameter block `line_jac`
+/// `n_grid` > 0 points and tiles of `tile` points) its parts of the line-parameter block `line_jac`
 /// (`[condition][parameter][value]`, laid out by `layout`; the length must have been checked).
 /// A parameter's values on one tile are contiguous: its segments are in grid order and its
 /// values follow them.
@@ -91,8 +115,9 @@ pub(super) fn split_lines<'a, const N: usize>(
     line_jac: &'a mut [f64],
     layout: &LineJacobianLayout,
     n_grid: usize,
+    tile: usize,
 ) {
-    let n_tiles = n_grid.div_ceil(TILE);
+    let n_tiles = n_grid.div_ceil(tile);
     let total = layout.total_nnz();
     if total == 0 {
         return;
@@ -106,15 +131,15 @@ pub(super) fn split_lines<'a, const N: usize>(
             for segment in layout.segments(param) {
                 let mut i = segment.start;
                 while i < segment.end {
-                    let tile = i / TILE;
-                    let end = segment.end.min((tile + 1) * TILE);
+                    let t = i / tile;
+                    let end = segment.end.min((t + 1) * tile);
                     match part.as_mut() {
-                        Some((t, _, len)) if *t == tile => *len += end - i,
+                        Some((at, _, len)) if *at == t => *len += end - i,
                         _ => {
                             if let Some(done) = part {
                                 block = give(row, param, done, block);
                             }
-                            part = Some((tile, k, end - i));
+                            part = Some((t, k, end - i));
                         }
                     }
                     k += end - i;
@@ -286,7 +311,7 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                |_, _, _| {},
+                (),
             );
         }
     }
@@ -381,7 +406,22 @@ impl LineByLine {
                     self.options.tier,
                     &mut out[window],
                     &mut rows,
-                    |_, _, _| {},
+                    (),
+                );
+                continue;
+            }
+            if let [(c, slice, offset)] = targets[..] {
+                // One parameter term on this line (the common case): its slice directly, the
+                // same arithmetic as below, without the loop over the targets.
+                let values = &mut lines[slice].values[offset..];
+                profile::add_values_and_derivatives(
+                    &grid[window.clone()],
+                    &p,
+                    &coefficients,
+                    self.options.tier,
+                    &mut out[window],
+                    &mut rows,
+                    OneTarget { c, values },
                 );
                 continue;
             }
@@ -392,11 +432,99 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                |i, x, point| {
-                    for &(c, slice, offset) in &targets {
-                        lines[slice].values[offset + i] += c.term_at(x, point);
-                    }
+                EachTarget {
+                    targets: &targets,
+                    lines: &mut lines,
                 },
+            );
+        }
+    }
+}
+
+/// The parameter terms of a line with one target: its coefficients, and its values from the
+/// window's first point on.
+struct OneTarget<'a> {
+    c: Coefficients,
+    values: &'a mut [f64],
+}
+
+impl LineTerms for OneTarget<'_> {
+    // σ, two rows and this slice are too many for the one loop to vectorise.
+    const BLOCKS_FROM: usize = 2;
+
+    #[inline(always)]
+    fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+        self.values[i] += self.c.term_at(x, point);
+    }
+
+    fn add_block(&mut self, start: usize, block: &Block) {
+        block.add_terms(&self.c, &mut self.values[start..]);
+    }
+}
+
+/// The parameter terms of a line with several targets ((coefficients, slice of `lines`, offset
+/// of the window's first point in it)).
+struct EachTarget<'t, 'a> {
+    targets: &'t [(Coefficients, usize, usize)],
+    lines: &'t mut [LineSlice<'a>],
+}
+
+impl LineTerms for EachTarget<'_, '_> {
+    const BLOCKS_FROM: usize = 0;
+
+    #[inline(always)]
+    fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+        for &(c, slice, offset) in self.targets {
+            self.lines[slice].values[offset + i] += c.term_at(x, point);
+        }
+    }
+
+    #[inline(always)]
+    fn add_block(&mut self, start: usize, block: &Block) {
+        for (c, slice, offset) in self.targets {
+            block.add_terms(c, &mut self.lines[*slice].values[offset + start..]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_thread_or_none_gets_the_largest_tile() {
+        for (n_grid, n_conditions) in [(1, 1), (10_000, 1), (200_000, 3)] {
+            assert_eq!(tile_size(n_grid, n_conditions, 1), TILE);
+            assert_eq!(tile_size(n_grid, n_conditions, 0), TILE);
+        }
+    }
+
+    #[test]
+    fn small_and_large_calls_are_clamped() {
+        assert_eq!(tile_size(1, 1, 8), MIN_TILE);
+        assert_eq!(tile_size(10_000, 1, 24), MIN_TILE);
+        assert_eq!(tile_size(1_000_000, 10, 8), TILE);
+        assert_eq!(tile_size(usize::MAX, usize::MAX, 2), TILE);
+        assert_eq!(tile_size(usize::MAX, 1, usize::MAX), MIN_TILE);
+    }
+
+    #[test]
+    fn typical_calls_get_about_sixteen_tasks_per_thread() {
+        for (n_grid, n_conditions, threads) in [
+            (200_000, 1, 8),
+            (80_000, 3, 8),
+            (100_000, 1, 4),
+            (300_000, 2, 12),
+            (500_000, 1, 24),
+        ] {
+            let tile = tile_size(n_grid, n_conditions, threads);
+            assert!((MIN_TILE..TILE).contains(&tile), "{tile}");
+            assert_eq!(tile % 64, 0);
+            let tasks = n_conditions * n_grid.div_ceil(tile);
+            let per_thread = tasks as f64 / threads as f64;
+            assert!(
+                (14.0..=16.0).contains(&per_thread),
+                "{n_grid} × {n_conditions} on {threads}: {per_thread} tasks per thread"
             );
         }
     }

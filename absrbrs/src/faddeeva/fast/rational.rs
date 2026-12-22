@@ -1,4 +1,4 @@
-//! The Laplace continued fraction of depth n = 0, …, 5 in real arithmetic, as rational
+//! The Laplace continued fraction of depth n = 0, 1, 2 and 5 in real arithmetic, as rational
 //! functions of X = x² whose coefficients depend on Y = y² only (docs/theory/faddeeva.md,
 //! "Rational forms"):
 //!
@@ -67,6 +67,7 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Table<N
             nx: self.nx.map(|c| horner_y(c, yy)),
             ny: self.ny.map(|c| horner_y(c, yy)),
             ai: self.ai.map(|c| horner_y(c, yy)),
+            sa: self.a.map(|c| horner_y(c, yy)),
             cy,
             c2y,
         }
@@ -82,18 +83,26 @@ pub(crate) struct Rational<const NA: usize, const NB: usize, const NX: usize, co
     nx: [f64; NX],
     ny: [f64; NY],
     ai: [f64; NA],
+    /// A's coefficients times a line's factor s ([`with_factor`](Self::with_factor)), or
+    /// times 1.
+    sa: [f64; NA],
     cy: f64,
     c2y: f64,
 }
 
-/// The parts of a form at one x: A(X), 1/B(X), x Nₓ(X)/B(X)² and N_y(X)/B(X)². With
-/// (cy, c2y) = [`scales`]`(y)`: K = cy·A·(1/B), K_x = c2y·(x Nₓ/B²) and K_y = C·(N_y/B²).
+/// The parts of a form at one x: 1/B(X), k = A(X)/B(X), x Nₓ(X)/B(X)², x² Nₓ(X)/B(X)² and
+/// N_y(X)/B(X)². With (cy, c2y) = [`scales`]`(y)`: K = cy·k, K_x = c2y·(x Nₓ/B²),
+/// x K_x = c2y·(x² Nₓ/B²) and K_y = C·(N_y/B²). k and x² Nₓ/B² are computed once per point, so
+/// that every row of the profile layer's chains is a multiply-add on them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Parts {
-    pub(crate) a: f64,
     pub(crate) inv: f64,
+    pub(crate) k: f64,
     pub(crate) xn: f64,
+    pub(crate) xxn: f64,
     pub(crate) ny: f64,
+    /// s·A(X) with the factor s of [`Rational::with_factor`].
+    pub(crate) sa: f64,
 }
 
 impl Parts {
@@ -101,23 +110,34 @@ impl Parts {
     /// value-only and the full kernel's) is this product.
     #[inline(always)]
     pub(crate) fn scaled_k(&self, s: f64) -> f64 {
-        s * self.a * self.inv
+        s * self.k
     }
 }
 
 impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rational<NA, NB, NX, NY> {
-    /// The parts at x. Where only A and 1/B are used, the compiler drops the rest.
+    /// The parts at x. Where only k is used, the compiler drops the rest.
     #[inline(always)]
     pub(crate) fn parts(&self, x: f64) -> Parts {
         let xx = x * x;
         let inv = 1.0 / horner(&self.b, xx);
         let inv2 = inv * inv;
+        let n = horner(&self.nx, xx) * inv2;
         Parts {
-            a: horner(&self.a, xx),
             inv,
-            xn: x * horner(&self.nx, xx) * inv2,
+            k: horner(&self.a, xx) * inv,
+            xn: x * n,
+            xxn: xx * n,
             ny: horner(&self.ny, xx) * inv2,
+            sa: horner(&self.sa, xx),
         }
+    }
+
+    /// The form with A's coefficients also multiplied by `s` (once per line and range), so that
+    /// s·A(X)/B(X) costs one multiplication less per point ([`Parts::sa`]).
+    #[inline(always)]
+    pub(crate) fn with_factor(mut self, s: f64) -> Self {
+        self.sa = self.sa.map(|c| s * c);
+        self
     }
 
     /// w and (when `DERIVATIVE`; otherwise 0) w′ = K_x − i K_y at x + iy. K is
@@ -136,22 +156,22 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rationa
 
 #[cfg(test)]
 mod tests {
-    use super::super::rational_coefficients::{
-        DEPTH_0, DEPTH_1, DEPTH_2, DEPTH_3, DEPTH_4, DEPTH_5,
-    };
+    use super::super::rational_coefficients::{DEPTH_0, DEPTH_1, DEPTH_2, DEPTH_5};
     use super::*;
     use crate::faddeeva::cf::laplace_cf;
     use crate::test_data::reference_file;
 
-    /// w and w′ of the form of depth `depth` at x + iy.
+    /// The depths with a rational form.
+    const DEPTHS: [u32; 4] = [0, 1, 2, 5];
+
+    /// w and w′ of the form of depth `depth` (one of [`DEPTHS`]) at x + iy.
     fn form(depth: u32, x: f64, y: f64) -> (Complex64, Complex64) {
         match depth {
             0 => DEPTH_0.at(y).w::<true>(x),
             1 => DEPTH_1.at(y).w::<true>(x),
             2 => DEPTH_2.at(y).w::<true>(x),
-            3 => DEPTH_3.at(y).w::<true>(x),
-            4 => DEPTH_4.at(y).w::<true>(x),
-            _ => DEPTH_5.at(y).w::<true>(x),
+            5 => DEPTH_5.at(y).w::<true>(x),
+            _ => unreachable!("no rational form of depth {depth}"),
         }
     }
 
@@ -178,7 +198,7 @@ mod tests {
             }
         }
         let mut worst = 0.0f64;
-        for depth in 0..=5 {
+        for depth in DEPTHS {
             for &(x, y) in &points {
                 let (w, dw) = form(depth, x, y);
                 let (wc, dwc) = laplace_cf::<true>(Complex64::new(x, y), depth);
@@ -202,7 +222,7 @@ mod tests {
     /// The forms are even (K, K_y) and odd (Im w, K_x) in x, bitwise.
     #[test]
     fn forms_have_the_parity_of_w() {
-        for depth in 0..=5 {
+        for depth in DEPTHS {
             for (x, y) in [(7.0, 0.5), (40.0, 2.0), (3.0, 6.0), (2000.0, 1e-3)] {
                 let (w, dw) = form(depth, x, y);
                 let (wn, dwn) = form(depth, -x, y);
@@ -214,15 +234,16 @@ mod tests {
 
     /// Each form meets the Fast-tier bounds in its band against Arb (the committed grid,
     /// reference/data/faddeeva.jsonl): value error ≤ 1e-6 of K, derivative error ≤ 1e-5 of |w′|,
-    /// at every grid point with R[n] ≤ |z| < R[n − 1] (R = 1750, 50, 15, 9, 6.5, 5.75), outside
-    /// the near-axis strip (y ≤ 0.01 and x < 27) and below |z| = 10⁵⁰.
+    /// at every grid point in the band of its depth (depth 0 from 1750, 1 from 50, 2 from 15 and
+    /// 5 from 5.75 up to the next edge), outside the Taylor patches (y ≤ 0.01 and x < 6) and the
+    /// Gauss continued fraction (y < 10⁻⁶ and x < 27), and below |z| = 10⁵⁰.
     #[test]
     fn forms_meet_the_fast_bounds_in_their_bands() {
         let Some(text) = reference_file("faddeeva.jsonl") else {
             return;
         };
-        let edges = [f64::INFINITY, 1750.0, 50.0, 15.0, 9.0, 6.5, 5.75];
-        let (mut worst, mut points) = ([(0.0f64, 0.0f64); 6], [0usize; 6]);
+        let edges = [f64::INFINITY, 1750.0, 50.0, 15.0, 5.75];
+        let (mut worst, mut points) = ([(0.0f64, 0.0f64); 4], [0usize; 4]);
         for line in text.lines() {
             let r: serde_json::Value = serde_json::from_str(line).unwrap();
             let y = r["inputs"]["y"].as_f64().unwrap();
@@ -231,13 +252,14 @@ mod tests {
             for (i, x) in r["inputs"]["x"].as_array().unwrap().iter().enumerate() {
                 let x = x.as_f64().unwrap();
                 let r2 = x * x + y * y;
-                if (y <= 0.01 && x < 27.0) || r2 >= 1e100 {
+                if (y <= 0.01 && x < 6.0) || (y < 1e-6 && x < 27.0) || r2 >= 1e100 {
                     continue;
                 }
-                let Some(depth) = (0..6).find(|&n| r2 >= edges[n + 1] * edges[n + 1]) else {
+                let Some(band) = (0..4).find(|&n| r2 >= edges[n + 1] * edges[n + 1]) else {
                     continue;
                 };
-                let (w, dw) = form(depth as u32, x, y);
+                let depth = DEPTHS[band];
+                let (w, dw) = form(depth, x, y);
                 let (k, dw_re, dw_im) = (hi("w_re", i), hi("dw_re", i), hi("dw_im", i));
                 let ve = if k < f64::MIN_POSITIVE {
                     0.0
@@ -253,16 +275,16 @@ mod tests {
                     de <= 1e-5,
                     "depth {depth} at ({x}, {y}): derivative error {de:e}"
                 );
-                worst[depth] = (worst[depth].0.max(ve), worst[depth].1.max(de));
-                points[depth] += 1;
+                worst[band] = (worst[band].0.max(ve), worst[band].1.max(de));
+                points[band] += 1;
             }
         }
-        for depth in 0..6 {
+        for (band, depth) in DEPTHS.iter().enumerate() {
             eprintln!(
                 "depth {depth}: {} points, worst value {:e}, derivative {:e}",
-                points[depth], worst[depth].0, worst[depth].1
+                points[band], worst[band].0, worst[band].1
             );
-            assert!(points[depth] > 0, "depth {depth}: no Arb point in its band");
+            assert!(points[band] > 0, "depth {depth}: no Arb point in its band");
         }
     }
 }

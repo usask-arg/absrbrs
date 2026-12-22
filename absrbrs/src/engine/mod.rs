@@ -197,6 +197,9 @@ pub struct LineByLine {
     list_index: Vec<usize>,
     /// The length of that list, before culling.
     list_len: usize,
+    /// A fixed tile size for every call ([`with_tile_size`](Self::with_tile_size), for tests),
+    /// or `None` for [`tile::tile_size`]'s choice.
+    tile: Option<usize>,
 }
 
 impl fmt::Debug for LineByLine {
@@ -316,6 +319,25 @@ impl LineByLine {
             lines: kept,
             list_index,
             list_len: lines.len(),
+            tile: None,
+        })
+    }
+
+    /// Fixes the tile size of every call at `tile` points (rounded down to a multiple of 64,
+    /// at least 64) instead of choosing it per call. For tests of the invariance of the
+    /// results to the tiling; not part of the public API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_tile_size(mut self, tile: usize) -> Self {
+        self.tile = Some((tile / 64).max(1) * 64);
+        self
+    }
+
+    /// The tile size of a call over `n_grid` points and `n_conditions` conditions on `pool`.
+    fn tile(&self, n_grid: usize, n_conditions: usize, pool: Option<&ThreadPool>) -> usize {
+        self.tile.unwrap_or_else(|| {
+            let threads = pool.map_or(1, ThreadPool::current_num_threads);
+            tile::tile_size(n_grid, n_conditions, threads)
         })
     }
 
@@ -370,7 +392,8 @@ impl LineByLine {
             conditions,
             ratios: &ratios,
         };
-        let tasks = tile::split::<0>(out, &mut [], grid.len());
+        let size = self.tile(grid.len(), conditions.len(), pool);
+        let tasks = tile::split::<0>(out, &mut [], grid.len(), size);
         run(pool, tasks, |task| self.values_task(&call, task));
         Ok(())
     }
@@ -500,8 +523,9 @@ impl LineByLine {
         pool: Option<&ThreadPool>,
     ) {
         let n_grid = call.grid.len();
-        let mut tasks = tile::split::<N>(out, state_jac, n_grid);
-        tile::split_lines(&mut tasks, line_jac, layout, n_grid);
+        let size = self.tile(n_grid, call.conditions.len(), pool);
+        let mut tasks = tile::split::<N>(out, state_jac, n_grid, size);
+        tile::split_lines(&mut tasks, line_jac, layout, n_grid, size);
         run(pool, tasks, |task| {
             self.combined_task(call, states, layout, task)
         });
@@ -519,7 +543,8 @@ impl LineByLine {
     ) -> Result<()> {
         match states {
             [] => {
-                let tasks = tile::split::<0>(out, jac, call.grid.len());
+                let size = self.tile(call.grid.len(), call.conditions.len(), pool);
+                let tasks = tile::split::<0>(out, jac, call.grid.len(), size);
                 run(pool, tasks, |task| self.values_task(call, task));
             }
             [a] => self.jacobian_tasks(call, &[*a], out, jac, pool),
@@ -547,7 +572,8 @@ impl LineByLine {
         jac: &mut [f64],
         pool: Option<&ThreadPool>,
     ) {
-        let tasks = tile::split::<N>(out, jac, call.grid.len());
+        let size = self.tile(call.grid.len(), call.conditions.len(), pool);
+        let tasks = tile::split::<N>(out, jac, call.grid.len(), size);
         run(pool, tasks, |task| self.jacobian_task(call, states, task));
     }
 

@@ -49,12 +49,6 @@ def faddeeva(
         If the extension cannot borrow the array (it is being written to elsewhere).
     MemoryError
         If the outputs cannot be allocated.
-
-    Notes
-    -----
-    In the Fast tier's Taylor region (Im z <= 0.01 and ``|Re z| < 6``) the returned derivative
-    is K_x - iK_y of the (non-analytic) formula used there, which differs from w'(z) by no
-    more than the tier's derivative bound.
     """
     # ravel() copies to a contiguous 1-D array when needed (np.ascontiguousarray would turn a
     # 0-d input into 1-D).

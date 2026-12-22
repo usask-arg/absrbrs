@@ -21,10 +21,7 @@ pub(crate) const FRAC_1_SQRT_PI: f64 = 0.564_189_583_547_756_3;
 #[non_exhaustive]
 pub enum Tier {
     /// Value error ≤ 1e-6 relative to Re w; derivative error ≤ 1e-5 relative to |w′|. The
-    /// region-switched composite of docs/plans/phase-0-followups.md. The default. Near the real
-    /// axis (y ≤ 0.01, |x| < 6) w is a Taylor series in y, which is not analytic in z; there the
-    /// derivative returned is K_x − iK_y of that formula, so its imaginary part is −K_y and not
-    /// ∂ Im w/∂x.
+    /// region-switched composite of docs/theory/faddeeva.md. The default.
     #[default]
     Fast,
     /// Value error ≤ 2e-13 relative to Re w; derivative error ≤ 2e-12 relative to |w′|. Value

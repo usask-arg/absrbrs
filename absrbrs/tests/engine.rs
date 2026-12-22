@@ -701,6 +701,31 @@ fn results_are_bitwise_identical_for_any_thread_count() {
     }
 }
 
+/// Fixed tile sizes for the tiling tests: the smallest a call chooses, one that is not a power
+/// of two, the tile of phase 1c, and the largest.
+const TILES: [usize; 4] = [1024, 1344, 2048, TILE];
+
+/// The tile size changes the work decomposition only: each fixed size, serially and on 8
+/// threads, gives the bits of the size the calls choose.
+#[test]
+fn results_do_not_depend_on_the_tile_size() {
+    let grid = long_grid();
+    for tier in [Tier::Fast, Tier::Accurate] {
+        let options = Options::default().with_tier(tier);
+        let lbl = LineByLine::new(&lines(), tips2021(), options).unwrap();
+        let chosen = on_pool(&lbl, &grid, &CONDITIONS, Some(&pool(8)));
+        for tile in TILES {
+            let lbl = LineByLine::new(&lines(), tips2021(), options)
+                .unwrap()
+                .with_tile_size(tile);
+            for (threads, pool) in [(0, None), (8, Some(pool(8)))] {
+                let fixed = on_pool(&lbl, &grid, &CONDITIONS, pool.as_ref());
+                assert_eq!(fixed, chosen, "{tier:?}, tile {tile}, {threads} threads");
+            }
+        }
+    }
+}
+
 /// The base lines plus two CO₂ lines whose window edges fall exactly on grid points that
 /// start a tile in some of the slices below: ν₀ − W is the grid point `lower` (included) and
 /// ν₀ + W the grid point `upper` (excluded).
@@ -742,8 +767,9 @@ fn lines_with_edges(grid: &[f64], w: f64, lower: usize, upper: usize) -> LineLis
 }
 
 /// The tiles start at different grid points when the grid starts elsewhere; every point keeps
-/// its value bitwise. Both tiers, and a cutoff of 3 cm⁻¹ that puts many window edges inside
-/// tiles; two lines have a window edge exactly on a tile boundary of one of the slices.
+/// its value bitwise, at every tile size of `TILES`. Both tiers, and a cutoff of 3 cm⁻¹ that
+/// puts many window edges inside tiles; two lines have a window edge exactly on a tile
+/// boundary of one of the slices (for every size that divides `TILE`).
 #[test]
 fn results_do_not_depend_on_where_the_tiles_fall() {
     let grid = long_grid();
@@ -765,14 +791,21 @@ fn results_do_not_depend_on_where_the_tiles_fall() {
         let options = Options::default().with_tier(tier).with_cutoff(cutoff);
         let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
         let (sigma, _, jac) = on_pool(&lbl, &grid, &CONDITIONS, None);
-        for (start, end) in slices {
+        let tiled = TILES.map(|tile| {
+            let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
+            (tile, lbl.with_tile_size(tile))
+        });
+        for ((start, end), (tile, lbl)) in slices
+            .into_iter()
+            .flat_map(|s| tiled.iter().map(move |t| (s, t)))
+        {
             let m = end - start;
-            let (s, o, j) = on_pool(&lbl, &grid[start..end], &CONDITIONS, Some(&pool(2)));
+            let (s, o, j) = on_pool(lbl, &grid[start..end], &CONDITIONS, Some(&pool(2)));
             for c in 0..CONDITIONS.len() {
                 let at = |v: &[u64], len: usize, row: usize, lo: usize| {
                     v[row * len + lo..][..m].to_vec()
                 };
-                let ctx = format!("{tier:?} W={cutoff} {start}..{end} c={c}");
+                let ctx = format!("{tier:?} W={cutoff} tile {tile} {start}..{end} c={c}");
                 assert_eq!(at(&s, m, c, 0), at(&sigma, n, c, start), "σ, {ctx}");
                 assert_eq!(
                     at(&o, m, c, 0),

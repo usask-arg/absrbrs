@@ -12,7 +12,9 @@
 //! - `gamma_air_scale` (O₂ only): values and one γ_air scale over every line;
 //! - `jacobian_s_ref_sparse` (O₂ only): values, the three state derivatives and five single
 //!   S_ref parameters on scattered lines, so that most lines have no line-block term; against
-//!   `jacobian`, it shows the per-line overhead of the line block.
+//!   `jacobian`, it shows the per-line overhead of the line block;
+//! - `jacobian_four_scales` (O₂ only): values, the three state derivatives and scales of S_ref,
+//!   γ_air, n_air and δ_air over every line, so that every line has four line-block terms.
 //!
 //! The O₂ list runs all 100 conditions. The CO₂ list runs every 25th level (4 conditions),
 //! because one 100-condition serial call took about 2.8 minutes for values and 6.6 minutes for
@@ -173,6 +175,13 @@ fn bench_engine(c: &mut Criterion) {
                 .map(|l| LineParam::single(l, LineField::SRef))
                 .collect();
             let scale = [LineParam::scale(LineField::GammaAir, 0..lines.len())];
+            let scales = [
+                LineField::SRef,
+                LineField::GammaAir,
+                LineField::NAir,
+                LineField::DeltaAir,
+            ]
+            .map(|field| LineParam::scale(field, 0..lines.len()));
             // Five lines spaced through the list (sorted by ν₀, so these are spread over the band).
             let sparse: Vec<LineParam> = (0..5)
                 .map(|k| LineParam::single(k * lines.len() / 5 + 97, LineField::SRef))
@@ -184,6 +193,12 @@ fn bench_engine(c: &mut Criterion) {
                     "jacobian_s_ref_sparse",
                     &STATES[..],
                     &sparse[..],
+                    &conditions[..],
+                ),
+                (
+                    "jacobian_four_scales",
+                    &STATES[..],
+                    &scales[..],
                     &conditions[..],
                 ),
             ] {
