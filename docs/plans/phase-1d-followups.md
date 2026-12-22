@@ -548,10 +548,9 @@ tiers.
 
 ### Later phases
 
-- **The x86-64 wheel target.** The default target is about twice as slow as `+fma` here, and
-  1.28× behind sasktran2 on O₂ on one thread where `+fma` is 1.4× ahead. x86-64-v3 wheels (AVX2
-  and FMA; Haswell, 2013, and later) or a second wheel set would give users the fused arm;
-  runtime dispatch conflicts with `forbid(unsafe_code)` (design §5). The maintainer's call.
+- **The x86-64 wheel target**: closed; the maintainer chose x86-64-v3 (AVX2 and FMA; Haswell,
+  2013, and later) on 2026-12-22. An older CPU gets an ImportError instead of an illegal
+  instruction (`python/absrbrs/_cpu.py`). Source builds stay on the baseline target.
 - **CO₂ against sasktran2 on x86-64**: needs a CO₂ HAPI table here.
 - **aarch64 re-measurement**: the engine rows and the sasktran2 comparison of this part on the
   M4 Pro. The line block with state rows was scalar there too, and now vectorises (from the

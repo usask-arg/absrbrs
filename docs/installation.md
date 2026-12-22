@@ -10,6 +10,21 @@ uv run pytest    # the Python tests
 
 `pip install .` also works; it builds the extension with maturin.
 
+## x86-64 processors
+
+A build from source runs on every x86-64 processor, but takes about twice as long per cross
+section as one that may use AVX2 and FMA. Intel processors have had them since about 2013 (the
+Pentium, Celeron and Atom lines only later) and AMD processors since about 2015. To use them, build
+for x86-64-v3:
+
+```bash
+RUSTFLAGS="-C target-cpu=x86-64-v3" pip install .
+```
+
+The wheels, once published, will be built this way. On an older processor `import absrbrs` then
+raises an `ImportError`, and absrbrs has to be built from source without this option. Other
+architectures (Apple silicon, for example) need no option.
+
 ## Building the documentation
 
 ```bash

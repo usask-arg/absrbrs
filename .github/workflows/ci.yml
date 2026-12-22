@@ -81,13 +81,21 @@ jobs:
         run: uvx --from actionlint-py==1.7.12.25 actionlint
 
   rust-test:
-    name: Rust tests (${{ matrix.os }})
+    name: Rust tests (${{ matrix.os }}${{ matrix.rustflags && ', x86-64-v3' || '' }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        rustflags: [""] # the target's baseline
+        include:
+          # As the x86-64 wheels are built (release.yml): the Fast tier then uses fused
+          # multiply-adds. (Replacing the "" makes this an extra job.)
+          - os: ubuntu-latest
+            rustflags: "-C target-cpu=x86-64-v3"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
     defaults:
       run:
         shell: bash # on Windows too, so that the `--` reaches cargo unchanged
@@ -113,9 +121,9 @@ jobs:
           - name: x86-64
             os: ubuntu-latest
             rustflags: ""
-          - name: x86-64 +fma
+          - name: x86-64-v3 # the wheels' target
             os: ubuntu-latest
-            rustflags: "-C target-feature=+fma"
+            rustflags: "-C target-cpu=x86-64-v3"
           - name: aarch64
             os: macos-latest
             rustflags: ""

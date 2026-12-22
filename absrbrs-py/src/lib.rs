@@ -29,6 +29,15 @@ fn _absrbrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         engine::MAX_LINE_PARAMETER_ENTRIES,
     )?;
     m.add("MAX_THREADS", engine::MAX_THREADS)?;
+    // `absrbrs._cpu` finds a build that needs an x86-64-v3 CPU (the x86-64 wheels) by this name in
+    // the file: on an older CPU the module cannot be imported to ask it. Set without `add`, which
+    // would list it in `__all__`.
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "fma"
+    ))]
+    m.setattr("_requires_x86_64_v3", true)?;
     testing::register(m)?;
     Ok(())
 }

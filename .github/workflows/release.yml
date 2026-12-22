@@ -6,6 +6,10 @@
 # the preflight checks pass. The extension is abi3-py311, so one wheel per platform, built
 # with Python 3.11, serves every later Python.
 #
+# The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; `rustflags` below), about twice as
+# fast as the baseline target. On an older CPU, `import absrbrs` raises an ImportError that says
+# so (python/absrbrs/_cpu.py); the sdist builds for the baseline.
+#
 # Actions are pinned to commit SHAs (Dependabot updates them); no caches, so that nothing a
 # pull request wrote can reach a release build.
 name: Build Python distributions
@@ -66,12 +70,15 @@ jobs:
     name: Wheel (manylinux ${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.platform.rustflags }}
     strategy:
       fail-fast: false
       matrix:
         platform:
           - runner: ubuntu-22.04
             target: x86_64
+            rustflags: "-C target-cpu=x86-64-v3"
           - runner: ubuntu-22.04
             target: aarch64
           - runner: ubuntu-22.04
@@ -102,12 +109,15 @@ jobs:
     name: Wheel (musllinux ${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.platform.rustflags }}
     strategy:
       fail-fast: false
       matrix:
         platform:
           - runner: ubuntu-22.04
             target: x86_64
+            rustflags: "-C target-cpu=x86-64-v3"
           - runner: ubuntu-22.04
             target: aarch64
     steps:
@@ -134,6 +144,8 @@ jobs:
     name: Wheel (Windows ${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.platform.rustflags }}
     strategy:
       fail-fast: false
       matrix:
@@ -141,6 +153,7 @@ jobs:
           - runner: windows-latest
             target: x64
             python_architecture: x64
+            rustflags: "-C target-cpu=x86-64-v3"
           - runner: windows-11-arm
             target: aarch64
             python_architecture: arm64
@@ -168,12 +181,15 @@ jobs:
     name: Wheel (macOS ${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 60
+    env:
+      RUSTFLAGS: ${{ matrix.platform.rustflags }}
     strategy:
       fail-fast: false
       matrix:
         platform:
           - runner: macos-15-intel
             target: x86_64
+            rustflags: "-C target-cpu=x86-64-v3"
           - runner: macos-latest
             target: aarch64
     steps:
@@ -263,6 +279,19 @@ jobs:
           python -m pip install --only-binary :all: "${wheel}[test]"
       - name: Run the tests
         run: python -m pytest -q
+      - name: Check that the import fails cleanly on a CPU without AVX2 (emulated)
+        if: matrix.platform.artifact == 'wheels-linux-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-user
+          cd "$RUNNER_TEMP"
+          python=$(python -c 'import sys; print(sys.executable)')
+          qemu-x86_64 -cpu Westmere "$python" -c 'import numpy'
+          status=0
+          output=$(qemu-x86_64 -cpu Westmere "$python" -c 'import absrbrs' 2>&1) || status=$?
+          echo "$output"
+          [ "$status" -eq 1 ]
+          grep -q '^ImportError: this build of absrbrs is compiled for x86-64-v3' <<< "$output"
 
   # Users without a matching wheel build from the sdist: check that it builds and works.
   test-sdist:
