@@ -1,4 +1,4 @@
-//! The Fast tier against the Accurate tier (itself within 2e-13 of Arb): on random points, and
+//! The Fast tier against the Accurate tier (itself within 2e-14 of Arb): on random points, and
 //! on both sides of every region boundary of the Fast composite.
 
 use absrbrs::faddeeva::{self, Complex64, Tier};

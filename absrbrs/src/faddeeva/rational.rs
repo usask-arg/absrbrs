@@ -12,8 +12,8 @@
 
 use num_complex::Complex64;
 
-use super::fma;
-use crate::faddeeva::FRAC_1_SQRT_PI as C;
+use super::FRAC_1_SQRT_PI as C;
+use super::composite::fma;
 
 /// The coefficients of one depth: the polynomials A, B, Nₓ, N_y and Aᵢ in X, lowest power first,
 /// each coefficient a polynomial in Y, lowest power first. NA, NB, NX and NY are the numbers of
@@ -156,13 +156,18 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rationa
 
 #[cfg(test)]
 mod tests {
-    use super::super::rational_coefficients::{DEPTH_0, DEPTH_1, DEPTH_2, DEPTH_5};
+    use super::super::rational_coefficients::{
+        DEPTH_0, DEPTH_1, DEPTH_2, DEPTH_3, DEPTH_5, DEPTH_9,
+    };
     use super::*;
+    use crate::faddeeva::accurate::Accurate;
     use crate::faddeeva::cf::laplace_cf;
+    use crate::faddeeva::composite::{self, Composite, with_rational};
+    use crate::faddeeva::fast::Fast;
     use crate::test_data::reference_file;
 
     /// The depths with a rational form.
-    const DEPTHS: [u32; 4] = [0, 1, 2, 5];
+    const DEPTHS: [u32; 6] = [0, 1, 2, 3, 5, 9];
 
     /// w and w′ of the form of depth `depth` (one of [`DEPTHS`]) at x + iy.
     fn form(depth: u32, x: f64, y: f64) -> (Complex64, Complex64) {
@@ -170,15 +175,18 @@ mod tests {
             0 => DEPTH_0.at(y).w::<true>(x),
             1 => DEPTH_1.at(y).w::<true>(x),
             2 => DEPTH_2.at(y).w::<true>(x),
+            3 => DEPTH_3.at(y).w::<true>(x),
             5 => DEPTH_5.at(y).w::<true>(x),
+            9 => DEPTH_9.at(y).w::<true>(x),
             _ => unreachable!("no rational form of depth {depth}"),
         }
     }
 
     /// Every form equals the complex continued fraction of its depth (`cf::laplace_cf`) to
     /// rounding: K to 1e-14 of K, w to 1e-14 of |w| and w′ to 1e-14 of |w′|, on arcs of radius
-    /// 5.75 to 10⁴ at 17 angles from 0 to π/2 for each sign of x (y = 0 included), at x = 0,
-    /// and near the real axis.
+    /// 5.75 to 10⁴ (the arcs outside the depth's band included, except those of depth 9 below
+    /// 8) at 17 angles from 0 to π/2 for each sign of x (y = 0 included), at x = 0, and near the
+    /// real axis.
     #[test]
     fn forms_equal_the_continued_fraction() {
         let mut points = Vec::new();
@@ -188,18 +196,21 @@ mod tests {
             for j in 0..=16 {
                 let theta = std::f64::consts::FRAC_PI_2 * f64::from(j) / 16.0;
                 points.extend([
-                    (r * theta.cos(), r * theta.sin()),
-                    (-r * theta.cos(), r * theta.sin()),
+                    (r, r * theta.cos(), r * theta.sin()),
+                    (r, -r * theta.cos(), r * theta.sin()),
                 ]);
             }
-            points.push((0.0, r));
+            points.push((r, 0.0, r));
             for y in [1e-300, 1e-10, 1e-3] {
-                points.push((r, y));
+                points.push((r, r, y));
             }
         }
-        let mut worst = 0.0f64;
         for depth in DEPTHS {
-            for &(x, y) in &points {
+            let mut worst = 0.0f64;
+            for &(r, x, y) in &points {
+                if depth == 9 && r < 8.0 {
+                    continue;
+                }
                 let (w, dw) = form(depth, x, y);
                 let (wc, dwc) = laplace_cf::<true>(Complex64::new(x, y), depth);
                 let errors = [
@@ -215,8 +226,8 @@ mod tests {
                     worst = worst.max(e);
                 }
             }
+            eprintln!("depth {depth} vs the complex continued fraction: worst {worst:e}");
         }
-        eprintln!("rational forms vs the complex continued fraction: worst {worst:e}");
     }
 
     /// The forms are even (K, K_y) and odd (Im w, K_x) in x, bitwise.
@@ -232,17 +243,13 @@ mod tests {
         }
     }
 
-    /// Each form meets the Fast-tier bounds in its band against Arb (the committed grid,
-    /// reference/data/faddeeva.jsonl): value error ≤ 1e-6 of K, derivative error ≤ 1e-5 of |w′|,
-    /// at every grid point in the band of its depth (depth 0 from 1750, 1 from 50, 2 from 15 and
-    /// 5 from 5.75 up to the next edge), outside the Taylor patches (y ≤ 0.01 and x < 6) and the
-    /// Gauss continued fraction (y < 10⁻⁶ and x < 27), and below |z| = 10⁵⁰.
-    #[test]
-    fn forms_meet_the_fast_bounds_in_their_bands() {
+    /// Each form meets its tier's bounds in its band against Arb (the committed grid,
+    /// reference/data/faddeeva.jsonl), at every grid point the tier evaluates with it, with the
+    /// worst error of each band printed.
+    fn forms_meet_the_bounds_in_their_bands<T: Composite>(value: f64, derivative: f64) {
         let Some(text) = reference_file("faddeeva.jsonl") else {
             return;
         };
-        let edges = [f64::INFINITY, 1750.0, 50.0, 15.0, 5.75];
         let (mut worst, mut points) = ([(0.0f64, 0.0f64); 4], [0usize; 4]);
         for line in text.lines() {
             let r: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -251,15 +258,11 @@ mod tests {
             let hi = |name: &str, i: usize| out[name]["hi"][i].as_f64().unwrap();
             for (i, x) in r["inputs"]["x"].as_array().unwrap().iter().enumerate() {
                 let x = x.as_f64().unwrap();
-                let r2 = x * x + y * y;
-                if (y <= 0.01 && x < 6.0) || (y < 1e-6 && x < 27.0) || r2 >= 1e100 {
-                    continue;
-                }
-                let Some(band) = (0..4).find(|&n| r2 >= edges[n + 1] * edges[n + 1]) else {
+                let region = composite::region::<T>(x, y);
+                let Some(band) = T::BANDS.iter().position(|b| b.1 == region) else {
                     continue;
                 };
-                let depth = DEPTHS[band];
-                let (w, dw) = form(depth, x, y);
+                let (w, dw) = with_rational!(T, region, y, |r| r.w::<true>(x), unreachable!());
                 let (k, dw_re, dw_im) = (hi("w_re", i), hi("dw_re", i), hi("dw_im", i));
                 let ve = if k < f64::MIN_POSITIVE {
                     0.0
@@ -267,24 +270,30 @@ mod tests {
                     (w.re - k).abs() / k
                 };
                 let de = (dw.re - dw_re).abs().max((dw.im - dw_im).abs()) / dw_re.hypot(dw_im);
+                assert!(ve <= value, "{region:?} at ({x}, {y}): value error {ve:e}");
                 assert!(
-                    ve <= 1e-6,
-                    "depth {depth} at ({x}, {y}): value error {ve:e}"
-                );
-                assert!(
-                    de <= 1e-5,
-                    "depth {depth} at ({x}, {y}): derivative error {de:e}"
+                    de <= derivative,
+                    "{region:?} at ({x}, {y}): derivative error {de:e}"
                 );
                 worst[band] = (worst[band].0.max(ve), worst[band].1.max(de));
                 points[band] += 1;
             }
         }
-        for (band, depth) in DEPTHS.iter().enumerate() {
+        for (band, (_, region)) in T::BANDS.iter().enumerate() {
             eprintln!(
-                "depth {depth}: {} points, worst value {:e}, derivative {:e}",
-                points[band], worst[band].0, worst[band].1
+                "{:?} {region:?}: {} points, worst value {:e}, derivative {:e}",
+                T::TIER,
+                points[band],
+                worst[band].0,
+                worst[band].1
             );
-            assert!(points[band] > 0, "depth {depth}: no Arb point in its band");
+            assert!(points[band] > 0, "{region:?}: no Arb point in its band");
         }
+    }
+
+    #[test]
+    fn forms_meet_the_bounds_in_both_tiers() {
+        forms_meet_the_bounds_in_their_bands::<Fast>(1e-6, 1e-5);
+        forms_meet_the_bounds_in_their_bands::<Accurate>(2e-14, 2e-14);
     }
 }

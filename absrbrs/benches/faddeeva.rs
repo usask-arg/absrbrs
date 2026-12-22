@@ -1,4 +1,4 @@
-//! Throughput of the Faddeeva kernels: one point in each Fast-tier region, and the grid points
+//! Throughput of the Faddeeva kernels: one point in each region of the tiers, and the grid points
 //! of representative line windows (the phase 0 workload: O₂ A-band and CO₂ 1.6 µm lines at the
 //! surface, near 30 km and near 65 km, 0.005 cm⁻¹ grid, 25 cm⁻¹ window), against sasktran2's
 //! 8-pole J-pole approximation.
@@ -102,15 +102,16 @@ fn window(centre: f64, mass: f64, gamma: f64, n: f64, t: f64, p: f64) -> (Vec<f6
 fn bench_regions(c: &mut Criterion) {
     let mut group = c.benchmark_group("point");
     let points = [
-        ("weideman", 2.0, 0.5),
-        ("taylor", 3.0, 1e-3),
-        ("exp_cf5", 10.0, 1e-3),
-        ("cf5", 6.0, 1.0),
-        ("cf4", 8.5, 0.5),
-        ("cf3", 12.0, 1.0),
-        ("cf2", 30.0, 1.0),
-        ("cf1", 300.0, 1.0),
-        ("cf0", 3000.0, 1.0),
+        // Fast's region, then Accurate's.
+        ("weideman_weideman", 2.0, 0.5),
+        ("taylor_taylor", 3.0, 1e-3),
+        ("weideman_taylor", 3.0, 0.1),
+        ("gauss_gauss", 10.0, 0.0),
+        ("cf5_weideman", 6.0, 1.0),
+        ("cf5_cf9", 12.0, 1.0),
+        ("cf2_cf5", 30.0, 1.0),
+        ("cf1_cf3", 200.0, 1.0),
+        ("cf0_cf2", 3000.0, 1.0),
     ];
     for (name, x, y) in points {
         group.bench_function(format!("fast/{name}"), |b| {

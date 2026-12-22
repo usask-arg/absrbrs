@@ -156,11 +156,13 @@ fn worst_value_error(tier: Tier) -> f64 {
     worst
 }
 
+/// The Accurate tier to 2e-13. The worst, 7.5e-14, is at p = 0 (condition 1), far out in the
+/// Gaussian wings, where the kernel is exp(−x²) and the rounding of x costs 2x² ulps.
 #[test]
 fn accurate_values_match_arb() {
     let worst = worst_value_error(Tier::Accurate);
     eprintln!("Accurate values vs Arb: worst relative error {worst:e}");
-    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(worst <= 2e-13, "{worst:e}");
 }
 
 /// Every line's contribution is positive, so the kernel's value bound carries over to the sum.
@@ -249,17 +251,8 @@ struct Worst {
     unfloored_at: String,
 }
 
-/// The Accurate tier to 1e-12 of the term scale. Its kernel meets 2e-12 of |w′| in the
-/// derivatives (spec §6.2), but it forms w′ = −2zw + 2i/√π for |z| < 6, an identity that
-/// cancels for roughly 3 < |z| < 6 (spec §6.1 says not to): there K_y loses digits (at x ≈ −3.0,
-/// y ≈ 4.49, 2.4e-13 relative to K_y and 1e-13 of |w′|, where the Fast tier is at 2e-16). This
-/// is the known limit of the tier, deferred to phase 1d.
-///
-/// The loss is largest just inside |z| = 6 at small and moderate y, on ∂σ/∂p: the worst here is
-/// 8.9e-13 (condition 7, 260 K and 300 Pa, ν = 1000.006216, |x| ≈ 5.9), sampled by the grid's
-/// band at |x| ≈ 5.2–6.1 of conditions 6 and 7; a finer sweep in review found 9.2e-13 at 220 K,
-/// 500 Pa, ν = 1000.00572 (not in the reference data). The margin to the bound is therefore only about 1.1×. Any change to
-/// the kernels (Tasks 6 and 7) must rerun this test; the phase 1d kernel fix removes the limit.
+/// The Accurate tier to 5e-14 of the term scale (the worst is 6e-15): its kernel meets 2e-14 of
+/// |w′| in the derivatives, by the derivative of each region's own formula (spec §6.1).
 #[test]
 fn accurate_state_derivatives_match_arb() {
     let w = worst_derivative_error(Tier::Accurate);
@@ -267,7 +260,7 @@ fn accurate_state_derivatives_match_arb() {
         "Accurate derivatives vs Arb: worst {:e} at {} ({:e} without the floor)",
         w.error, w.at, w.unfloored
     );
-    assert!(w.error <= 1e-12, "{:e} at {}", w.error, w.at);
+    assert!(w.error <= 5e-14, "{:e} at {}", w.error, w.at);
 }
 
 /// The Fast tier to 1e-5 of the term scale, its kernel's derivative bound relative to |w′|
@@ -374,11 +367,8 @@ fn worst_line_derivative_error(tier: Tier) -> Worst {
     worst
 }
 
-/// The Accurate tier to 1e-12 of the term scale, as for the state derivatives, and with the same
-/// limit (see `accurate_state_derivatives_match_arb`): the worst is 9.2e-13 (condition 7, 260 K
-/// and 300 Pa, ∂σ/∂γ_air of line 0, ν = 1000.006216, |z| → 6⁻, one of the three points of the
-/// state grid's band there), and a finer 1e-7 cm⁻¹ sweep in review found 9.3e-13 (not in the
-/// reference data): a margin of about 1.1×, as for the state derivatives.
+/// The Accurate tier to 5e-14 of the term scale, as for the state derivatives (the worst is
+/// 4e-15).
 #[test]
 fn accurate_line_derivatives_match_arb() {
     let w = worst_line_derivative_error(Tier::Accurate);
@@ -386,7 +376,7 @@ fn accurate_line_derivatives_match_arb() {
         "Accurate line derivatives vs Arb: worst {:e} at {} ({:e} without the floor, at {})",
         w.error, w.at, w.unfloored, w.unfloored_at
     );
-    assert!(w.error <= 1e-12, "{:e} at {}", w.error, w.at);
+    assert!(w.error <= 5e-14, "{:e} at {}", w.error, w.at);
 }
 
 /// The Fast tier to 1e-5 of the term scale, its kernel's derivative bound relative to |w′|.

@@ -1,6 +1,6 @@
-"""Both Faddeeva tiers against Arb: a dense grid (with every Fast-tier boundary and Johnson's
-branch thresholds, and the double on the other side of each) and random points, computed at run
-time (spec §6.2 metrics)."""
+"""Both Faddeeva tiers against Arb: a dense grid (with every region boundary of both tiers, and
+the double on the other side of each), both sides of every |z| circle, and random points, computed
+at run time (spec §6.2 metrics)."""
 
 from __future__ import annotations
 
@@ -9,18 +9,20 @@ from numpy.typing import NDArray
 
 from absrbrs import special
 
-TARGETS = {"fast": (1e-6, 1e-5), "accurate": (2e-13, 2e-12)}
-X_EDGES = np.array([5.75, 6.0, 15.0, 27.0, 50.0, 1750.0])
-Y_EDGES = np.array([1e-6, 0.01, 0.1])
-# Johnson's internal branch thresholds (Accurate tier): |x| = 10, 28, 4000 and 1e7; y = 1e-10, 5, 7.
-JOHNSON_X = np.array([10.0, 28.0, 4000.0, 1e7])
-JOHNSON_Y = np.array([1e-10, 5.0, 7.0])
+TARGETS = {"fast": (1e-6, 1e-5), "accurate": (2e-14, 2e-14)}
+# The |z| at which each tier changes the depth of its continued fraction (docs/theory/faddeeva.md).
+RADII = np.array([5.75, 15.0, 50.0, 1750.0, 9.5, 23.0, 80.0, 300.0])
+# On the real axis, those and the ends of the near-axis regions (6 and 9.5, and 27).
+X_EDGES = np.unique([*RADII, 6.0, 27.0])
+# The tops of the near-axis regions: 0.01 and 1e-6 (Fast), 0.25 and 1e-22 (Accurate).
+Y_EDGES = np.array([1e-22, 1e-6, 0.01, 0.25])
+CIRCLE_ANGLES = np.linspace(0.0, np.pi / 2, 129)
 RANDOM_POINTS = 200_000
 SEED = 20261015
 
 
 def points() -> NDArray[np.complex128]:
-    """The dense grid and the random points, x ≥ 0 and y ≥ 0."""
+    """The dense grid, the circles and the random points, x ≥ 0 and y ≥ 0."""
     xs = np.unique(
         np.concatenate(
             [
@@ -28,8 +30,6 @@ def points() -> NDArray[np.complex128]:
                 10.0 ** (np.arange(-128, 129) / 16),
                 X_EDGES,
                 np.nextafter(X_EDGES, -np.inf),
-                JOHNSON_X,
-                np.nextafter(JOHNSON_X, -np.inf),
             ]
         )
     )
@@ -41,12 +41,12 @@ def points() -> NDArray[np.complex128]:
                 Y_EDGES,
                 np.nextafter(Y_EDGES, np.inf),
                 np.nextafter(Y_EDGES, -np.inf),
-                JOHNSON_Y,
-                np.nextafter(JOHNSON_Y, np.inf),
             ]
         )
     )
     gx, gy = np.meshgrid(xs, ys)
+    radii = np.concatenate([RADII * (1.0 - 1e-15), RADII * (1.0 + 1e-15)])
+    cx, cy = np.outer(radii, np.cos(CIRCLE_ANGLES)), np.outer(radii, np.sin(CIRCLE_ANGLES))
     rng = np.random.default_rng(SEED)
     rx = np.where(
         rng.integers(0, 2, RANDOM_POINTS) == 0,
@@ -56,8 +56,8 @@ def points() -> NDArray[np.complex128]:
     ry = np.where(
         rng.integers(0, 10, RANDOM_POINTS) == 0, 0.0, 10.0 ** rng.uniform(-30, 6, RANDOM_POINTS)
     )
-    x = np.concatenate([gx.ravel(), rx])
-    y = np.concatenate([gy.ravel(), ry])
+    x = np.concatenate([gx.ravel(), cx.ravel(), rx])
+    y = np.concatenate([gy.ravel(), cy.ravel(), ry])
     z = np.empty(x.shape, dtype=np.complex128)
     z.real, z.imag = x, y
     return z

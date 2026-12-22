@@ -1,4 +1,4 @@
-"""Check that the Fast tier's hot loops keep their packed (SIMD) operations.
+"""Check that the hot loops of both tiers keep their packed (SIMD) operations.
 
 The loops of the rational regions (`LOOPS` below, in absrbrs/src/profile/mod.rs) are a few
 multiply-adds and at most one division per point; vectorised, they run two or four points at a

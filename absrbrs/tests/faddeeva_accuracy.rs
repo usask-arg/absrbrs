@@ -46,14 +46,14 @@ fn accurate_tier_meets_its_targets() {
         v.0, v.1, v.2, d.0, d.1, d.2
     );
     assert!(
-        v.0 <= 2e-13,
+        v.0 <= 2e-14,
         "value error {:e} at x = {}, y = {}",
         v.0,
         v.1,
         v.2
     );
     assert!(
-        d.0 <= 2e-12,
+        d.0 <= 2e-14,
         "derivative error {:e} at x = {}, y = {}",
         d.0,
         d.1,
