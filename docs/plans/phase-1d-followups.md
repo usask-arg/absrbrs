@@ -576,8 +576,8 @@ tiers.
 - **aarch64 re-measurement**: the engine rows and the sasktran2 comparison of this part on the
   M4 Pro. The line block with state rows was scalar there too, and now vectorises (from the
   assembly of a build for `aarch64-apple-darwin`; not timed).
-- **The vectorisation check on macOS** does not see inlined copies (Decision 7). An aarch64
-  Linux runner would.
+- **The vectorisation check on macOS** does not see inlined copies (Decision 7): closed; CI runs
+  it on aarch64 Linux, which does.
 - **Deferred by the design (§5)**: a cheaper Weideman; `Table::at` once per region.
 - **From part 1, unchanged**: the rest of spec §8.5; reporting the sasktran2
   `Grid1DView::lower_bound` issue upstream (the maintainer's call); the `THIRD_PARTY.md`

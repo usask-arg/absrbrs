@@ -246,7 +246,9 @@ jobs:
       matrix:
         python-version: ["3.11", "3.14"]
         platform:
-          - runner: ubuntu-latest
+          # Not a later Ubuntu: from 26.04 the runner's own C library is built for x86-64-v3, so
+          # nothing runs on the emulated older CPU below.
+          - runner: ubuntu-24.04
             artifact: wheels-linux-x86_64
           - runner: ubuntu-24.04-arm
             artifact: wheels-linux-aarch64

@@ -86,7 +86,7 @@ only to releases at least a week old.
   - the Rust tests on Linux, macOS and Windows, on Linux also built for x86-64-v3 (as the
     x86-64 wheels are), and `cargo check` of the libraries with Rust 1.85.0 (the MSRV);
   - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, for the
-    baseline and for x86-64-v3, and on macOS aarch64;
+    baseline and for x86-64-v3, and on Linux aarch64;
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
     and on Linux also with Python 3.11 and the oldest supported numpy (1.26);
   - the strict documentation build and the type stubs;

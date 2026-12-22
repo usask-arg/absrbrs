@@ -79,8 +79,8 @@ All notable changes to absrbrs are recorded here. The format follows
   HAPI at build time (never stored in the repository or the site). The documentation build
   now needs network access to hitran.org; `ABSRBRS_DOCS_HITRAN_CACHE` reuses the downloads
   across local builds. `hitran-api==1.3.0.0` is added to the `docs` extra.
-- `tools/check_vectorised.py` and a CI job (Linux x86-64 with and without `+fma`, macOS
-  aarch64): the Fast tier's hot loops keep their packed divisions in the release build
+- `tools/check_vectorised.py` and a CI job (Linux x86-64, for the baseline and for x86-64-v3,
+  and Linux aarch64): the Fast tier's hot loops keep their packed divisions in the release build
   (`CONTRIBUTING.md`, "Keeping the hot loops vectorised").
 - `benchmarks/sasktran2_speed.py`: the speed of absrbrs against sasktran2's `LineAbsorber` on
   the user's own HITRAN tables (spec §8.5, values only on the sasktran2 side), each
