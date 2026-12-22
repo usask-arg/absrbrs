@@ -9,28 +9,28 @@
       0.00031622776601683794
     ],
     "derivative_target": 1e-05,
-    "exempt": 5243,
+    "exempt": 5250,
     "max_derivative_error": 4.897960786159643e-07,
     "max_value_error": 4.897960785604479e-07,
-    "points": 350224,
+    "points": 351203,
     "tier": "fast",
     "value_target": 1e-06
   },
   {
     "at_derivative": [
-      5.862903448441379,
-      0.0005841358972583043
+      79.99999999999999,
+      0.24999999999999997
     ],
     "at_value": [
-      6.03125,
-      0.10000000000000002
+      80.0,
+      0.00021544346900318845
     ],
-    "derivative_target": 2e-12,
-    "exempt": 5243,
-    "max_derivative_error": 8.821011155482334e-13,
-    "max_value_error": 9.614515050289672e-14,
-    "points": 350224,
+    "derivative_target": 2e-14,
+    "exempt": 5250,
+    "max_derivative_error": 8.607274469768615e-15,
+    "max_value_error": 8.534462601288812e-15,
+    "points": 351203,
     "tier": "accurate",
-    "value_target": 2e-13
+    "value_target": 2e-14
   }
 ]

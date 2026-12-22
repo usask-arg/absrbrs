@@ -11,10 +11,9 @@ code of [sasktran2](https://github.com/usask-arg/sasktran2), which will depend o
 
 **Status:** pre-alpha. Phase 1c-ii (line-parameter derivatives and the adjoint, in Rust and
 Python) is complete, after phase 1c-i (cross sections and their temperature, pressure and VMR
-derivatives). Phase 1d is under way: its first two parts, a faster Fast tier and a cheaper line
-core, are complete; still to come are the full comparison with sasktran2 and HAPI (spec §8.5), the
-benchmarks against the performance targets, the Accurate kernel's derivative fix, and release
-0.1.0. See the
+derivatives). Phase 1d is under way: its first three parts, a faster Fast tier, a cheaper line
+core and a faster, more accurate Accurate tier, are complete; still to come are the full comparison
+with sasktran2 and HAPI (spec §8.5) and release 0.1.0. See the
 [design specification](https://github.com/usask-arg/absrbrs/blob/main/docs/specs/2026-10-14-absrbrs-design.md)
 and [CONTRIBUTING.md](https://github.com/usask-arg/absrbrs/blob/main/CONTRIBUTING.md).
 
