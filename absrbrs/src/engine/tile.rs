@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use super::{Condition, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
-use crate::profile::{self, Coefficients, LineProfile};
+use crate::profile::{self, Block, Coefficients, LineProfile, LineTerms, Point};
 use crate::state::{
     LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape, line_shape_jacobians,
     line_shape_state_jacobian, line_shift,
@@ -311,7 +311,7 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                |_, _, _| {},
+                (),
             );
         }
     }
@@ -406,13 +406,13 @@ impl LineByLine {
                     self.options.tier,
                     &mut out[window],
                     &mut rows,
-                    |_, _, _| {},
+                    (),
                 );
                 continue;
             }
             if let [(c, slice, offset)] = targets[..] {
                 // One parameter term on this line (the common case): its slice directly, the
-                // same arithmetic as the loop below, without the loop over the targets.
+                // same arithmetic as below, without the loop over the targets.
                 let values = &mut lines[slice].values[offset..];
                 profile::add_values_and_derivatives(
                     &grid[window.clone()],
@@ -421,7 +421,7 @@ impl LineByLine {
                     self.options.tier,
                     &mut out[window],
                     &mut rows,
-                    |i, x, point| values[i] += c.term_at(x, point),
+                    OneTarget { c, values },
                 );
                 continue;
             }
@@ -432,23 +432,57 @@ impl LineByLine {
                 self.options.tier,
                 &mut out[window],
                 &mut rows,
-                each_target(&targets, &mut lines),
+                EachTarget {
+                    targets: &targets,
+                    lines: &mut lines,
+                },
             );
         }
     }
 }
 
+/// The parameter terms of a line with one target: its coefficients, and its values from the
+/// window's first point on.
+struct OneTarget<'a> {
+    c: Coefficients,
+    values: &'a mut [f64],
+}
+
+impl LineTerms for OneTarget<'_> {
+    // σ, two rows and this slice are too many for the one loop to vectorise.
+    const BLOCKS_FROM: usize = 2;
+
+    #[inline(always)]
+    fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+        self.values[i] += self.c.term_at(x, point);
+    }
+
+    fn add_block(&mut self, start: usize, block: &Block) {
+        block.add_terms(&self.c, &mut self.values[start..]);
+    }
+}
+
 /// The parameter terms of a line with several targets ((coefficients, slice of `lines`, offset
-/// of the window's first point in it)), added at each point. A loop over the targets inside the
-/// profile's loop over the points: that loop does not vectorise, and `tools/check_vectorised.py`
-/// expects so of the instantiations with this closure, which it finds by this function's name.
-fn each_target<'t>(
+/// of the window's first point in it)).
+struct EachTarget<'t, 'a> {
     targets: &'t [(Coefficients, usize, usize)],
-    lines: &'t mut [LineSlice<'_>],
-) -> impl FnMut(usize, f64, &profile::Point) + 't {
-    move |i, x, point| {
-        for &(c, slice, offset) in targets {
-            lines[slice].values[offset + i] += c.term_at(x, point);
+    lines: &'t mut [LineSlice<'a>],
+}
+
+impl LineTerms for EachTarget<'_, '_> {
+    const BLOCKS_FROM: usize = 0;
+
+    #[inline(always)]
+    fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+        for &(c, slice, offset) in self.targets {
+            self.lines[slice].values[offset + i] += c.term_at(x, point);
+        }
+    }
+
+    #[inline(always)]
+    fn add_block(&mut self, start: usize, block: &Block) {
+        for (c, slice, offset) in self.targets {
+            block.add_terms(c, &mut self.lines[*slice].values[offset + start..]);
         }
     }
 }

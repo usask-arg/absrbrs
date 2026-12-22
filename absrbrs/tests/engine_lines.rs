@@ -304,8 +304,9 @@ fn values_and_state_rows_equal_the_state_jacobian_bitwise() {
     }
 }
 
-/// A parameter's column does not depend on the other parameters of the call: alone (one
-/// target per line, the line block's direct path) and among every field of every line (several
+/// A parameter's column does not depend on the other parameters or on the states of the call:
+/// alone (one target per line: the line block's direct path, in one loop over the points with
+/// no state and one, in blocks with three) and among every field of every line (several
 /// targets per line), bitwise, on both tiers.
 #[test]
 fn a_parameter_alone_equals_its_column_among_others_bitwise() {
@@ -315,20 +316,17 @@ fn a_parameter_alone_equals_its_column_among_others_bitwise() {
         let lbl = calculator(Options::default().with_tier(tier));
         let (_, _, together, layout) = jacobian(&lbl, &grid, &CONDITIONS, &STATES, &all).unwrap();
         for (k, param) in all.iter().enumerate().step_by(5) {
-            let (_, _, alone, layout1) = jacobian(
-                &lbl,
-                &grid,
-                &CONDITIONS,
-                &STATES,
-                std::slice::from_ref(param),
-            )
-            .unwrap();
-            for c in 0..CONDITIONS.len() {
-                assert_eq!(
-                    bits(&dense(&layout1, &alone, 0, c)),
-                    bits(&dense(&layout, &together, k, c)),
-                    "{tier:?}, parameter {k}, condition {c}"
-                );
+            for states in [&STATES[..0], &STATES[..1], &STATES] {
+                let param = std::slice::from_ref(param);
+                let (_, _, alone, layout1) =
+                    jacobian(&lbl, &grid, &CONDITIONS, states, param).unwrap();
+                for c in 0..CONDITIONS.len() {
+                    assert_eq!(
+                        bits(&dense(&layout1, &alone, 0, c)),
+                        bits(&dense(&layout, &together, k, c)),
+                        "{tier:?}, {states:?}, parameter {k}, condition {c}"
+                    );
+                }
             }
         }
     }

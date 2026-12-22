@@ -134,7 +134,8 @@ jobs:
           key: ${{ matrix.name }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Disassembles the engine benchmark (release profile, fat LTO) and checks that the
-      # rational-region loops kept their packed divisions (CONTRIBUTING.md).
+      # rational-region loops kept their packed operations (CONTRIBUTING.md). Linux checks every
+      # inlined copy, with binutils' objdump and addr2line; macOS out-of-line copies.
       - name: Check the hot loops are vectorised
         run: python3 tools/check_vectorised.py
 

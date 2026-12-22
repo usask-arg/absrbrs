@@ -107,17 +107,19 @@ only to releases at least a week old.
 ## Keeping the hot loops vectorised
 
 The Fast tier's time goes mostly into the loops of the rational regions (Cf0 to Cf5): a few
-multiply-adds and one division per point, which the compiler vectorises (two or four points per
-division). A change that stops one vectorising leaves every result bitwise the same and makes
-its path 40 to 100 % slower, so `tools/check_vectorised.py` checks the release build: it
-disassembles the engine benchmark and fails if an instantiation of one of the loops has no packed
-division (`divpd`/`vdivpd`, or `fdiv` on `.2d` vectors). The loops are the functions
-`rational_values`, `rational_derivatives`, `rational_sums` (the adjoint on aarch64) and
-`rational_terms` (the adjoint elsewhere) in `absrbrs/src/profile/mod.rs`: inlined into their
-paths, and out of line in the check's build (`--cfg absrbrs_check_vectorised`, which the script
-adds) so that each keeps its symbol. One exception is expected and not checked: the line block's
-instances for a line with several parameter targets (`engine::tile::each_target`: a loop over the
-targets at each point).
+multiply-adds and at most one division per point, which the compiler vectorises (two or four
+points at a time). A change that stops one vectorising leaves every result bitwise the same and
+makes its path 40 % slower or worse, up to three times, so `tools/check_vectorised.py` checks
+the release build: it disassembles the engine benchmark and fails if a copy of one of the loops
+has no packed operation. The loops are functions in `absrbrs/src/profile/mod.rs`:
+`rational_values`, `rational_derivatives`, `rational_block`, `block_update`, `rational_terms`
+(the adjoint) and `rational_sums` (the adjoint on aarch64).
+
+They are inlined into their paths, and a loop can vectorise in one place and not in another. On
+Linux the check looks at each inlined copy, which it finds with `addr2line` in a build with line
+tables. On macOS, which has no `addr2line`, it builds with `--cfg absrbrs_check_vectorised`, which
+keeps the loops out of line, and checks one copy of each instantiation: run it on Linux before
+relying on a change to these loops.
 
 What phase 1d learned about keeping them vectorised:
 
@@ -129,6 +131,12 @@ What phase 1d learned about keeping them vectorised:
   floating-point sum on aarch64, not on x86-64. There the adjoint computes its terms into a
   small buffer (`rational_terms`, vectorised) and sums them in a second pass: the same
   additions in the same order, so the same bits, and about twice as fast.
+- **Write one thing per loop when there are many outputs.** The one loop over σ, the state rows
+  and a line parameter stops vectorising from two state rows. Then the points go through a
+  buffer of 32 (`Block`): one loop evaluates the rational form, and one loop per output reads it.
+- **Copy what a loop only reads.** Behind a reference, the line's constants may overlap the
+  memory that the loop writes, as far as the compiler knows; `rational_derivatives` works on
+  local copies. Whether it needs them depends on where it is inlined.
 - **Keep range finding out of line.** `profile::region_ranges` is one non-generic
   `#[inline(never)]` function; inlined, its searches and branches end up in the functions of
   the loops around it.
@@ -138,7 +146,8 @@ What phase 1d learned about keeping them vectorised:
 
 If the check fails after a change, compare the timing of the affected path (the engine
 benchmark) before and after, and restructure the loop. If a new loop is hot, give it a named
-function with the same two `cfg_attr` inline attributes and add it to `LOOPS` in the script.
+function with the same two `cfg_attr` inline attributes and add it to `LOOPS` in the script,
+with the operation that it must have packed.
 
 ## Reference data
 

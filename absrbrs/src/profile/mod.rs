@@ -490,7 +490,7 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
     }
     let y = p.y + 0.0;
     let (cy, c2y) = scales(y);
-    let mut terms: AdjointTerms = [[0.0; ADJOINT_BLOCK]; 4];
+    let mut terms: AdjointTerms = [[0.0; BLOCK]; 4];
     fast_ranges(grid, p, y, |region, range| {
         let (grid, g) = (&grid[range.clone()], &g[range]);
         with_rational!(
@@ -523,21 +523,50 @@ fn add_triplet(sums: &mut [f64; 4], gi: f64, x: f64, k: Kernel) {
     sums[3] += gi * k.k_y;
 }
 
+/// One line's terms of the line parameters, which [`add_values_and_derivatives`] adds beside σ
+/// and the state rows; `()` for none.
+pub(crate) trait LineTerms {
+    /// The number of state rows from which the rational regions run in blocks
+    /// ([`rational_derivatives_in_blocks`], [`add_block`](Self::add_block)) and not in one loop
+    /// over the points ([`rational_derivatives`], [`add_at`](Self::add_at)). Where the one loop
+    /// vectorises, it is the faster of the two (up to 37 % less time on x86-64 with FMA); it does
+    /// not when it writes too many slices, or loops over the terms at each point. The blocks'
+    /// loops do either way.
+    const BLOCKS_FROM: usize;
+
+    /// Adds the terms at the window's point `i`, at x.
+    fn add_at(&mut self, i: usize, x: f64, point: &Point);
+
+    /// Adds the terms at the points of `block`, the window's points from `start` on: bitwise
+    /// [`add_at`](Self::add_at) at each.
+    fn add_block(&mut self, start: usize, block: &Block);
+}
+
+impl LineTerms for () {
+    const BLOCKS_FROM: usize = usize::MAX;
+
+    #[inline(always)]
+    fn add_at(&mut self, _: usize, _: f64, _: &Point) {}
+
+    fn add_block(&mut self, _: usize, _: &Block) {}
+}
+
 /// Adds this line's σ term to `out[i]` ([`LineProfile::add_value_at`]), and its derivative
 /// terms to `jac[k][i]` for each of the N directions ([`Coefficients::add_term_at`]), at each
-/// grid point `grid[i]` (every slice has the length of `grid`), then calls `more(i, xᵢ,
-/// point)` (the line parameters' terms, or nothing). The directions are independent, so the
-/// result for one direction does not depend on N or on `more`. The Fast tier runs one loop per
-/// region range ([`fast_ranges`]), the Accurate tier point by point; either way each point's
+/// grid point `grid[i]` (every slice has the length of `grid`), and the line parameters' terms
+/// (`more`, or nothing). The directions are independent, so the result for one direction does
+/// not depend on N or on `more`. The Fast tier runs one loop per region range
+/// ([`fast_ranges`]), or in a rational range one per block and output
+/// ([`LineTerms::BLOCKS_FROM`]); the Accurate tier runs point by point. Each way, each point's
 /// [`Point`] is bitwise that of `point`, one point at a time.
-pub(crate) fn add_values_and_derivatives<const N: usize>(
+pub(crate) fn add_values_and_derivatives<const N: usize, M: LineTerms>(
     grid: &[f64],
     p: &LineProfile,
     coefficients: &[Coefficients; N],
     tier: Tier,
     out: &mut [f64],
     jac: &mut [&mut [f64]; N],
-    mut more: impl FnMut(usize, f64, &Point),
+    mut more: M,
 ) {
     if tier != Tier::Fast {
         for (i, &nu) in grid.iter().enumerate() {
@@ -547,11 +576,12 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
             for (row, c) in jac.iter_mut().zip(coefficients) {
                 row[i] = c.add_term_at(x, &point, row[i]);
             }
-            more(i, x, &point);
+            more.add_at(i, x, &point);
         }
         return;
     }
     let y = p.y + 0.0;
+    let mut block = Block::new();
     fast_ranges(grid, p, y, |region, range| {
         let start = range.start;
         // Every slice cut to the range's length n, so that the indexing below needs no check.
@@ -564,8 +594,22 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
             y,
             |r| {
                 let r = r.with_factor(p.factor());
-                let more = |i, x, point: &Point| more(start + i, x, point);
-                rational_derivatives(&r, p, coefficients, grid, out, &mut rows, more);
+                if N >= M::BLOCKS_FROM {
+                    let more = |i, block: &Block| more.add_block(start + i, block);
+                    rational_derivatives_in_blocks(
+                        &r,
+                        p,
+                        coefficients,
+                        grid,
+                        out,
+                        &mut rows,
+                        more,
+                        &mut block,
+                    );
+                } else {
+                    let more = |i, x, point: &Point| more.add_at(start + i, x, point);
+                    rational_derivatives(&r, p, coefficients, grid, out, &mut rows, more);
+                }
             },
             {
                 let xs = grid.iter().map(|&nu| p.x_fast(nu));
@@ -575,19 +619,20 @@ pub(crate) fn add_values_and_derivatives<const N: usize>(
                     for (row, c) in rows.iter_mut().zip(coefficients) {
                         row[i] = c.add_term_at(x, &point, row[i]);
                     }
-                    more(start + i, x, &point);
+                    more.add_at(start + i, x, &point);
                 });
             }
         )
     });
 }
 
-/// The loops of the rational regions (Cf0 to Cf5), one function per path: the hot loops of the
-/// Fast tier. Inlined into their paths; built with `--cfg absrbrs_check_vectorised`, they are
-/// out of line instead, so that `tools/check_vectorised.py` finds each by name in that build and
-/// checks that it kept its packed divisions (nothing else notices when a change stops them
-/// vectorising: the results are the same). Out of line in every build they would cost 10 to
-/// 15 % on some paths (the values on x86-64, the Jacobians with FMA; i9-7920X).
+/// The loops of the rational regions (Cf0 to Cf5): the hot loops of the Fast tier, each a
+/// function by itself. `tools/check_vectorised.py` checks that each copy of each keeps its
+/// packed operations (nothing else notices when a change stops one vectorising: the results are
+/// the same). They are inlined into their paths, where the check finds them by the line tables;
+/// where it cannot (macOS), it builds with `--cfg absrbrs_check_vectorised`, which keeps them
+/// out of line, and finds them by name. Out of line in every build they would cost 10 to 15 % on
+/// some paths (the values on x86-64, the Jacobians with FMA; i9-7920X).
 ///
 /// [`add_values`]'s loop: adds s·A/B to `out[i]` at each `grid[i]` (`r` carries the line's
 /// factor s, [`Rational::with_factor`]).
@@ -604,12 +649,13 @@ fn rational_values<const NA: usize, const NB: usize, const NX: usize, const NY: 
     }
 }
 
-/// The points per block of [`rational_sums_in_blocks`]. On x86-64 (i9-7920X, with and without
-/// FMA) 32 was the fastest of 16 to 256, or level with it, on grids of 30 to 10⁵ points.
-const ADJOINT_BLOCK: usize = 32;
+/// The points per block of [`rational_sums_in_blocks`] and of [`Block`]. On x86-64 (i9-7920X,
+/// with and without FMA) 32 was the adjoint's fastest of 16 to 256, or level with it, on grids
+/// of 30 to 10⁵ points; for the line parameters 16 to 64 were within about 15 %.
+const BLOCK: usize = 32;
 
 /// The four terms of the adjoint sums at each point of a block ([`rational_terms`]).
-type AdjointTerms = [[f64; ADJOINT_BLOCK]; 4];
+type AdjointTerms = [[f64; BLOCK]; 4];
 
 /// [`adjoint_sums`]' sums over one range: gᵢ times k, x Nₓ/B², x² Nₓ/B² and N_y/B², each summed
 /// in grid order with plain additions. In one loop on aarch64 ([`rational_sums`]), in two
@@ -665,7 +711,7 @@ fn rational_sums_in_blocks<const NA: usize, const NB: usize, const NX: usize, co
     terms: &mut AdjointTerms,
 ) -> [f64; 4] {
     let mut s = [0.0; 4];
-    for (grid, g) in grid.chunks(ADJOINT_BLOCK).zip(g.chunks(ADJOINT_BLOCK)) {
+    for (grid, g) in grid.chunks(BLOCK).zip(g.chunks(BLOCK)) {
         rational_terms(r, p, grid, g, terms);
         let [t0, t1, t2, t3] = &*terms;
         for (((a, b), c), d) in t0.iter().zip(t1).zip(t2).zip(t3).take(grid.len()) {
@@ -679,7 +725,7 @@ fn rational_sums_in_blocks<const NA: usize, const NB: usize, const NX: usize, co
 }
 
 /// The first pass of [`rational_sums_in_blocks`]: gᵢ times k, x Nₓ/B², x² Nₓ/B² and N_y/B² at
-/// each point of one block (`grid` and `g` have the same length, at most [`ADJOINT_BLOCK`]),
+/// each point of one block (`grid` and `g` have the same length, at most [`BLOCK`]),
 /// into the first places of `terms`.
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
@@ -691,7 +737,7 @@ fn rational_terms<const NA: usize, const NB: usize, const NX: usize, const NY: u
     terms: &mut AdjointTerms,
 ) {
     // Every slice cut to the length n, so that the indexing below needs no check.
-    let n = grid.len().min(ADJOINT_BLOCK);
+    let n = grid.len().min(BLOCK);
     let (grid, g) = (&grid[..n], &g[..n]);
     let [t0, t1, t2, t3] = terms;
     for i in 0..n {
@@ -722,18 +768,166 @@ fn rational_derivatives<
     rows: &mut [&mut [f64]; N],
     mut more: impl FnMut(usize, f64, &Point),
 ) {
-    // Every slice cut to the length n, so that the indexing below needs no check.
+    // Every slice cut to the length n, so that the indexing below needs no check. The line's
+    // constants are copied: behind their references, the compiler may not know that the loop's
+    // writes leave them alone (it then reads them again at every point, and the loop does not
+    // vectorise; phase 1d part 2: the state Jacobian took two to three times as long).
     let n = grid.len();
-    let out = &mut out[..n];
+    let (grid, out) = (&grid[..n], &mut out[..n]);
     let mut rows = rows.each_mut().map(|row| &mut row[..n]);
-    for (i, &nu) in grid.iter().enumerate() {
-        let x = p.x_fast(nu);
+    let (p, coefficients) = (*p, *coefficients);
+    for i in 0..n {
+        let x = p.x_fast(grid[i]);
         let point = Point::Rational(r.parts(x));
         out[i] = p.add_value_at(&point, out[i]);
-        for (row, c) in rows.iter_mut().zip(coefficients) {
+        for (row, c) in rows.iter_mut().zip(&coefficients) {
             row[i] = c.add_term_at(x, &point, row[i]);
         }
         more(i, x, &point);
+    }
+}
+
+/// [`rational_derivatives`] in blocks of points, with a loop per output: each block's points
+/// into `block` (overwritten), then σ, each direction's row and the line parameters' terms from
+/// it (`more(i, block)` for the block that starts at point i).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)] // those of `rational_derivatives`, and the scratch
+fn rational_derivatives_in_blocks<
+    const N: usize,
+    const NA: usize,
+    const NB: usize,
+    const NX: usize,
+    const NY: usize,
+>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    coefficients: &[Coefficients; N],
+    grid: &[f64],
+    out: &mut [f64],
+    rows: &mut [&mut [f64]; N],
+    mut more: impl FnMut(usize, &Block),
+    block: &mut Block,
+) {
+    for (b, grid) in grid.chunks(BLOCK).enumerate() {
+        let points = b * BLOCK..b * BLOCK + grid.len();
+        rational_block(r, p, grid, block);
+        block.add_values(p, &mut out[points.clone()]);
+        for (row, c) in rows.iter_mut().zip(coefficients) {
+            block.add_row(c, &mut row[points.clone()]);
+        }
+        more(points.start, block);
+    }
+}
+
+/// The parts of the rational form at up to [`BLOCK`] points of a rational range, one array per
+/// part: evaluated once by [`rational_block`], then read by one loop per output (σ, each state
+/// row, each line parameter; [`block_update`](Self::block_update)). Each of these loops writes
+/// one thing, so each vectorises, whatever the number of outputs. The outputs get the terms of
+/// the paths that run point by point, by the same functions, so the results are bitwise theirs.
+pub(crate) struct Block {
+    len: usize,
+    x: [f64; BLOCK],
+    inv: [f64; BLOCK],
+    k: [f64; BLOCK],
+    xn: [f64; BLOCK],
+    xxn: [f64; BLOCK],
+    ny: [f64; BLOCK],
+    sa: [f64; BLOCK],
+}
+
+impl Block {
+    fn new() -> Block {
+        let zero = [0.0; BLOCK];
+        Block {
+            len: 0,
+            x: zero,
+            inv: zero,
+            k: zero,
+            xn: zero,
+            xxn: zero,
+            ny: zero,
+            sa: zero,
+        }
+    }
+
+    /// x and the point at the block's point `i`.
+    #[inline(always)]
+    fn at(&self, i: usize) -> (f64, Point) {
+        let parts = Parts {
+            inv: self.inv[i],
+            k: self.k[i],
+            xn: self.xn[i],
+            xxn: self.xxn[i],
+            ny: self.ny[i],
+            sa: self.sa[i],
+        };
+        (self.x[i], Point::Rational(parts))
+    }
+
+    /// Replaces the value of `values` at each of the block's points (`values` has the block's
+    /// length) by `add(x, point, value)`.
+    #[cfg_attr(absrbrs_check_vectorised, inline(never))]
+    #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+    fn block_update(&self, values: &mut [f64], add: impl Fn(f64, &Point, f64) -> f64) {
+        // One bound for the slice and the arrays, so that the indexing below needs no check. Not
+        // an iterator over `values`: σ's loop was then unrolled to BLOCK scalar steps.
+        let n = values.len().min(BLOCK);
+        let values = &mut values[..n];
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..n {
+            let (x, point) = self.at(i);
+            values[i] = add(x, &point, values[i]);
+        }
+    }
+
+    /// Adds the line's terms of σ ([`LineProfile::add_value_at`]).
+    #[inline(always)]
+    fn add_values(&self, p: &LineProfile, out: &mut [f64]) {
+        let p = *p;
+        self.block_update(out, move |_, point, acc| p.add_value_at(point, acc));
+    }
+
+    /// Adds the line's terms of a state direction ([`Coefficients::add_term_at`]).
+    #[inline(always)]
+    fn add_row(&self, c: &Coefficients, row: &mut [f64]) {
+        let c = *c;
+        self.block_update(row, move |x, point, acc| c.add_term_at(x, point, acc));
+    }
+
+    /// Adds the line's terms of a line parameter ([`Coefficients::term_at`]) to the block's
+    /// points in `values`, which starts at the block's first point.
+    #[inline(always)]
+    pub(crate) fn add_terms(&self, c: &Coefficients, values: &mut [f64]) {
+        let c = *c;
+        self.block_update(&mut values[..self.len], move |x, point, acc| {
+            acc + c.term_at(x, point)
+        });
+    }
+}
+
+/// Fills `block` with the points of `grid` (at most [`BLOCK`]).
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn rational_block<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    grid: &[f64],
+    block: &mut Block,
+) {
+    // The grid cut to the length n, so that the indexing below needs no check.
+    let n = grid.len().min(BLOCK);
+    block.len = n;
+    let grid = &grid[..n];
+    for i in 0..n {
+        let x = p.x_fast(grid[i]);
+        let q = r.parts(x);
+        block.x[i] = x;
+        block.inv[i] = q.inv;
+        block.k[i] = q.k;
+        block.xn[i] = q.xn;
+        block.xxn[i] = q.xxn;
+        block.ny[i] = q.ny;
+        block.sa[i] = q.sa;
     }
 }
 
@@ -767,6 +961,28 @@ mod tests {
             })
     }
 
+    /// The terms of two line parameters, in blocks from `FROM` state rows.
+    struct Terms<'a, const FROM: usize> {
+        terms: &'a [Coefficients; 2],
+        values: [&'a mut [f64]; 2],
+    }
+
+    impl<const FROM: usize> LineTerms for Terms<'_, FROM> {
+        const BLOCKS_FROM: usize = FROM;
+
+        fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+            for (values, c) in self.values.iter_mut().zip(self.terms) {
+                values[i] += c.term_at(x, point);
+            }
+        }
+
+        fn add_block(&mut self, start: usize, block: &Block) {
+            for (values, c) in self.values.iter_mut().zip(self.terms) {
+                block.add_terms(c, &mut values[start..]);
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -780,6 +996,39 @@ mod tests {
             prop_assert_eq!(ranged, pointwise);
         }
 
+        /// The same for the values and derivatives of the paths with line parameters, whether
+        /// the rational regions run in blocks or in one loop.
+        #[test]
+        fn line_terms_equal_pointwise_derivatives((p, grid) in case()) {
+            let coefficients = [
+                Coefficients::with(0.3, -1.7, 0.9, 2.2, p.y),
+                Coefficients::with(0.0, -1.7, 0.0, 2.2, p.y),
+            ];
+            let terms = [
+                Coefficients::with(-0.8, 1.1, 0.4, -2.5, p.y),
+                Coefficients::with(0.0, 0.6, 0.0, 1.9, p.y),
+            ];
+            let n = grid.len();
+            let starts = || [start(n, p.amplitude), start(n, 1.0), start(n, -1.0), start(n, 2.0), start(n, -2.0)];
+            let (mut blocks, mut one_loop, mut pointwise) = (starts(), starts(), starts());
+            fn run<const FROM: usize>(grid: &[f64], p: &LineProfile, c: &[Coefficients; 2], terms: &[Coefficients; 2], results: &mut [Vec<f64>; 5]) {
+                let [o, a, b, u, v] = results;
+                let more = Terms::<FROM> { terms, values: [u, v] };
+                add_values_and_derivatives(grid, p, c, Tier::Fast, o, &mut [a, b], more);
+            }
+            run::<0>(&grid, &p, &coefficients, &terms, &mut blocks);
+            run::<3>(&grid, &p, &coefficients, &terms, &mut one_loop);
+            let [o, a, b, u, v] = &mut pointwise;
+            derivatives_pointwise(&grid, &p, &coefficients, o, &mut [a, b]);
+            for (values, c) in [u, v].into_iter().zip(&terms) {
+                for (value, &nu) in values.iter_mut().zip(&grid) {
+                    *value += derivative_term(&p, c, nu, Tier::Fast);
+                }
+            }
+            prop_assert_eq!(&blocks, &pointwise);
+            prop_assert_eq!(&one_loop, &pointwise);
+        }
+
         /// The same for the values and derivatives of the Jacobian path.
         #[test]
         fn region_ranges_equal_pointwise_derivatives((p, grid) in case()) {
@@ -790,7 +1039,7 @@ mod tests {
                 Coefficients::with(0.3, -1.7, 0.9, 2.2, p.y),
                 Coefficients::with(-1.0, -1.7, 0.9, 2.2, p.y),
             ];
-            add_values_and_derivatives(&grid, &p, &coefficients, Tier::Fast, &mut o1, &mut [&mut a1, &mut b1], |_, _, _| {});
+            add_values_and_derivatives(&grid, &p, &coefficients, Tier::Fast, &mut o1, &mut [&mut a1, &mut b1], ());
             derivatives_pointwise(&grid, &p, &coefficients, &mut o2, &mut [&mut a2, &mut b2]);
             prop_assert_eq!(o1, o2);
             prop_assert_eq!(a1, a2);
@@ -849,7 +1098,7 @@ mod tests {
                     .map(|i| p.nu0 + (x + 8e-3 * i as f64) / p.inv_width)
                     .collect();
                 let g: Vec<f64> = (0..n).map(|i| ((i * 31) % 17) as f64 - 8.3).collect();
-                let mut terms = [[f64::NAN; ADJOINT_BLOCK]; 4];
+                let mut terms = [[f64::NAN; BLOCK]; 4];
                 let (one, blocks) = with_rational!(
                     region,
                     p.y,
@@ -1125,7 +1374,7 @@ mod tests {
                     Tier::Fast,
                     &mut o1,
                     &mut [a, b, c],
-                    |_, _, _| {},
+                    (),
                 );
             }
             {
