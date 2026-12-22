@@ -108,7 +108,7 @@ only to releases at least a week old.
 
 ## Keeping the hot loops vectorised
 
-The Fast tier's time goes mostly into the loops of the rational regions (Cf0 to Cf5): a few
+Both tiers' time goes mostly into the loops of the rational regions (Cf0 to Cf9): a few
 multiply-adds and at most one division per point, which the compiler vectorises (two or four
 points at a time). A change that stops one vectorising leaves every result bitwise the same and
 makes its path 40 % slower or worse, up to three times, so `tools/check_vectorised.py` checks
@@ -185,17 +185,17 @@ Without the variable it is skipped; CI never sets it.
 Three uv scripts generate committed data; run them only to regenerate it, and commit the
 outputs together:
 
-- `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/fast/rational_coefficients.rs`,
-  the Fast tier's rational forms of the continued fraction (depths 0, 1, 2 and 5), with sympy (pinned
-  in the script's header and locked in `tools/fast_rational.py.lock`).
+- `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/rational_coefficients.rs`, both
+  tiers' rational forms of the continued fraction (depths 0, 1, 2, 3, 5 and 9), with sympy
+  (pinned in the script's header and locked in `tools/fast_rational.py.lock`).
   `uv run --locked tools/fast_rational.py --check` fails if the committed file differs from
   the output, or the lock from the header; CI runs it. After changing the header's pins, run
   `uv lock --script tools/fast_rational.py` and commit the lock. Never edit the generated
   file.
-- `uv run tools/fast_taylor.py` writes `absrbrs/src/faddeeva/fast/taylor_coefficients.rs`, the
-  Fast tier's Taylor patches along the real axis, with mpmath (pinned in the script's header and
-  locked in `tools/fast_taylor.py.lock`). `--check`, the lock and CI work as for
-  `tools/fast_rational.py`.
+- `uv run tools/fast_taylor.py` writes `taylor_coefficients.rs` in `absrbrs/src/faddeeva/fast/`
+  and `absrbrs/src/faddeeva/accurate/`, each tier's Taylor patches along the real axis, with mpmath
+  (pinned in the script's header and locked in `tools/fast_taylor.py.lock`). `--check`, the lock
+  and CI work as for `tools/fast_rational.py`.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,

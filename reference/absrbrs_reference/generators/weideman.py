@@ -1,4 +1,5 @@
-"""Weideman's (1994) N = 24 rational approximation of w(z): the constant L and coefficients aₙ.
+"""Weideman's (1994) rational approximation of w(z) with N = 24 terms (the Fast tier) and N = 40
+(the Accurate tier): the constant L and coefficients aₙ.
 
 w(z) ≈ 2 Σₙ aₙ Zⁿ⁻¹/(L − iz)² + 1/(√π (L − iz)), Z = (L + iz)/(L − iz), L = √(N/√2).
 
@@ -13,14 +14,14 @@ from flint import arb, ctx
 
 from absrbrs_reference.records import record
 
-N = 24
+TERMS = (24, 40)
 PRECISION_BITS = 256
 
 
-def coefficients() -> tuple[arb, list[arb]]:
-    """L and [a₁, …, a_N] as Arb balls."""
-    m = 2 * N
-    big_l = (arb(N) / arb(2).sqrt()).sqrt()
+def coefficients(n_terms: int) -> tuple[arb, list[arb]]:
+    """L and [a₁, …, a_N] as Arb balls, for N = `n_terms`."""
+    m = 2 * n_terms
+    big_l = (arb(n_terms) / arb(2).sqrt()).sqrt()
 
     def f(k: int) -> arb:
         t = big_l * (arb.pi() * k / (2 * m)).tan()
@@ -30,14 +31,19 @@ def coefficients() -> tuple[arb, list[arb]]:
     a = [
         (values[0] + 2 * sum(values[k] * (arb.pi() * k * n / m).cos() for k in range(1, m)))
         / (2 * m)
-        for n in range(1, N + 1)
+        for n in range(1, n_terms + 1)
     ]
     return big_l, a
 
 
 def generate() -> tuple[int, list[dict]]:
+    records = []
     with ctx.workprec(PRECISION_BITS):
-        big_l, a = coefficients()
-        return PRECISION_BITS, [
-            record("weideman", "n_terms=24", {"n_terms": N}, {"L": [big_l], "a": a})
-        ]
+        for n_terms in TERMS:
+            big_l, a = coefficients(n_terms)
+            records.append(
+                record(
+                    "weideman", f"n_terms={n_terms}", {"n_terms": n_terms}, {"L": [big_l], "a": a}
+                )
+            )
+    return PRECISION_BITS, records

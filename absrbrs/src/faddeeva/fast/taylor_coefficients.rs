@@ -16,7 +16,7 @@ pub(crate) const PATCHES: usize = 49;
 /// 2/√π, which clippy would rather see as a named constant.)
 #[rustfmt::skip]
 #[allow(clippy::approx_constant)]
-pub(crate) const COEFFICIENTS: [[[f64; 2]; TERMS]; PATCHES] = [
+pub(crate) static COEFFICIENTS: [[[f64; 2]; TERMS]; PATCHES] = [
     // x_0 = 0.0
     [
         [1.0, 0.0],

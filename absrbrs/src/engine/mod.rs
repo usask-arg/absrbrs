@@ -980,7 +980,7 @@ mod tests {
             let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
             let (_, dl) = line_shape_line_jacobian(&sc, &line.params, &line.constants, ratio);
             let p = LineProfile::new(nu0, line_shift(&sc, &line.params), &q);
-            let x = p.x_on(nu, lbl.options.tier);
+            let x = p.x_of(nu, lbl.options.tier);
             let k = faddeeva::kernel(x, p.y, lbl.options.tier);
             for (s, d) in states.iter_mut().zip([dq.temperature, dq.pressure, dq.vmr]) {
                 *s += Coefficients::new(&q, &d).magnitude(x, k);

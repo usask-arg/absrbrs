@@ -17,7 +17,7 @@ All notable changes to absrbrs are recorded here. The format follows
 - Contributor tooling: pre-commit hooks, dependabot configuration and `CONTRIBUTING.md`.
 - Documentation site, CI, release and scheduled workflows.
 - `absrbrs::faddeeva`: w(z) and its derivative, and the Voigt kernel triplet, at the Fast and
-  Accurate tiers (the Accurate tier ports the MIT-licensed Faddeeva Package).
+  Accurate tiers.
 - `absrbrs.special.faddeeva` and `absrbrs.special.voigt_kernel`.
 - Validation of both tiers against Arb in CI; benchmarks against sasktran2's J-pole
   approximation.
@@ -119,6 +119,15 @@ All notable changes to absrbrs are recorded here. The format follows
   the same line, now run vectorised throughout. On the same machine the adjoint takes 27 to
   34 % less time than after part 1 (48 to 55 % with `+fma`), and those calls 48 to 57 % less than
   before (63 to 70 % with `+fma`). The results are bitwise unchanged.
+- A new Accurate tier (phase 1d, part 3): the Fast tier's composite with more terms (Taylor
+  patches of order 18, continued fractions of depth 2 to 9, Weideman's approximation with 40
+  terms) replaces the port of the Faddeeva Package and the derivative by w′ = −2zw + 2i/√π. Its
+  worst errors against Arb fall from 9.6 × 10⁻¹⁴ to 8.5 × 10⁻¹⁵ for values and from 8.8 × 10⁻¹³ to
+  8.6 × 10⁻¹⁵ for derivatives, and its bounds are now 2 × 10⁻¹⁴ for both. Its loops vectorise like the
+  Fast tier's: it costs 1.2 to 1.6 times the Fast tier instead of 17 to 33 times for values and 39
+  to 108 times with three state derivatives (single-threaded, O₂ and CO₂, on an Intel i9-7920X).
+  Its last bits now differ between platforms, as the Fast tier's do. The Fast tier's results are
+  bitwise unchanged.
 - The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; Intel processors from about 2013,
   AMD from about 2015), about twice as fast as the baseline x86-64 target. On an older processor
   `import absrbrs` raises an `ImportError` that says how to build from source. Source builds

@@ -5,13 +5,20 @@
 //! w′(−x + iy) = −conj(w′(x + iy)). For Im z < 0 or NaN the results are NaN. Accuracy is
 //! validated for y ≤ 10⁶ and |x| ≤ 10⁸ (spec §6.2).
 
-mod accurate;
+pub(crate) mod accurate;
 mod cf;
+pub(crate) mod composite;
 pub(crate) mod fast;
+pub(crate) mod rational;
+pub(crate) mod rational_coefficients;
+mod taylor;
+mod weideman;
 
 pub use num_complex::Complex64;
 
 use crate::{Error, Result};
+use accurate::Accurate;
+use fast::Fast;
 
 /// 1/√π.
 pub(crate) const FRAC_1_SQRT_PI: f64 = 0.564_189_583_547_756_3;
@@ -24,9 +31,8 @@ pub enum Tier {
     /// region-switched composite of docs/theory/faddeeva.md. The default.
     #[default]
     Fast,
-    /// Value error ≤ 2e-13 relative to Re w; derivative error ≤ 2e-12 relative to |w′|. Value
-    /// ported from the Faddeeva Package; derivative absrbrs's own. Error bounds hold over the
-    /// validated domain (y ≤ 10⁶, |x| ≤ 10⁸).
+    /// Value error ≤ 2e-14 relative to Re w; derivative error ≤ 2e-14 relative to |w′|. The
+    /// Fast tier's composite with more terms (docs/theory/faddeeva.md).
     Accurate,
 }
 
@@ -53,8 +59,8 @@ pub fn w(z: Complex64, tier: Tier) -> (Complex64, Complex64) {
     // `+ 0.0` turns y = −0.0 into +0.0, so −0.0 gives the same bits as +0.0 in every region.
     let z = Complex64::new(if reflect { -z.re } else { z.re }, z.im + 0.0);
     let (w, dw) = match tier {
-        Tier::Fast => fast::w_and_derivative(z),
-        Tier::Accurate => accurate::w_and_derivative(z),
+        Tier::Fast => composite::w::<Fast, true>(z),
+        Tier::Accurate => composite::w::<Accurate, true>(z),
     };
     if reflect {
         (w.conj(), -dw.conj())
@@ -84,10 +90,12 @@ pub fn kernel_value(x: f64, y: f64, tier: Tier) -> f64 {
     // As in `w`: K is even in x, and `+ 0.0` turns y = −0.0 into +0.0.
     let x = if x < 0.0 { -x } else { x };
     let y = y + 0.0;
-    match tier {
-        Tier::Fast => fast::k(x, y),
-        Tier::Accurate => accurate::k(Complex64::new(x, y)),
-    }
+    let z = Complex64::new(x, y);
+    let (w, _) = match tier {
+        Tier::Fast => composite::w::<Fast, false>(z),
+        Tier::Accurate => composite::w::<Accurate, false>(z),
+    };
+    w.re
 }
 
 /// The kernel triplet at every x of `x` for one y, into `k`, `k_x` and `k_y` (each as long as

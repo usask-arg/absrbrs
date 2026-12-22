@@ -1,41 +1,125 @@
-//! The Accurate tier: a Rust port of Steven G. Johnson's Faddeeva Package (`Faddeeva.cc`,
-//! revision of 12 May 2015), MIT licence; see `absrbrs/LICENSES/Faddeeva-MIT.txt`. The
-//! derivative is absrbrs's own (`w_and_derivative`).
+//! The Accurate tier (spec §6.3; docs/theory/faddeeva.md): the methods of the Fast tier with more
+//! terms. The continued fraction has depths 2 to 9 instead of 0 to 5, the Taylor patches order 18
+//! instead of 9, and Weideman's approximation 40 terms instead of 24.
 
-mod erfcx;
-mod w;
-mod w_im;
+pub(crate) mod taylor_coefficients;
+mod weideman;
 
 use num_complex::Complex64;
 
-pub(crate) use erfcx::erfcx;
-pub(crate) use w_im::w_im;
+use super::cf::laplace_cf;
+use super::composite::{Composite, Region};
+use super::{Tier, taylor};
+use taylor_coefficients::{COEFFICIENTS, PATCHES, TERMS};
 
-use super::FRAC_1_SQRT_PI;
-use super::cf::{gauss_cf, laplace_cf};
+/// The Accurate tier's composite.
+///
+/// The bands' edges are where the truncation error of each depth has fallen to about 10⁻¹⁴ of K
+/// (9.13, 22.3, 77.9 and 284, from a scan against Arb over all angles), rounded up. The depth-2
+/// form's 1/B² ∝ |z|⁻¹² limits R_HUGE to about 10²⁵.
+///
+/// Y_GAUSS: at x = 9.5 the bands lack exp(−90.25) = 6.4 × 10⁻⁴⁰ against K ≈ y/(√π x²), which is
+/// 10⁻¹⁵ of K at y = 10⁻²². Only (nearly) zero pressure is below it.
+pub(crate) enum Accurate {}
 
-/// K = Re w(z) for Re z ≥ 0 and Im z ≥ 0: Johnson's value, as in [`w_and_derivative`],
-/// without the derivative.
-pub(crate) fn k(z: Complex64) -> f64 {
-    w::w(z).re
+impl Composite for Accurate {
+    const TIER: Tier = Tier::Accurate;
+    const Y_STRIP: f64 = 0.25;
+    const X_TAYLOR: f64 = 9.5;
+    const Y_GAUSS: f64 = 1e-22;
+    const X_GAUSS_MAX: f64 = 27.0;
+    const BANDS: [(f64, Region); 4] = [
+        (300.0, Region::Cf2),
+        (80.0, Region::Cf3),
+        (23.0, Region::Cf5),
+        (9.5, Region::Cf9),
+    ];
+    const R_HUGE: f64 = 1e20;
+
+    #[inline(always)]
+    fn taylor<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
+        taylor::w::<DERIVATIVE, TERMS, PATCHES>(&COEFFICIENTS, x, y)
+    }
+
+    #[inline(always)]
+    fn gauss<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
+        gauss::<DERIVATIVE>(x, y)
+    }
+
+    #[inline(always)]
+    fn weideman<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
+        weideman::w::<DERIVATIVE>(z)
+    }
 }
 
-/// w(z) and w′(z) for Re z ≥ 0 and Im z ≥ 0.
-///
-/// The value is Johnson's. The derivative uses the identity w′ = −2zw + 2i/√π for |z| < 6,
-/// where its cancellation (about |z|² in relative terms) stays within the tier's target. Beyond
-/// that it uses the derivative of an asymptotic formula: exp(−z²) plus a depth-16 continued
-/// fraction near the real axis (x ≥ 6, y ≤ 0.1), and a depth-20 continued fraction elsewhere.
-/// Measured against Arb before implementation: 9.3e-13, 2.8e-13 and 1.7e-13 relative to |w′|
-/// in the three regions.
-pub(crate) fn w_and_derivative(z: Complex64) -> (Complex64, Complex64) {
-    let w = w::w(z);
-    let dw = if z.re >= 6.0 && z.im <= 0.1 {
-        gauss_cf::<true>(z, 16).1
-    } else if z.norm() >= 6.0 {
-        laplace_cf::<true>(z, 20).1
-    } else {
-        -2.0 * z * w + Complex64::new(0.0, 2.0 * FRAC_1_SQRT_PI)
-    };
-    (w, dw)
+/// exp(−z²) plus the continued fraction of depth 9, for 9.5 ≤ x < 27 and y < 10⁻²², and (when
+/// `DERIVATIVE`; otherwise 0) the derivative. There exp(−z²) is exp(−x²) to rounding, and K may be
+/// nothing else. The rounding of x·x would cost it x² ulps, up to 10⁻¹³, so x is split: x₀ is x
+/// rounded to 1/16, x₀² and x − x₀ are exact, and exp(−x²) = exp(−x₀²) exp(−(x − x₀)(x + x₀)).
+#[inline]
+fn gauss<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
+    let x0 = (x * 16.0).round() / 16.0;
+    let g = (-(x0 * x0)).exp() * (-((x - x0) * (x + x0))).exp();
+    let (w, dw) = laplace_cf::<DERIVATIVE>(Complex64::new(x, y), 9);
+    if !DERIVATIVE {
+        return (w + g, dw);
+    }
+    // −2z exp(−z²): its imaginary part, of order y exp(−x²), is nothing beside w′.
+    (w + g, dw - 2.0 * (x * g))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::faddeeva::composite;
+
+    /// (x, exp(−x²)) at the double x: Arb's values (300 bits), rounded to the nearest double.
+    const EXP_MINUS_X_SQUARED: [(f64, f64); 7] = [
+        (9.5, 6.381503448060791e-40),
+        (9.7, 1.3716149109493725e-41),
+        (12.34, 7.371352698949502e-67),
+        (17.03, 1.1105126074640975e-126),
+        (20.96875, 1.1110174302882426e-191),
+        (25.1, 2.4554633491644656e-274),
+        (26.4, 2.0611893636665214e-303),
+    ];
+
+    #[test]
+    fn region_follows_the_table() {
+        use Region::*;
+        for ((x, y), want) in [
+            ((10.0, 0.0), Gauss),
+            ((26.9, 1e-23), Gauss),
+            ((27.0, 0.0), Cf5),
+            ((10.0, 1e-7), Cf9),
+            ((30.0, 0.001), Cf5),
+            ((1e21, 3.0), Lorentzian),
+            ((1e10, 3.0), Cf2),
+            ((100.0, 20.0), Cf3),
+            ((20.0, 20.0), Cf5),
+            ((8.0, 8.0), Cf9),
+            ((2.0, 0.001), Taylor),
+            ((9.4, 0.25), Taylor),
+            ((9.4, 0.26), Weideman),
+            ((2.0, 1.0), Weideman),
+        ] {
+            assert_eq!(composite::region::<Accurate>(x, y), want, "({x}, {y})");
+        }
+    }
+
+    /// In the Gauss region at y = 0, K = exp(−x²) to 2 × 10⁻¹⁵: x² is not rounded before the
+    /// exponential.
+    #[test]
+    fn gauss_keeps_exp_minus_x_squared() {
+        for (x, exact) in EXP_MINUS_X_SQUARED {
+            let (w, dw) = gauss::<true>(x, 0.0);
+            assert!(
+                (w.re - exact).abs() <= 2e-15 * exact,
+                "{x}: {} vs {exact}",
+                w.re
+            );
+            let k_x = -2.0 * x * exact;
+            assert!((dw.re - k_x).abs() <= 2e-15 * k_x.abs(), "{x}: {}", dw.re);
+        }
+    }
 }

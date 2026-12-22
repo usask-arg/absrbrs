@@ -3,7 +3,7 @@
 The Faddeeva function is w(z) = exp(-z^2) erfc(-iz), and the Voigt kernel is K(x, y) = Re w(x + iy)
 with its two partial derivatives. Both functions have two accuracy tiers: ``"fast"`` (the default;
 value error <= 1e-6 relative to Re w, derivative error <= 1e-5 relative to ``|w'|``) and
-``"accurate"`` (<= 2e-13 and <= 2e-12). The bounds are validated for 0 <= y <= 1e6 and
+``"accurate"`` (<= 2e-14 for both). The bounds are validated for 0 <= y <= 1e6 and
 ``|x| <= 1e8``; outside that domain the results are computed without an accuracy guarantee.
 """
 

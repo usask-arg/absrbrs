@@ -44,7 +44,7 @@ x = ((ν − ν₀) − Δ)/σ_D,
 with the shift Δ = (δ_air + δ′_air (T − T_ref)) p_air + δ_self p_self computed directly. ν − ν₀
 is exact when ν and ν₀ are within a factor of two, so x keeps its relative accuracy everywhere
 in the window. Against the Arb reference below, forming x as (ν − ν₀′)/σ_D instead gives the
-Accurate tier a worst value error of 6.5 × 10⁻¹¹, against 7.8 × 10⁻¹⁴ with this form.
+Accurate tier a worst value error of 6.5 × 10⁻¹¹, against 7.5 × 10⁻¹⁴ with this form.
 
 The Fast tier forms the same x as one multiply-add, x = fma(ν − ν₀, 1/σ_D, −Δ/σ_D), fused
 where the platform has the instruction (see {doc}`faddeeva`): one rounding fewer in the
@@ -94,9 +94,9 @@ combined call evaluate every point with the same functions, so σ and the state 
 agree bitwise across them. A line parameter's term is the same chain without the accumulator,
 then added, so that an offset over several lines stays bitwise the sum of the single lines'
 terms. These terms differ from A·K and a·K + (b + c·x)·K_x + d·K_y in the last bits only;
-the accuracy bounds of the kernel hold for them (see "Accuracy" below). Elsewhere, and on the
-Accurate tier, each point adds A·K and the coefficients' terms from the kernel triplet, as
-above.
+the accuracy bounds of the kernel hold for them (see "Accuracy" below). Elsewhere each point
+adds A·K and the coefficients' terms from the kernel triplet, as above. Both tiers work this way,
+each with its own bands.
 
 ## Line-parameter derivatives
 
@@ -197,12 +197,11 @@ designed, would make it depend on the tiles.
 
 ## Kernel evaluation
 
-- The values path uses a **value-only kernel** (`faddeeva::kernel_value`), which skips w′. In
-  every Fast-tier region it uses the full kernel's arithmetic for the value, so its K is
-  bitwise equal to the full kernel's; on the Accurate tier it is Johnson's value without the
-  derivative. In the rational regions the values path uses only (A C y)·A(X) and 1/B(X) of
+- The values path uses a **value-only kernel** (`faddeeva::kernel_value`), which skips w′. It
+  uses the full kernel's arithmetic for the value in every region of both tiers, so its K is
+  bitwise equal to the full kernel's. In the rational regions the values path uses only (A C y)·A(X) and 1/B(X) of
   the form's parts, with the fused chain above.
-- **Region ranges** (Fast tier). The Fast tier's region depends on |x| for the line's y only,
+- **Region ranges.** A tier's region depends on |x| for the line's y only,
   and |x| falls, then rises, along a window. So each window splits into at most one range per
   region on each side of the centre. Each range's end is guessed from the analytic edge in |x|
   (√(R² − y²), or an x edge of the near-axis strip) on the window's mean spacing, then found
@@ -210,7 +209,7 @@ designed, would make it depend on the tiles.
   the exact squares of the band edges, monotone in |x|). The ranges are therefore those of a
   binary search, and on a uniform grid a range usually costs two classifications. Each range
   runs one formula in a loop without per-point classification. Each point gets what
-  point-by-point evaluation gives it, bitwise. The Accurate tier runs point by point.
+  point-by-point evaluation gives it, bitwise.
 
 ## Accuracy
 
@@ -221,8 +220,8 @@ points with dense bands at the kernels' hard spots):
 
 | Tier | Values (relative) | Derivatives (of the term scale S_θ) | Target |
 |---|---|---|---|
-| Accurate | 7.8 × 10⁻¹⁴ | 8.9 × 10⁻¹³ (margin about 1.1×) | 10⁻¹² |
-| Fast | 4.6 × 10⁻⁷ | 4.2 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+| Accurate | 7.5 × 10⁻¹⁴ | 5.3 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
+| Fast | 3.9 × 10⁻⁷ | 3.9 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 Every line's contribution to σ is positive, so the kernel's value bound carries over to the
 sum. The derivatives are measured against the term scale
@@ -230,11 +229,8 @@ S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′(z)|) at the point (with a floo
 row's largest S_θ): the kernels bound the errors of K_x and K_y relative to |w′|, and the
 derivative terms can cancel (∂σ/∂T near 296 K) or vanish (K_y crosses zero), so neither
 |∂σ/∂θ| nor the per-term magnitudes bound the error a kernel meeting its spec can make. The
-Accurate tier's worst derivative errors are where its kernel forms w′ = −2zw + 2i/√π
-(3 < |z| < 6), which loses digits, most just inside |z| = 6 at small and moderate y on ∂σ/∂p
-(8.9 × 10⁻¹³ at 260 K, 300 Pa; 9.2 × 10⁻¹³ at 220 K, 500 Pa in a finer review sweep, not in
-the reference data): the margin to
-the target is only about 1.1×. Its replacement is planned for phase 1d.
+Accurate tier's worst value error is at p = 0, far out in the Gaussian wings, where K = exp(−x²)
+and the rounding of x costs 2x² ulps; at the other seven conditions it is below 6 × 10⁻¹⁵.
 Richardson-extrapolated central differences of the Accurate values agree with the
 analytic derivatives to 3.0 × 10⁻⁹ (relative to max(|∂σ/∂θ|, 10⁻³ of the row's largest);
 target 10⁻⁸).
@@ -246,7 +242,7 @@ scale of each line and field:
 
 | Tier | Line-field derivatives (of the term scale) | Target |
 |---|---|---|
-| Accurate | 9.15 × 10⁻¹³ (γ_air of line 0, 260 K, 300 Pa, ν = 1000.006216; a margin of about 1.1×, as for the state derivatives) | 10⁻¹² |
+| Accurate | 4.2 × 10⁻¹⁵ (n_self of line 2, 260 K, 300 Pa) | 5 × 10⁻¹⁴ |
 | Fast | 4.8 × 10⁻⁷ (E″ of line 2, 150 K, 1 atm) | 10⁻⁵ |
 
 Richardson differences of every field of every line agree to 3.7 × 10⁻⁹ (target 10⁻⁸), each

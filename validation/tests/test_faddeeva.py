@@ -35,12 +35,10 @@ def test_points_cover_the_domain_and_the_boundaries():
     for edge in faddeeva.Y_EDGES:
         assert (y == edge).any()
         assert (y == np.nextafter(edge, np.inf)).any()
-    for edge in faddeeva.JOHNSON_X:
-        assert (x == edge).any()
-        assert (x == np.nextafter(edge, -np.inf)).any()
-    for edge in faddeeva.JOHNSON_Y:
-        assert (y == edge).any()
-        assert (y == np.nextafter(edge, np.inf)).any()
+    r = np.hypot(x, y)
+    for radius in faddeeva.RADII:
+        off_axis = (y > 0.5 * radius) & (np.abs(r - radius) < 1e-14 * radius)
+        assert (off_axis & (r < radius)).any() and (off_axis & (r > radius)).any()
     assert (y == 0.0).any()
     assert (np.isclose(y, 1e-30, rtol=1e-6) & (y > 0)).any()
 

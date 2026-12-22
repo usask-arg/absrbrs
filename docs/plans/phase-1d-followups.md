@@ -4,7 +4,9 @@ Phase 1d, part 1 (a faster Fast tier) follows
 `docs/specs/2026-11-02-phase-1d-fast-wings-design.md`. This file records what was decided and
 measured while implementing it, and what moves to part 2. Part 2 (a faster Fast-tier core)
 follows `docs/specs/2026-11-12-phase-1d-part2-design.md` and the plan
-`docs/plans/2026-12-17-phase-1d-part2-fast-core.md`; its records are in "Part 2" at the end.
+`docs/plans/2026-12-17-phase-1d-part2-fast-core.md`; its records are in "Part 2" below. Part 3 (a new
+Accurate tier) follows `docs/specs/2026-12-22-phase-1d-part3-accurate-design.md`; its records are in
+"Part 3" at the end.
 
 ## Benchmarks (`cargo bench -p absrbrs --bench engine`)
 
@@ -582,3 +584,97 @@ tiers.
 - **From part 1, unchanged**: the rest of spec §8.5; reporting the sasktran2
   `Grid1DView::lower_bound` issue upstream (the maintainer's call); the `THIRD_PARTY.md`
   confirmations of sympy with mpmath and of sasktran2.
+
+## Part 3: a new Accurate tier
+
+Part 3 replaces the Accurate kernel (a port of the Faddeeva Package, with derivatives of its own)
+by the Fast tier's composite with more terms, and makes every loop of the profile layer generic over
+the tier. The maintainer set no speed target (2026-12-22): "the accurate tier is whatever we can make it".
+
+### Spec changes
+
+These amend `docs/specs/2026-10-14-absrbrs-design.md`, after part 2's above:
+
+- **§6.1** now holds without exception: no region of either tier uses w′ = −2zw + 2i/√π, and the
+  value and the derivative come from the same formula everywhere.
+- **§6.3, the Accurate tier**: value and derivative errors ≤ 2 × 10⁻¹⁴ (were 2 × 10⁻¹³ and
+  2 × 10⁻¹²), by the composite in `docs/theory/faddeeva.md` instead of the Faddeeva Package port.
+- **§6.3 and part 1, Decision 3**: the Accurate tier now uses fused multiply-adds where the target
+  has them, so its last bits depend on the platform, as the Fast tier's do.
+- **§10.2, "Accurate tier ≤ 4 × Fast tier"** is no longer a target. It is met: 1.2 to 1.6 times.
+
+### Decisions
+
+1. **One composite, two tiers.** `faddeeva::composite::Composite` holds what differs: the edges, the
+   depth of each band and the three methods outside the bands. A tier has exactly four bands.
+2. **The edges** are where each depth's truncation error reaches 10⁻¹⁴ of K, rounded up (design §2).
+3. **The strip is 0.25 high**, not 0.01: near the axis Weideman's formula loses digits of K, which is
+   far smaller than |w| there, and the patches do not.
+4. **The Gauss row serves y < 10⁻²² only**, in practice zero pressure. It splits x so that x² is not
+   rounded before the exponential.
+5. **The Accurate tier keeps its x**, ((ν − ν₀) − Δ)·(1/σ_D).
+6. **Each tier's loops are functions of their own** (`#[inline(never)]` on the three per-tier
+   functions of the profile layer). With both tiers inlined into one function, the Fast tier's CO₂
+   values took about 3 % longer on the baseline x86-64 target; O₂ and x86-64-v3 did not change.
+7. **The Taylor tables are `static`**, not `const` (clippy's `large_const_arrays`; same results).
+8. **The bounds of the tests are tightened**: the kernel to 2 × 10⁻¹⁴; cross sections to 2 × 10⁻¹³
+   (values) and 5 × 10⁻¹⁴ of the term scale (derivatives), from 10⁻¹².
+
+### Measured
+
+Kernel against Arb (the validation suite, 351 203 points computed at run time; it now includes both
+sides of every |z| circle of both tiers):
+
+| Tier | K | w′ | Bounds |
+|---|---|---|---|
+| Fast (unchanged) | 4.9 × 10⁻⁷ | 4.9 × 10⁻⁷ | 10⁻⁶, 10⁻⁵ |
+| Accurate | 8.5 × 10⁻¹⁵ | 8.6 × 10⁻¹⁵ | 2 × 10⁻¹⁴ |
+| Accurate before part 3 | 9.6 × 10⁻¹⁴ | 8.8 × 10⁻¹³ | 2 × 10⁻¹³, 2 × 10⁻¹² |
+
+Cross sections against Arb (`tests/cross_section_reference.rs`):
+
+| Tier | Values | State derivatives (of the term scale) | Line-field derivatives |
+|---|---|---|---|
+| Accurate | 7.5 × 10⁻¹⁴ | 5.3 × 10⁻¹⁵ | 4.2 × 10⁻¹⁵ |
+| Accurate before part 3 | 7.8 × 10⁻¹⁴ | 8.9 × 10⁻¹³ | 9.15 × 10⁻¹³ |
+
+The values' worst error is at p = 0, far out in the Gaussian wings, where K = exp(−x²) and the
+rounding of x costs 2x² ulps; at the other seven conditions it is below 6 × 10⁻¹⁵.
+
+Speed: one thread, 20 000 grid points, W = 25 cm⁻¹, O₂ at 12950 to 13170 cm⁻¹ (11 conditions) and CO₂
+at 6170 to 6400 cm⁻¹ (4 conditions), CPU time, the best of several runs on an Intel i9-7920X
+**loaded by other work** (load average about 30 on 24 threads), so the absolute times are not
+comparable with part 2's:
+
+| Build | Case | Path | Fast (ms) | Accurate (ms) | Accurate ÷ Fast | Before part 3 |
+|---|---|---|---|---|---|---|
+| baseline | O₂ | values | 30.0 | 43.5 | 1.45 | 17 |
+| baseline | O₂ | values + 3 state derivatives | 106 | 148 | 1.39 | 40 |
+| baseline | O₂ | adjoint | 92.5 | 140 | 1.52 | |
+| baseline | CO₂ | values | 207 | 338 | 1.63 | 20 |
+| baseline | CO₂ | values + 3 state derivatives | 810 | 1221 | 1.51 | 48 |
+| baseline | CO₂ | adjoint | 734 | 1156 | 1.57 | |
+| x86-64-v3 | O₂ | values | 15.9 | 19.5 | 1.23 | 33 |
+| x86-64-v3 | O₂ | values + 3 state derivatives | 47.6 | 63.5 | 1.33 | 75 |
+| x86-64-v3 | O₂ | adjoint | 58.2 | 77.5 | 1.33 | |
+| x86-64-v3 | CO₂ | values | 136 | 162 | 1.19 | 27 |
+| x86-64-v3 | CO₂ | values + 3 state derivatives | 368 | 530 | 1.44 | 96 |
+| x86-64-v3 | CO₂ | adjoint | 467 | 642 | 1.37 | |
+
+The last column is one run of the code before part 3, against its own Fast tier; an earlier run gave
+18 to 32 for the values and 39 to 108 with the derivatives. The adjoint was not timed before.
+
+The Fast tier is bitwise unchanged on every path (values, state Jacobian, line parameters with and
+without state derivatives, and the adjoint, for O₂, CO₂ and H₂O), in the baseline and in the
+x86-64-v3 build. Its speed, in runs alternating with the code before part 3: on x86-64-v3 (the
+wheels' target) the same or up to 2 % faster; on the baseline target 1 to 2 % slower for the values
+and about 4 % slower for the O₂ state Jacobian. The source of those loops did
+not change; in the compiled values loop of depth 0, one more constant is read from memory.
+
+### Later phases
+
+- **aarch64** is not timed for either tier since part 1.
+- **`tools/fast_rational.py` and `tools/fast_taylor.py`** now serve both tiers; their names are part
+  1's and part 2's.
+- **The Accurate tier outside the bands** (Taylor and Weideman) is evaluated one point at a time, as
+  the Fast tier's is.

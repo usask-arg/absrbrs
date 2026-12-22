@@ -15,8 +15,6 @@
 - F. Johansson, "Arb: efficient arbitrary-precision midpoint-radius interval arithmetic,"
   *IEEE Trans. Comput.* **66**, 1281–1292 (2017).
   [doi:10.1109/TC.2017.2690633](https://doi.org/10.1109/TC.2017.2690633)
-- S. G. Johnson, *Faddeeva Package* (MIT licence).
-  [http://ab-initio.mit.edu/Faddeeva](http://ab-initio.mit.edu/Faddeeva)
 - R. V. Kochanov et al., "HITRAN Application Programming Interface (HAPI): a comprehensive
   approach to working with spectroscopic data,"
   *J. Quant. Spectrosc. Radiat. Transfer* **177**, 15–30 (2016).
