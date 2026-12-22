@@ -391,8 +391,8 @@ the single-target line block, γ_air-scale row +fma 2.32 → 0.53 s and default 
 
 ### The comparison with sasktran2 (`benchmarks/sasktran2_speed.py`)
 
-O₂ only: sasktran2's HAPI tables on this machine (`~/.local/share/sasktran2/database/
-hitran_lines`) hold O₂ and H₂O, not CO₂, and nothing is downloaded. Every O₂ line (29 793),
+O₂ first; CO₂, measured later, is below. Every O₂ line (29 793) of sasktran2's HAPI tables on this
+machine (`~/.local/share/sasktran2/database/hitran_lines`),
 2 × 10⁴ points, 51 levels, `--repeats 2 --calls 2`, two passes of each tree; sasktran2
 2026.11.0 (its PyPI wheel, the release of the local checkout at `85147f2`) with HAPI 1.3, in a
 scratch environment; absrbrs's extension built by `uv sync` (release profile) for the default
@@ -421,6 +421,27 @@ uv run --locked python benchmarks/sasktran2_speed.py --hitran ~/.local/share/sas
     --sasktran2-python <venv with sasktran2[hapi]==2026.11.0>/bin/python --bands o2 \
     --points 20000 --levels 51 --repeats 2 --calls 2
 ```
+
+CO₂ (2026-12-22): every line of the table that sasktran2's own `HITRANLineDatabase` downloaded that
+day (544 002, 13 097 of them within the cutoff of the 1.6 µm band), the same points, levels and
+sasktran2, two passes. absrbrs is two wheels of `8fa2841`, for the default target and for
+x86-64-v3, as the released wheels are built. The load was 22 to 27, from other processes waiting
+for the disk; right after the runs the processors were 90 % or more idle or waiting for it. The
+repeats of a row agree within 6 % (sasktran2 on 8 threads, 10 %).
+
+| Threads | absrbrs, default | sasktran2 | default ÷ sasktran2 | absrbrs, x86-64-v3 | sasktran2 | x86-64-v3 ÷ sasktran2 |
+|---|---|---|---|---|---|---|
+| 1 | 2.76 s | 1.78 s | 1.55 | 1.88 s | 1.80 s | 1.04 |
+| 8 | 0.402 s | 0.338 s | 1.19 | 0.260 s | 0.345 s | 0.75 |
+
+- With the wheels' target absrbrs is level with sasktran2 on one thread (4 % behind) and 1.3×
+  ahead on 8, about what the design estimated (1.01 and 0.75); a default source build is behind
+  on both.
+- `values_tp`: 9.59 s on one thread and 1.35 s on 8 by default, 4.38 s and 0.607 s for x86-64-v3.
+- The two codes' sums of σ agree to 5.6 × 10⁻⁸ relative, and absrbrs's two builds with each
+  other in every printed digit of that figure.
+- O₂ on one thread in the same session: 1.28 by default, as above, and 0.69 for x86-64-v3 (0.72
+  above with only `+fma`). On 8 threads its calls of some 20 ms varied too much under that load.
 
 ### Spec changes
 
@@ -551,7 +572,7 @@ tiers.
 - **The x86-64 wheel target**: closed; the maintainer chose x86-64-v3 (AVX2 and FMA; Haswell,
   2013, and later) on 2026-12-22. An older CPU gets an ImportError instead of an illegal
   instruction (`python/absrbrs/_cpu.py`). Source builds stay on the baseline target.
-- **CO₂ against sasktran2 on x86-64**: needs a CO₂ HAPI table here.
+- **CO₂ against sasktran2 on x86-64**: closed ("The comparison with sasktran2").
 - **aarch64 re-measurement**: the engine rows and the sasktran2 comparison of this part on the
   M4 Pro. The line block with state rows was scalar there too, and now vectorises (from the
   assembly of a build for `aarch64-apple-darwin`; not timed).
