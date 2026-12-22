@@ -3,8 +3,8 @@
 # push to main, on pull requests that touch the packaging, and on tags; the wheels are then
 # installed and tested. A tag vX.Y.Z publishes them to PyPI, then the absrbrs crate to
 # crates.io (Trusted Publishing for both, from the environments `pypi` and `crates-io`), once
-# the preflight checks pass. The extension is abi3-py311, so one wheel per platform, built
-# with Python 3.11, serves every later Python.
+# the preflight checks pass. The extension is abi3-py312, so one wheel per platform, built
+# with Python 3.12, serves every later Python.
 #
 # The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; `rustflags` below), about twice as
 # fast as the baseline target. On an older CPU, `import absrbrs` raises an ImportError that says
@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -163,7 +163,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
           architecture: ${{ matrix.platform.python_architecture }}
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -198,7 +198,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Build wheels
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
@@ -244,7 +244,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.14"]
+        python-version: ["3.12", "3.14"]
         platform:
           # Not a later Ubuntu: from 26.04 the runner's own C library is built for x86-64-v3, so
           # nothing runs on the emulated older CPU below.
@@ -311,7 +311,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --no-self-update
       - name: Download the sdist

@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.12"
 # dependencies = ["sympy==1.14.0", "mpmath==1.3.0"]
 # ///
 """Generate absrbrs/src/faddeeva/rational_coefficients.rs: the Laplace continued fraction

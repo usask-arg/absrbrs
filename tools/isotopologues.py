@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.12"
 # dependencies = ["hitran-api==1.3.0.0", "numpy"]
 # ///
 """Generate absrbrs/src/lines/isotopologue_table.rs from HAPI's isotopologue table.
