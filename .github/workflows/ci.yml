@@ -125,7 +125,7 @@ jobs:
             os: ubuntu-latest
             rustflags: "-C target-cpu=x86-64-v3"
           - name: aarch64
-            os: macos-latest
+            os: ubuntu-24.04-arm
             rustflags: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -142,8 +142,8 @@ jobs:
           key: ${{ matrix.name }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Disassembles the engine benchmark (release profile, fat LTO) and checks that the
-      # rational-region loops kept their packed operations (CONTRIBUTING.md). Linux checks every
-      # inlined copy, with binutils' objdump and addr2line; macOS out-of-line copies.
+      # rational-region loops kept their packed operations (CONTRIBUTING.md), in every inlined
+      # copy. (aarch64 on Linux, not macOS, where the script can check only out-of-line copies.)
       - name: Check the hot loops are vectorised
         run: python3 tools/check_vectorised.py
 
