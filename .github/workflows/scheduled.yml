@@ -50,6 +50,43 @@ jobs:
           name: regenerated-reference-data-${{ matrix.os }}
           path: reference/data
 
+  comparison:
+    name: Compare with HAPI and sasktran2 on HITRAN lines
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      # No cache: HITRAN's lines are downloaded into a temporary directory at each run, and
+      # must not be kept (THIRD_PARTY.md). The report holds only the differences.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Accuracy, against the bounds of absrbrs_comparison/compare.py
+        run: >-
+          uv run --locked --directory benchmarks python -m absrbrs_comparison
+          --summary "$GITHUB_STEP_SUMMARY" --json "$RUNNER_TEMP/comparison.json"
+      # Built for x86-64-v3, as the released wheels are. The timings of a shared runner are only
+      # indicative: nothing checks them.
+      - name: Speed against sasktran2
+        if: ${{ !cancelled() }}
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: >-
+          uv run --locked --reinstall-package absrbrs --directory benchmarks
+          python sasktran2_speed.py --threads 1 4 --repeats 2 --calls 2 --points 20000
+          --summary "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/speed.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: comparison
+          path: |
+            ${{ runner.temp }}/comparison.json
+            ${{ runner.temp }}/speed.jsonl
+
   intel-macos:
     name: Rust tests (Intel macOS)
     # Not run per change, to keep its cost down; Apple's x86_64 libm is the least accurate that

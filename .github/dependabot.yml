@@ -86,3 +86,18 @@ updates:
     groups:
       validation:
         patterns: ["*"]
+  # The comparison with HAPI and sasktran2; both are pinned exactly.
+  - package-ecosystem: uv
+    directory: "/benchmarks"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # Pinned exactly: a new version of either needs the comparison re-run and its page
+    # (docs/validation/comparison.md) checked.
+    ignore:
+      - dependency-name: hitran-api
+      - dependency-name: sasktran2
+    groups:
+      comparison:
+        patterns: ["*"]

@@ -1,0 +1,27 @@
+[project]
+name = "absrbrs-comparison"
+version = "0.1.0"
+description = "absrbrs against HAPI and sasktran2 on HITRAN bands (design spec §8.5)"
+requires-python = ">=3.12"
+# The two codes compared against are pinned exactly: the bounds in absrbrs_comparison/bounds.py
+# and the results in docs/validation/ are for these versions.
+dependencies = [
+    "absrbrs",
+    "hitran-api==1.3.0.0",
+    "numpy>=2.0",
+    "sasktran2==2026.11.0",
+    "scipy>=1.11",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+absrbrs = { path = "..", editable = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
