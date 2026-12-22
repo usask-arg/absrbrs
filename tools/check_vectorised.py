@@ -1,10 +1,10 @@
 """Check that the Fast tier's hot loops keep their packed (SIMD) divisions.
 
-The loops of the rational regions (`rational_values`, `rational_derivatives` and
-`rational_adjoint` in absrbrs/src/profile/mod.rs) are a few multiply-adds and one division per
-point; vectorised, they run two (or four) points per division. A change that stops one
-vectorising makes its path 40 to 100 % slower (phase 1d: a reduction accumulated with fused
-multiply-adds), and nothing else notices: the results are bitwise the same.
+The loops of the rational regions (`rational_values`, `rational_derivatives`, and the adjoint's
+`rational_sums` or `rational_terms`, in absrbrs/src/profile/mod.rs) are a few multiply-adds and
+one division per point; vectorised, they run two (or four) points per division. A change that
+stops one vectorising makes its path 40 to 100 % slower (phase 1d: a reduction accumulated with
+fused multiply-adds), and nothing else notices: the results are bitwise the same.
 
 The check builds the engine benchmark (`cargo bench --no-run`: the release profile, fat LTO,
 the calls of the public API), disassembles it with `objdump`, and counts the packed
@@ -16,8 +16,9 @@ inlined copies, which is what source changes break (out of line in every build, 
 10 to 15 % on some paths). It fails if an instantiation has none, or if a loop has no
 instantiation at all (renamed, or inlined), and prints the counts.
 
-`rational_adjoint` is checked on aarch64 only: LLVM vectorises its in-order floating-point
-reductions there but not on x86-64, where the loop is scalar whatever the code.
+The adjoint's loop depends on the target: LLVM vectorises a loop with in-order floating-point
+sums on aarch64 only, so aarch64 runs `rational_sums`, and the others `rational_terms` and a
+second pass that sums its terms. Each is checked where it runs.
 
 Run `python3 tools/check_vectorised.py` from the repository root; cargo's environment applies
 to the build (`RUSTFLAGS`, with the cfg added; `CARGO_TARGET_DIR`, by default
@@ -33,16 +34,20 @@ import re
 import subprocess
 import sys
 
-# The loops, by function name: the architectures (`platform.machine()`, lower case) on which
-# each must vectorise (None: every architecture), and the instantiations that need not (their
-# symbols contain this name). The names are in the mangled symbols too, so the matching does not
-# depend on `objdump -C` demangling them.
+ARM64 = {"aarch64", "arm64"}
+X86_64 = {"x86_64", "amd64"}
+
+# The loops, by function name: the architectures (`platform.machine()`, lower case) that run
+# each, and the instantiations that need not vectorise (their symbols contain this name). The
+# names are in the mangled symbols too, so the matching does not depend on `objdump -C`
+# demangling them.
 LOOPS = {
-    "rational_values": (None, None),
+    "rational_values": (ARM64 | X86_64, None),
     # With the closure of `engine::tile::each_target` (a line with several parameter targets)
     # the loop runs over the targets at every point, and does not vectorise.
-    "rational_derivatives": (None, "each_target"),
-    "rational_adjoint": ({"aarch64", "arm64"}, None),
+    "rational_derivatives": (ARM64 | X86_64, "each_target"),
+    "rational_sums": (ARM64, None),
+    "rational_terms": (X86_64, None),
 }
 
 # A function's first line in `objdump -d` (GNU and LLVM): `0000000000012340 <symbol>:`.
@@ -105,18 +110,20 @@ def main() -> int:
     binary = args.binary or build()
     counts = packed_divisions(binary)
     machine = platform.machine().lower()
+    if machine not in ARM64 | X86_64:
+        sys.exit(f"check_vectorised: no packed divisions known for {machine}")
     print(f"Packed divisions per instantiation in {binary} ({machine}):")
     failed = []
     for name, (machines, exempt) in LOOPS.items():
+        if machine not in machines:
+            continue
         found = sorted((symbol, n) for symbol, n in counts.items() if name in symbol)
         if not found:
             print(f"  {name}: no instantiation found")
             failed.append(f"{name}: no instantiation found (renamed, or inlined?)")
             continue
         for symbol, n in found:
-            checked = (machines is None or machine in machines) and not (
-                exempt and exempt in symbol
-            )
+            checked = not (exempt and exempt in symbol)
             verdict = "ok" if n > 0 else ("NONE" if checked else "none (not checked)")
             print(f"  {n:3}  {verdict:18}  {symbol}")
             if checked and n == 0:

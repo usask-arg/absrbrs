@@ -477,10 +477,8 @@ impl Coefficients {
 /// grid order: outside the rational regions with the triplets, inside them with the parts of
 /// the rational form, the factors C y, 2C y (`rational::scales`) and C taken out of the range's
 /// sums (Σ gᵢ Aᵢ/Bᵢ, Σ gᵢ xᵢ Nₓ/B², Σ gᵢ xᵢ² Nₓ/B² and Σ gᵢ N_y/B², then multiplied by C y,
-/// 2C y, 2C y and C). The range's sums are accumulated with plain additions, not fused
-/// multiply-adds: a reduction accumulated with fma does not vectorise (phase 1d, Task 4 review:
-/// on aarch64 the loop's divisions then run one at a time, and the adjoint was 13 to 15 %
-/// slower). The sums depend on the window's grid points and weights only (not on the tiles).
+/// 2C y, 2C y and C; [`rational_adjoint`]). The sums depend on the window's grid points and
+/// weights only (not on the tiles).
 pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 4] {
     let mut sums = [0.0; 4];
     if tier != Tier::Fast {
@@ -492,13 +490,14 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
     }
     let y = p.y + 0.0;
     let (cy, c2y) = scales(y);
+    let mut terms: AdjointTerms = [[0.0; ADJOINT_BLOCK]; 4];
     fast_ranges(grid, p, y, |region, range| {
         let (grid, g) = (&grid[range.clone()], &g[range]);
         with_rational!(
             region,
             y,
             |r| {
-                let s = rational_adjoint(&r, p, grid, g);
+                let s = rational_adjoint(&r, p, grid, g, &mut terms);
                 let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
                 for j in 0..4 {
                     sums[j] = fma(factors[j], s[j], sums[j]);
@@ -605,13 +604,40 @@ fn rational_values<const NA: usize, const NB: usize, const NX: usize, const NY: 
     }
 }
 
-/// [`adjoint_sums`]' loop: the sums over the points of `gᵢ` times k, x Nₓ/B², x² Nₓ/B² and
-/// N_y/B². Plain additions: a reduction accumulated with fused multiply-adds does not vectorise
-/// on aarch64 (phase 1d, Task 4 review). On x86-64 the loop does not vectorise either way
-/// (LLVM vectorises in-order floating-point reductions on aarch64 only).
+/// The points per block of [`rational_sums_in_blocks`]. On x86-64 (i9-7920X, with and without
+/// FMA) 32 was the fastest of 16 to 256, or level with it, on grids of 30 to 10⁵ points.
+const ADJOINT_BLOCK: usize = 32;
+
+/// The four terms of the adjoint sums at each point of a block ([`rational_terms`]).
+type AdjointTerms = [[f64; ADJOINT_BLOCK]; 4];
+
+/// [`adjoint_sums`]' sums over one range: gᵢ times k, x Nₓ/B², x² Nₓ/B² and N_y/B², each summed
+/// in grid order with plain additions. In one loop on aarch64 ([`rational_sums`]), in two
+/// passes elsewhere ([`rational_sums_in_blocks`], with the scratch `terms`): LLVM vectorises the
+/// divisions of a loop with in-order floating-point sums on aarch64 only, and on x86-64 the one
+/// loop took about twice as long. The two add the same terms in the same order, so the sums are
+/// bitwise the same (`tests::adjoint_sums_in_blocks_equal_the_one_loop`).
+#[inline(always)]
+fn rational_adjoint<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    grid: &[f64],
+    g: &[f64],
+    terms: &mut AdjointTerms,
+) -> [f64; 4] {
+    if cfg!(target_arch = "aarch64") {
+        rational_sums(r, p, grid, g)
+    } else {
+        rational_sums_in_blocks(r, p, grid, g, terms)
+    }
+}
+
+/// [`rational_adjoint`] in one loop. Not with fused multiply-adds: a reduction accumulated with
+/// them does not vectorise on aarch64 either (phase 1d, Task 4 review: the divisions then ran
+/// one at a time, and the adjoint was 13 to 15 % slower).
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-fn rational_adjoint<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+fn rational_sums<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
     r: &Rational<NA, NB, NX, NY>,
     p: &LineProfile,
     grid: &[f64],
@@ -626,6 +652,55 @@ fn rational_adjoint<const NA: usize, const NB: usize, const NX: usize, const NY:
         s[3] += gi * q.ny;
     }
     s
+}
+
+/// [`rational_adjoint`] block by block in two passes: the terms into `terms` (overwritten), then
+/// their sums. The first pass carries nothing from point to point, so it vectorises.
+#[inline(always)]
+fn rational_sums_in_blocks<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    grid: &[f64],
+    g: &[f64],
+    terms: &mut AdjointTerms,
+) -> [f64; 4] {
+    let mut s = [0.0; 4];
+    for (grid, g) in grid.chunks(ADJOINT_BLOCK).zip(g.chunks(ADJOINT_BLOCK)) {
+        rational_terms(r, p, grid, g, terms);
+        let [t0, t1, t2, t3] = &*terms;
+        for (((a, b), c), d) in t0.iter().zip(t1).zip(t2).zip(t3).take(grid.len()) {
+            s[0] += a;
+            s[1] += b;
+            s[2] += c;
+            s[3] += d;
+        }
+    }
+    s
+}
+
+/// The first pass of [`rational_sums_in_blocks`]: gᵢ times k, x Nₓ/B², x² Nₓ/B² and N_y/B² at
+/// each point of one block (`grid` and `g` have the same length, at most [`ADJOINT_BLOCK`]),
+/// into the first places of `terms`.
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn rational_terms<const NA: usize, const NB: usize, const NX: usize, const NY: usize>(
+    r: &Rational<NA, NB, NX, NY>,
+    p: &LineProfile,
+    grid: &[f64],
+    g: &[f64],
+    terms: &mut AdjointTerms,
+) {
+    // Every slice cut to the length n, so that the indexing below needs no check.
+    let n = grid.len().min(ADJOINT_BLOCK);
+    let (grid, g) = (&grid[..n], &g[..n]);
+    let [t0, t1, t2, t3] = terms;
+    for i in 0..n {
+        let q = r.parts(p.x_fast(grid[i]));
+        t0[i] = g[i] * q.k;
+        t1[i] = g[i] * q.xn;
+        t2[i] = g[i] * q.xxn;
+        t3[i] = g[i] * q.ny;
+    }
 }
 
 /// [`add_values_and_derivatives`]' loop: σ into `out`, each direction's term into its row of
@@ -745,6 +820,53 @@ mod tests {
                 prop_assert!(
                     (sums[j] - expected[j]).abs() <= 1e-13 * size[j],
                     "G{}: {} vs {}", j, sums[j], expected[j]
+                );
+            }
+        }
+    }
+
+    /// The adjoint's sums over a range in blocks are bitwise those of the one loop, in every
+    /// depth and at every length around the block's (each platform uses one of the two).
+    #[test]
+    fn adjoint_sums_in_blocks_equal_the_one_loop() {
+        let p = LineProfile {
+            nu0: 1000.0,
+            shift: 1e-3,
+            inv_width: 100.0,
+            amplitude: 1.5e-23,
+            y: 0.3,
+        };
+        let lengths = [0, 1, 2, 3, 31, 32, 33, 63, 64, 65, 1000];
+        // The first |x| of each depth's range.
+        for (region, x) in [
+            (Region::Cf5, 5.8),
+            (Region::Cf2, 15.1),
+            (Region::Cf1, 50.1),
+            (Region::Cf0, 1750.1),
+        ] {
+            for n in lengths {
+                let grid: Vec<f64> = (0..n)
+                    .map(|i| p.nu0 + (x + 8e-3 * i as f64) / p.inv_width)
+                    .collect();
+                let g: Vec<f64> = (0..n).map(|i| ((i * 31) % 17) as f64 - 8.3).collect();
+                let mut terms = [[f64::NAN; ADJOINT_BLOCK]; 4];
+                let (one, blocks) = with_rational!(
+                    region,
+                    p.y,
+                    |r| (
+                        rational_sums(&r, &p, &grid, &g),
+                        rational_sums_in_blocks(&r, &p, &grid, &g, &mut terms)
+                    ),
+                    unreachable!()
+                );
+                assert_eq!(
+                    one.map(f64::to_bits),
+                    blocks.map(f64::to_bits),
+                    "{region:?}, {n} points"
+                );
+                assert!(
+                    n == 0 || one.iter().all(|s| *s != 0.0 && s.is_finite()),
+                    "{region:?}, {n}"
                 );
             }
         }

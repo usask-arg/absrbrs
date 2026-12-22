@@ -112,12 +112,12 @@ division). A change that stops one vectorising leaves every result bitwise the s
 its path 40 to 100 % slower, so `tools/check_vectorised.py` checks the release build: it
 disassembles the engine benchmark and fails if an instantiation of one of the loops has no packed
 division (`divpd`/`vdivpd`, or `fdiv` on `.2d` vectors). The loops are the functions
-`rational_values`, `rational_derivatives` and `rational_adjoint` in `absrbrs/src/profile/mod.rs`:
-inlined into their paths, and out of line in the check's build (`--cfg
-absrbrs_check_vectorised`, which the script adds) so that each keeps its symbol. Two exceptions are
-expected and not checked: the line block's instances for a line with several parameter targets
-(`engine::tile::each_target`: a loop over the targets at each point), and the adjoint's loop on
-x86-64 (LLVM vectorises in-order floating-point reductions on aarch64 only).
+`rational_values`, `rational_derivatives`, `rational_sums` (the adjoint on aarch64) and
+`rational_terms` (the adjoint elsewhere) in `absrbrs/src/profile/mod.rs`: inlined into their
+paths, and out of line in the check's build (`--cfg absrbrs_check_vectorised`, which the script
+adds) so that each keeps its symbol. One exception is expected and not checked: the line block's
+instances for a line with several parameter targets (`engine::tile::each_target`: a loop over the
+targets at each point).
 
 What phase 1d learned about keeping them vectorised:
 
@@ -125,6 +125,10 @@ What phase 1d learned about keeping them vectorised:
   vectorises; s = fma(gᵢ, kᵢ, s) summed over the points does not (on aarch64 the adjoint's
   divisions then ran one at a time, 13 to 15 % slower). Reductions use plain `+=` and
   multiply their factors in once per range.
+- **Keep in-order sums out of the loop that divides.** LLVM vectorises a loop with an in-order
+  floating-point sum on aarch64, not on x86-64. There the adjoint computes its terms into a
+  small buffer (`rational_terms`, vectorised) and sums them in a second pass: the same
+  additions in the same order, so the same bits, and about twice as fast.
 - **Keep range finding out of line.** `profile::region_ranges` is one non-generic
   `#[inline(never)]` function; inlined, its searches and branches end up in the functions of
   the loops around it.
