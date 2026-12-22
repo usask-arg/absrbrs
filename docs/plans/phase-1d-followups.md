@@ -308,14 +308,16 @@ Measurements from the task reviews (shared machine, under load; not the engine r
 ## Part 2: a faster Fast-tier core
 
 Part 2 implements the seven items of its design (§2): Taylor patches of order 9 replace the
-order-3 series (`7ab4082`); the near-axis strip uses the |z| bands down to y = 10⁻⁶, and
-depths 3 to 5 merge into one depth-5 band (`fc6f054`); leaner derivative chains (`e44c081`);
-region ranges by galloping from the analytic edges (`52ad377`); a direct path for a line with
-one parameter target (`55426d2`); a tile size chosen per call (`8330cbd`); and a CI check that
-the hot loops stay vectorised (`739c5b4`). Every figure below is from an Intel i9-7920X
+order-3 series (`7ab4082`); the near-axis strip uses the |z| bands down to y = 10⁻⁶, and depths
+3 to 5 merge into one depth-5 band (`fc6f054`); leaner derivative chains (`e44c081`); region
+ranges by galloping from the analytic edges (`52ad377`); a direct path for a line with one
+parameter target (`55426d2`); a tile size chosen per call (`8330cbd`); and a CI check that the
+hot loops stay vectorised (`739c5b4`). Two items that these left open followed: the adjoint's
+rational loop vectorises on x86-64 (`dbc2200`), and so does the line block with several
+parameters or with state rows (`32af693`). Every figure below is from an Intel i9-7920X
 (Skylake-X, 12 cores, 24 threads; FMA, AVX2 and AVX-512), Ubuntu 22.04, a shared machine,
-2026-12-17: **the first x86-64 measurements of the project.** Part 1's figures are an Apple
-M4 Pro's; aarch64 was not re-measured in part 2.
+2026-12-17 (the adjoint and the line block: 2026-12-21): **the first x86-64 measurements of the
+project.** Part 1's figures are an Apple M4 Pro's; aarch64 was not re-measured in part 2.
 
 ### Benchmarks
 
@@ -323,7 +325,8 @@ The engine benchmark's workloads (O₂ 10³ lines and 100 conditions, CO₂ 3 ×
 4 conditions, 10⁵ points, W = 25 cm⁻¹, Fast tier), timed by a scratch harness that runs the
 same calls as `benches/engine.rs` (best of 3 calls on 1 thread pinned to one core, best of 5 on
 8 threads pinned to 8 cores; best of 3 interleaved rounds of before and after; load 2.4 to 4.7,
-16:49 to 17:20). Before is `35a64e2` (part 1, merged); after is `739c5b4`. "Default" is the
+16:49 to 17:20). Before is `35a64e2` (part 1, merged); after is `739c5b4`, and for the adjoint
+`32af693` (one round, load 3.2 to 5.8). "Default" is the
 baseline x86-64 target (SSE2, no FMA: the gate's separate multiply-and-add arm, as the x86-64
 wheels are built); "+fma" is `RUSTFLAGS="-C target-feature=+fma"` (the fused arm, as aarch64).
 Every cell's bits were the same in all rounds.
@@ -332,16 +335,16 @@ Every cell's bits were the same in all rounds.
 |---|---|---|---|---|---|---|
 | O₂ values, 1 thread | 3.333 s | 2.819 s | −15 % | 2.152 s | 1.436 s | −33 % |
 | O₂ Jacobian, 1 | 10.96 s | 10.52 s | −4 % | 5.690 s | 4.469 s | −21 % |
-| O₂ adjoint, 1 | 14.17 s | 13.40 s | −5 % | 12.92 s | 9.706 s | −25 % |
+| O₂ adjoint, 1 | 14.17 s | 9.890 s | −30 % | 12.92 s | 5.770 s | −55 % |
 | CO₂ values, 1 | 2.555 s | 2.318 s | −9 % | 1.822 s | 1.546 s | −15 % |
 | CO₂ Jacobian, 1 | 10.57 s | 9.907 s | −6 % | 4.800 s | 4.187 s | −13 % |
-| CO₂ adjoint, 1 | 12.59 s | 12.36 s | −2 % | 11.17 s | 9.161 s | −18 % |
+| CO₂ adjoint, 1 | 12.59 s | 9.247 s | −27 % | 11.17 s | 5.754 s | −48 % |
 | O₂ values, 8 threads | 0.473 s | 0.362 s | −23 % | 0.292 s | 0.204 s | −30 % |
 | O₂ Jacobian, 8 | 1.566 s | 1.440 s | −8 % | 0.782 s | 0.622 s | −20 % |
-| O₂ adjoint, 8 | 1.977 s | 1.815 s | −8 % | 1.707 s | 1.383 s | −19 % |
+| O₂ adjoint, 8 | 1.977 s | 1.302 s | −34 % | 1.707 s | 0.771 s | −55 % |
 | CO₂ values, 8 | 0.383 s | 0.342 s | −11 % | 0.254 s | 0.224 s | −12 % |
 | CO₂ Jacobian, 8 | 1.547 s | 1.437 s | −7 % | 0.689 s | 0.615 s | −11 % |
-| CO₂ adjoint, 8 | 1.755 s | 1.699 s | −3 % | 1.525 s | 1.294 s | −15 % |
+| CO₂ adjoint, 8 | 1.755 s | 1.207 s | −31 % | 1.525 s | 0.748 s | −51 % |
 
 - **The FMA arm is about twice as fast** as the default one on this machine (O₂ values 1.44
   against 2.82 s, Jacobians 4.2 to 4.5 against 9.9 to 10.5 s): the default target has neither
@@ -352,8 +355,28 @@ Every cell's bits were the same in all rounds.
 - **Parallel efficiency** on 8 threads (values, 1-thread time ÷ 8-thread time): +fma 7.05× (O₂)
   and 6.89× (CO₂), default 7.79× and 6.77×, so 85 to 97 % (process CPU time ÷ wall time 7.6 to
   8.0): above spec §10.2's 80 %, at a load of 2.4 to 4.7.
-- **The adjoint is the slowest path on x86-64**: about twice the state Jacobian (+fma O₂ 9.7
-  against 4.5 s). Its rational loop is scalar there (Decision 8 below).
+- **The adjoint costs about as much as the state Jacobian** (default 9.9 and 9.2 s against 10.5
+  and 9.9 s; +fma 5.8 s against 4.5 and 4.2 s), for the gradient with respect to every line
+  field and the state. At `739c5b4` it cost about twice as much with FMA (9.7 and 9.2 s): its
+  rational loop was scalar (Decision 8).
+
+The line block (`32af693` against its parent `dbc2200`; 1 thread pinned, process CPU time, best of
+3 interleaved rounds of 2 calls, load 2 to 3; O₂ with 10 of the 100 conditions, CO₂ with one;
+the scales are over every line, the four those of S_ref, γ_air, n_air and δ_air):
+
+| Row | Default before | Default after | Change | +fma before | +fma after | Change |
+|---|---|---|---|---|---|---|
+| O₂, γ_air scale | 0.960 s | 0.918 s | −4 % | 0.360 s | 0.353 s | −2 % |
+| O₂, four scales | 3.618 s | 1.659 s | −54 % | 2.644 s | 0.835 s | −68 % |
+| O₂, state rows and one scale | 2.671 s | 1.380 s | −48 % | 1.864 s | 0.681 s | −63 % |
+| O₂, state rows and four scales (`jacobian_four_scales`) | 4.396 s | 1.941 s | −56 % | 3.114 s | 0.969 s | −69 % |
+| O₂, state rows and S_ref of five lines (`jacobian_s_ref_sparse`) | 2.121 s | 1.063 s | −50 % | 1.421 s | 0.458 s | −68 % |
+| CO₂, state rows and four scales | 11.90 s | 5.117 s | −57 % | 8.423 s | 2.563 s | −70 % |
+
+The other paths' code did not change speed (values, state Jacobian, adjoint: within 4 %). On 8
+threads the last three rows' CPU times fall by 50 to 69 % too. Five parameters on scattered
+lines now cost what the state Jacobian alone does (1.063 against 1.056 s, +fma 0.458 against
+0.456 s); before, they doubled or tripled it.
 
 Single-condition grids, 8 threads on 8 cores, +fma (Task 6, best of 3 rounds against
 `55426d2`): 10⁴ points, values 1.5 → 0.6 ms and Jacobian 4.6 → 1.4 ms; 2 × 10⁴ points, values
@@ -451,21 +474,34 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`, after part 1's above:
    more CPU time from the extra (line, tile) pieces. The tests run every path at fixed sizes of
    1024, 1344, 2048 and `TILE` through a hidden `LineByLine::with_tile_size`, bitwise against
    the chosen size.
-7. **The vectorisation check looks at named loops** (Task 7). The plan's first form, packed
-   divisions counted over each path's functions in the release binary, was too blunt: a
-   de-vectorised values loop removed 4 of the 25 packed divisions under `add_values` and the
-   check still passed. The rational-region loops are now the functions `rational_values`,
-   `rational_derivatives` and `rational_adjoint`, `#[inline(always)]` as before and out of line
-   only under `--cfg absrbrs_check_vectorised`, which `tools/check_vectorised.py` sets: out of
-   line in every build they cost 10 to 15 % (the default target's values, +fma Jacobians). The
-   check fails on a `black_box` in either forward loop (every instantiation reported). LLVM's
-   loop-vectorize remarks were tried too, and are not emitted through rustc 1.100.
-8. **Two loops are scalar by design of the compiler or of the code**, and the check exempts
-   them: the line block's instances for a line with several targets (`engine::tile::
-   each_target`, a loop over the targets at each point), and `rational_adjoint` on x86-64 (LLVM
-   vectorises in-order floating-point reductions on aarch64 only; the loop is scalar there
-   with plain additions or fused ones). The adjoint's loop is checked on aarch64 only; CI's
-   macOS job is the first to run that check.
+7. **The vectorisation check looks at named loops, where they are inlined** (Task 7,
+   `32af693`). The plan's first form, packed divisions counted over each path's functions in
+   the release binary, was too blunt: a de-vectorised values loop removed 4 of the 25 packed
+   divisions under `add_values` and the check still passed. The rational-region loops are now
+   functions of their own, `#[inline(always)]` as before. The second form (`739c5b4`) built
+   them out of line (`--cfg absrbrs_check_vectorised`; in every build that would cost 10 to 15
+   % on the default target's values and the +fma Jacobians) and counted by symbol. It missed
+   that the copies inlined into `combined_task` with three state rows were scalar: out of line,
+   the compiler knows that the loop's arguments do not overlap; inlined there, it read the
+   line's constants again at every point. The present form counts per inlined copy, in the
+   ordinary release build with line tables, by the chain of inlined calls that `addr2line`
+   gives for each operation: 124 copies, none exempt. It also covers the loops that do not
+   divide (`block_update`, by their multiplications). It fails on the code of `dbc2200` (23
+   copies), on the line's constants read through references, and on two ways of writing
+   `block_update`'s loop that LLVM unrolled into scalar steps. macOS has no `addr2line` and
+   keeps the second form. LLVM's loop-vectorize remarks were tried too, and are not emitted
+   through rustc 1.100.
+8. **Two passes where one loop does not vectorise** (`dbc2200`, `32af693`). LLVM vectorises
+   in-order floating-point reductions on aarch64 only, so on x86-64 the adjoint writes its
+   terms into a buffer of 32 points and sums them in a second pass, in the same order; aarch64
+   keeps the one loop, which vectorises there. The line block's one loop does not vectorise
+   with several parameters (it loops over them at each point), nor with one parameter and two
+   or more state rows (too many outputs). There the points' rational parts go into a buffer of
+   32 points, and σ, each state row and each parameter read it in a loop of their own. Every
+   output gets the same terms in the same order, by the same functions, so both are bitwise
+   what they were. Where the one loop vectorises it stays, being up to 37 % faster (+fma): the
+   state Jacobian, and one parameter with at most one state row. Blocks of 16 to 256 points
+   were tried for the adjoint and 16 to 64 for the line block; 32 was the best or close to it.
 
 ### Measured
 
@@ -501,9 +537,7 @@ tiers.
 - **Re-measure on an idle machine; 8-thread efficiency**: 85 to 97 % on x86-64 at a load of 2.4
   to 4.7 ("Benchmarks"); aarch64 not re-measured.
 - **Small grids lose parallelism at `TILE` = 8192**: closed by the per-call tile size.
-- **The line block's per-point closure is scalar**: closed for a line with one target (the
-  common case: a scale or an offset over lines, or one field per line); still scalar for a line
-  with several targets (Decision 8).
+- **The line block's per-point closure is scalar**: closed (Decision 8).
 - **`Table::at` is out of line**: unchanged (design §5 deferred it).
 - **Tile coverage of one test**: closed; the tile-size tests run at 1024 points, where 2047 and
   2048 sit on either side of a tile boundary.
@@ -518,14 +552,12 @@ tiers.
   1.28× behind sasktran2 on O₂ on one thread where `+fma` is 1.4× ahead. x86-64-v3 wheels (AVX2
   and FMA; Haswell, 2013, and later) or a second wheel set would give users the fused arm;
   runtime dispatch conflicts with `forbid(unsafe_code)` (design §5). The maintainer's call.
-- **The adjoint on x86-64**: its rational loop is scalar (Decision 8), so the adjoint takes about
-  twice the state Jacobian. A two-pass loop (the parts of a range into a buffer, vectorised;
-  then the sums) might vectorise the divisions.
-- **The line block with several targets per line** is scalar (Decision 8); a loop per target
-  over a range would vectorise at the cost of recomputing the form's parts.
 - **CO₂ against sasktran2 on x86-64**: needs a CO₂ HAPI table here.
 - **aarch64 re-measurement**: the engine rows and the sasktran2 comparison of this part on the
-  M4 Pro.
+  M4 Pro. The line block with state rows was scalar there too, and now vectorises (from the
+  assembly of a build for `aarch64-apple-darwin`; not timed).
+- **The vectorisation check on macOS** does not see inlined copies (Decision 7). An aarch64
+  Linux runner would.
 - **Deferred by the design (§5)**: a cheaper Weideman; `Table::at` once per region.
 - **From part 1, unchanged**: the rest of spec §8.5; reporting the sasktran2
   `Grid1DView::lower_bound` issue upstream (the maintainer's call); the `THIRD_PARTY.md`

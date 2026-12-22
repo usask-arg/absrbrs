@@ -111,9 +111,14 @@ All notable changes to absrbrs are recorded here. The format follows
   per thread, 1024 to `TILE` = 8192 points), so small single-condition grids run in parallel.
   `absrbrs::TILE` is now the largest tile. The Fast tier's worst derivative error against Arb
   falls from 1.8 × 10⁻⁶ to 4.9 × 10⁻⁷; values are within the same bounds as before; the Accurate
-  tier is bitwise unchanged. On x86-64 (an Intel i9-7920X), the engine benchmarks run 2 to
-  33 % faster than after part 1, single-condition grids of 10⁴ to 2 × 10⁴ points 2.3 to 3.2×
-  faster on 8 threads, and a build with `+fma` about twice as fast as the baseline x86-64 target.
+  tier is bitwise unchanged. On x86-64 (an Intel i9-7920X), the engine benchmarks' values and
+  state Jacobians take 4 to 33 % less time than after part 1, single-condition grids of 10⁴ to
+  2 × 10⁴ points run 2.3 to 3.2× faster on 8 threads, and a build with `+fma` is about twice as
+  fast as the baseline x86-64 target.
+- The adjoint, and line parameters together with state derivatives or with other parameters on
+  the same line, now run vectorised throughout. On the same machine the adjoint takes 27 to
+  34 % less time than after part 1 (48 to 55 % with `+fma`), and those calls 48 to 57 % less than
+  before (63 to 70 % with `+fma`). The results are bitwise unchanged.
 - `PartitionFunction` is implemented for `&P` and `Arc<P>` for every `P: PartitionFunction`
   (including `dyn PartitionFunction`), so `tips2021()` (a `&'static Tips2021`) can be passed
   to `LineByLine::new` as is. A downstream impl of the trait for a reference or an `Arc` of
