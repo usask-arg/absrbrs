@@ -119,6 +119,10 @@ All notable changes to absrbrs are recorded here. The format follows
   the same line, now run vectorised throughout. On the same machine the adjoint takes 27 to
   34 % less time than after part 1 (48 to 55 % with `+fma`), and those calls 48 to 57 % less than
   before (63 to 70 % with `+fma`). The results are bitwise unchanged.
+- The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; Intel processors from about 2013,
+  AMD from about 2015), about twice as fast as the baseline x86-64 target. On an older processor
+  `import absrbrs` raises an `ImportError` that says how to build from source. Source builds
+  still target the baseline.
 - `PartitionFunction` is implemented for `&P` and `Arc<P>` for every `P: PartitionFunction`
   (including `dyn PartitionFunction`), so `tips2021()` (a `&'static Tips2021`) can be passed
   to `LineByLine::new` as is. A downstream impl of the trait for a reference or an `Arc` of

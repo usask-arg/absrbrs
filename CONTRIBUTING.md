@@ -83,10 +83,10 @@ only to releases at least a week old.
     32-bit platforms are not supported), the crate package and its tests, ruff and actionlint,
     and the generated rational forms and Taylor patches (`tools/fast_rational.py --check`,
     `tools/fast_taylor.py --check`);
-  - the Rust tests on Linux, macOS and Windows, and `cargo check` of the libraries with Rust
-    1.85.0 (the MSRV);
-  - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, with and
-    without `+fma`, and on macOS aarch64;
+  - the Rust tests on Linux, macOS and Windows, on Linux also built for x86-64-v3 (as the
+    x86-64 wheels are), and `cargo check` of the libraries with Rust 1.85.0 (the MSRV);
+  - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, for the
+    baseline and for x86-64-v3, and on macOS aarch64;
   - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
     and on Linux also with Python 3.11 and the oldest supported numpy (1.26);
   - the strict documentation build and the type stubs;
@@ -98,7 +98,9 @@ only to releases at least a week old.
     require.
 - `.github/workflows/release.yml`, on pushes to `main`, tags `v*`, and pull requests that touch
   the packaging: wheels for every platform and the sdist, installed and tested on every
-  platform with a GitHub runner. A tag also checks the tag against the Cargo version and publishes.
+  platform with a GitHub runner. The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA), and
+  one job checks on an emulated older CPU that `import absrbrs` then raises an ImportError
+  (`python/absrbrs/_cpu.py`). A tag also checks the tag against the Cargo version and publishes.
 - `.github/workflows/docs.yml`: publishes the documentation from `main` to GitHub Pages.
 - `.github/workflows/scheduled.yml`, every Monday: the Rust tests on Intel macOS, and a
   regeneration of every reference file on Linux and macOS that fails on any difference from
@@ -143,6 +145,10 @@ What phase 1d learned about keeping them vectorised:
 - **Keep one loop per region.** Each region range gets its own loop with its form fixed
   (`fast::with_rational!`); a loop that picks the region or the form per point does not
   vectorise.
+
+A plain `cargo` or `uv` build on x86-64 is for the baseline target, without FMA. To build, test or
+time what the wheels hold, set `RUSTFLAGS="-C target-cpu=x86-64-v3"` and a `CARGO_TARGET_DIR` of
+its own.
 
 If the check fails after a change, compare the timing of the affected path (the engine
 benchmark) before and after, and restructure the loop. If a new loop is hot, give it a named
