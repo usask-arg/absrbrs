@@ -737,8 +737,11 @@ cases up to four times too slow. sasktran2 ÷ absrbrs, above 1 where absrbrs is 
 | CO₂, 1 | 0.91 | 0.60 | 1.36 | 0.61 |
 | CO₂, 8 | 1.26 | 0.85 | 1.53 | 0.70 |
 
-The new scheduled job has not run on GitHub yet: its two commands were run locally, the accuracy
-one with a download from hitran.org.
+The scheduled job was run once on GitHub from this branch (run 51187429960, 2026-12-22, 7 minutes),
+with a download from hitran.org: every difference is within its bound, and those checked against the
+page (six per band) are the same to the digits shown. On that runner absrbrs, built for x86-64-v3,
+was 1.4 to 2.5 times as fast as sasktran2 in every case, the CO₂ cross sections on one thread
+included.
 
 ### Later phases
 
@@ -750,4 +753,4 @@ one with a download from hitran.org.
   on the flanks of the O₂ lines at the surface. It is the largest difference between the codes, and
   the maintainer may want to confirm it before 0.1.0.
 - **CO₂ cross sections on one thread** are the one case where the wheels' build is slower than
-  sasktran2 (by 5 to 10 %).
+  sasktran2 (by 5 to 10 %), and only on the i9-7920X.
