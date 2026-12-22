@@ -3,6 +3,8 @@
 from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
 from importlib.metadata import version as _version
 
+# First: on a CPU that the extension is not built for, importing the extension ends the process.
+import absrbrs._cpu as _cpu  # noqa: F401
 from absrbrs import _absrbrs, line_derivatives, partition, special
 from absrbrs.engine import (
     MAX_CROSS_SECTION_VALUES,
