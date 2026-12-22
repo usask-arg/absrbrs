@@ -82,9 +82,13 @@ All notable changes to absrbrs are recorded here. The format follows
 - `tools/check_vectorised.py` and a CI job (Linux x86-64, for the baseline and for x86-64-v3,
   and Linux aarch64): the Fast tier's hot loops keep their packed divisions in the release build
   (`CONTRIBUTING.md`, "Keeping the hot loops vectorised").
-- `benchmarks/sasktran2_speed.py`: the speed of absrbrs against sasktran2's `LineAbsorber` on
-  the user's own HITRAN tables (spec §8.5, values only on the sasktran2 side), each
-  measurement in a fresh process with the codes alternating and the machine load recorded.
+- The comparison with HAPI and sasktran2 on HITRAN lines (`benchmarks/`, spec §8.5): cross
+  sections against both codes and against an independent sum with SciPy's Faddeeva function,
+  temperature and pressure derivatives against sasktran2's, and the speed of both codes
+  (`benchmarks/sasktran2_speed.py`, each measurement in a fresh process with the codes
+  alternating and the machine load recorded). The documentation has the results and the reasons
+  for the differences, CI runs the comparison on made-up lines, and a weekly job runs it on
+  HITRAN's current lines, downloaded at run time.
 
 ### Changed
 

@@ -1,0 +1,154 @@
+# Comparison with HAPI and sasktran2
+
+This page compares absrbrs with two other line-by-line codes on real HITRAN lines:
+
+- **HAPI** 1.3.0.0, HITRAN's own Python interface, with `absorptionCoefficient_Voigt`;
+- **sasktran2** 2026.11.0, a radiative transfer model, with its line absorber.
+
+With the same settings, the three codes agree to about 10⁻⁴ of the cross section, except
+between the lines at very low pressure, where HAPI differs by up to 10⁻³ and sasktran2 by more.
+These differences come from the other codes' approximations of the Voigt function and from
+rounded physical constants: absrbrs itself agrees with an independent sum of the lines to its
+own accuracy targets.
+
+## What is compared
+
+Three bands are computed at five conditions, from the surface (pressure broadening) to about
+90 km (Doppler broadening), on 10 001 grid points each:
+
+- the O₂ A band;
+- the CO₂ bands at 1.6 µm;
+- a part of the H₂O band at 1.4 µm, where self broadening is strong.
+
+Every code reads the same lines and uses the same settings:
+
+- a cutoff 25 cm⁻¹ from the line centre, with no other selection of the lines;
+- absrbrs's partition functions (TIPS-2021), which HAPI and sasktran2 accept as an argument;
+- the broadening of a mixture with the band's volume mixing ratio (VMR).
+
+A fourth calculation tells the causes of a difference apart. It is a plain sum over the lines
+with SciPy's Faddeeva function, and it can use the constants and conventions of any of the
+three codes. A code against the sum with *its own* constants shows the error of its line shape;
+two sums with *different* constants show the effect of the constants.
+
+The tables give the largest difference over the grid, in one of two ways:
+
+- **relative**: divided by the value at the same grid point;
+- **of peak**: divided by the largest value in the band. It is used for the derivatives, which
+  pass through zero.
+
+## absrbrs
+
+Both tiers against the independent sum, at the worst of the five conditions. The targets are
+10⁻⁶ for the Fast tier's cross sections and 2 × 10⁻¹⁴ for the Accurate tier's Voigt function;
+SciPy's own error is about 10⁻¹³. The derivatives are those with respect to temperature,
+pressure and VMR, of peak.
+
+```{include} comparison-absrbrs-table.md
+```
+
+The tables below compare the other codes with the Accurate tier.
+
+## HAPI
+
+Largest relative differences:
+
+```{include} comparison-hapi-table.md
+```
+
+- **Self shifts.** HITRAN's standard tables have no pressure shift for collisions between the
+  absorbing molecules (δ_self). HAPI then uses zero, while absrbrs and sasktran2 use the shift
+  in air for the whole pressure. This is the largest difference by far where the absorber is a
+  large part of the air, as O₂ is: up to 7 % on the flanks of the lines. In absrbrs,
+  `lines.with_column("delta_self", zeros)` gives HAPI's convention, and the "Same self shifts"
+  column uses it.
+- **Constants.** HAPI's second radiation constant, 1.43880 cm K, is 1.8 × 10⁻⁵ larger than the
+  value from the exact SI constants. The effect on a line's strength grows with its lower-state
+  energy and with the distance from 296 K, to about 10⁻⁴ here.
+- **Line shape.** HAPI uses a simple rational form for |x| + y ≥ 15 (x and y are the distance
+  from the line centre and the Lorentz width, in Doppler widths), with an error of 5 to
+  8 × 10⁻⁵ where it starts. Below that it uses Weideman's method with 24 terms, whose relative
+  error exceeds 10⁻³ in the far tails of a line at very low pressure.
+
+## sasktran2
+
+```{include} comparison-sasktran2-table.md
+```
+
+- **Line shape.** sasktran2 changes from its approximation of the Voigt function (J-pole) to a
+  Lorentzian about 123 Doppler widths from the centre, where the Lorentzian is 10⁻⁴ too small.
+  That sets most of the differences of about 7 × 10⁻⁵.
+- **Low pressure.** The J-pole approximation has a small absolute error, so its relative error
+  grows where the cross section is small. At 0.1 Pa it exceeds 1 % at 10 to 43 % of the grid
+  points, all of them below about 2 × 10⁻⁶ of the band's peak, and it reaches about
+  50 % in the weakest places. As a fraction of the peak, the differences stay below 10⁻⁷.
+- **The last grid point.** On a uniform grid, sasktran2 always evaluates a Lorentzian at the
+  last point. The value there is wrong when the point is within the core of a line, by up to
+  100 % at low pressure. The other columns leave this point out.
+- **The Gaussian branch.** sasktran2 has a branch for purely Doppler-broadened lines, but it is
+  in practice never taken, because its test compares wavenumbers instead of distances from the line centre.
+  The J-pole approximation is used instead.
+- **Constants.** sasktran2's constants change the results by at most about 2 × 10⁻⁶.
+
+## Differences that the settings hide
+
+```{include} comparison-other-table.md
+```
+
+- **The derivative with respect to VMR.** An absorber's extinction is proportional to
+  VMR · σ, so its derivative with respect to VMR is σ + VMR · ∂σ/∂VMR. The second term is the
+  change of the line widths as self broadening replaces air broadening. sasktran2's weighting
+  function has only the first term. The third column is the size of the second: up to 11 % for
+  2 % of water vapour. absrbrs computes ∂σ/∂VMR.
+- **Partition functions.** HAPI 1.3 and sasktran2 use the newer TIPS-2025 by default, and
+  absrbrs uses TIPS-2021. The last column is the largest change of a line's strength between
+  180 and 300 K when one replaces the other.
+
+## Speed
+
+Seconds per call for 20 000 grid points and 51 atmospheric levels from 0 to 100 km, with
+absrbrs's default (Fast) tier:
+
+| Band (cm⁻¹) | Threads | Outputs | absrbrs, wheel | absrbrs, default build | sasktran2 |
+|---|---|---|---|---|---|
+| O₂ 12950–13170 | 1 | σ | 0.074 | 0.139 | 0.109 |
+| O₂ 12950–13170 | 1 | σ, ∂T, ∂p | 0.199 | 0.418 | 0.292 |
+| O₂ 12950–13170 | 1 | σ, ∂T, ∂p, ∂VMR | 0.220 | 0.500 | — |
+| O₂ 12950–13170 | 8 | σ | 0.015 | 0.023 | 0.033 |
+| O₂ 12950–13170 | 8 | σ, ∂T, ∂p | 0.041 | 0.075 | 0.074 |
+| O₂ 12950–13170 | 8 | σ, ∂T, ∂p, ∂VMR | 0.050 | 0.084 | — |
+| CO₂ 6170–6400 | 1 | σ | 1.77 | 2.67 | 1.60 |
+| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p | 4.03 | 8.96 | 5.49 |
+| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p, ∂VMR | 4.76 | 9.96 | — |
+| CO₂ 6170–6400 | 8 | σ | 0.257 | 0.378 | 0.323 |
+| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p | 0.596 | 1.30 | 0.910 |
+| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p, ∂VMR | 0.691 | 1.56 | — |
+
+- **Wheel** is a build for x86-64-v3 (AVX2 and FMA), as the wheels will be. It is 1.3 to 2.2 times
+  as fast as sasktran2, except for the CO₂ cross sections on one thread, where it takes 10 %
+  longer.
+- **Default build** is what `pip install` makes from the source without options (see
+  {doc}`/installation`). It takes up to 1.7 times as long as sasktran2 in most cases, and is
+  level or faster on eight threads for O₂.
+- sasktran2 has no ∂σ/∂VMR to time.
+
+The times are from an Intel i9-7920X (12 cores) on 2026-12-22, with sasktran2's wheel from PyPI.
+Each is the faster of two processes, which each time two calls after a warm-up call, run while
+other programs used fewer than two cores. The two processes differ by up to 17 % on one
+thread, and by up to 28 % on eight.
+
+## Running it
+
+The comparison is in `benchmarks/`, with the versions of both codes pinned. HITRAN's lines may
+not be redistributed, so they are downloaded with HAPI at each run, or taken from HAPI tables
+of your own with `--hitran DIR`:
+
+```bash
+cd benchmarks
+uv run --locked python -m absrbrs_comparison      # accuracy, about 5 minutes
+uv run --locked python sasktran2_speed.py         # speed
+```
+
+A scheduled job runs both every week with HITRAN's current lines. It fails if a difference
+exceeds its bound, and its summary shows the tables. The tables on this page are for the
+lines that HITRAN served on 2026-12-22; {download}`comparison.json <data/comparison.json>` has every number and the bounds.
