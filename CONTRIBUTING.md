@@ -57,6 +57,7 @@ project of its own that pins both codes; `docs/validation/comparison.md` present
 ```bash
 uv run --locked --directory benchmarks python -m pytest               # on made-up lines, as CI does
 uv run --locked --directory benchmarks python -m absrbrs_comparison   # accuracy; add --write for the page's tables
+uv run --locked --directory benchmarks python -m absrbrs_comparison --aer DIR   # line mixing, on your own AER files
 uv run --locked --directory benchmarks python sasktran2_speed.py      # speed, on an idle machine
 ```
 
@@ -118,7 +119,8 @@ makes its path 40 % slower or worse, up to three times, so `tools/check_vectoris
 the release build: it disassembles the engine benchmark and fails if a copy of one of the loops
 has no packed operation. The loops are functions in `absrbrs/src/profile/mod.rs`:
 `rational_values`, `rational_derivatives`, `rational_block`, `block_update`, `rational_terms`
-(the adjoint) and `rational_sums` (the adjoint on aarch64).
+(the adjoint) and `rational_sums` (the adjoint on aarch64); and in `absrbrs/src/profile/mixing.rs`,
+for lines with line mixing, `rational_w`, `mixed_values` and `mixed_terms`.
 
 They are inlined into their paths, and a loop can vectorise in one place and not in another. On
 Linux the check looks at each inlined copy, which it finds with `addr2line` in a build with line

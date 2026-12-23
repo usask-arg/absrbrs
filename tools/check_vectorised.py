@@ -1,6 +1,6 @@
 """Check that the hot loops of both tiers keep their packed (SIMD) operations.
 
-The loops of the rational regions (`LOOPS` below, in absrbrs/src/profile/mod.rs) are a few
+The loops of the rational regions (`LOOPS` below, in absrbrs/src/profile/) are a few
 multiply-adds and at most one division per point; vectorised, they run two or four points at a
 time. A change that stops one vectorising makes its path 40 % slower or worse (phase 1d: up to
 three times), and nothing else notices: the results are bitwise the same.
@@ -49,6 +49,10 @@ LOOPS = {
     "block_update": (ARM64 | X86_64, "multiplication"),
     "rational_sums": (ARM64, "division"),
     "rational_terms": (X86_64, "division"),
+    # The lines with mixing (absrbrs/src/profile/mixing.rs).
+    "rational_w": (ARM64 | X86_64, "division"),
+    "mixed_values": (ARM64 | X86_64, "multiplication"),
+    "mixed_terms": (ARM64 | X86_64, "multiplication"),
 }
 LOOP = re.compile(rf"\b({'|'.join(LOOPS)})\b")
 
