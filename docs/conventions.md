@@ -25,6 +25,12 @@ Line parameters follow the HITRAN units and conventions (see {doc}`references`, 
 - widths and shifts are in cm⁻¹ atm⁻¹ (1 atm = 101 325 Pa), and widths are half widths at half
   maximum.
 
+HITRAN's 160-character records have no line-mixing coefficients; AER's line files do. The
+coefficients of a line list are first-order (Rosenkranz) ones in LBLRTM's convention, Y in atm⁻¹ and
+G in atm⁻², given at one or more temperatures and linear between them ({doc}`theory/cross-sections`,
+"Line mixing"). They are used by default where a list has them. With line mixing a cross section can
+be slightly negative, and is returned as it is.
+
 ## Partial pressures
 
 For an absorber with volume mixing ratio VMR at total pressure p, the self-broadening partial

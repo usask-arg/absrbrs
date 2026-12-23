@@ -89,6 +89,17 @@ All notable changes to absrbrs are recorded here. The format follows
   alternating and the machine load recorded). The documentation has the results and the reasons
   for the differences, CI runs the comparison on made-up lines, and a weekly job runs it on
   HITRAN's current lines, downloaded at run time.
+- First-order line mixing (phase 2, part 1). A line list can hold the coefficients Y and G of its
+  lines at any set of temperatures (`absrbrs::lines::LineMixing`; `mixing_temperature`, `mixing_y`
+  and `mixing_g` in `LineList.from_arrays` and as properties). They are used in the cross
+  sections, the state and line-parameter derivatives and the adjoint, unless
+  `Options::line_mixing` (`line_mixing=` in Python) is off. Lists without coefficients give the
+  same bits as before.
+- `absrbrs::io::read_aer` and `LineList.from_aer`: AER's line files (LBLRTM's line database), with
+  their mixing coefficients.
+- Checks of line mixing: Arb reference values (`reference/data/cross_section_mixing.jsonl`), Im w in
+  the accuracy tables of both tiers, and a comparison with sasktran2 and an independent sum on
+  AER's lines (`python -m absrbrs_comparison --aer DIR`).
 
 ### Changed
 

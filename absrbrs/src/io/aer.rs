@@ -1,4 +1,4 @@
-//! AER line files (the line database of LBLRTM, v3.8.1): HITRAN's fields in 100-byte records,
+//! AER line files (the line database of LBLRTM, v3.8.1 and v3.9): HITRAN's fields in 100-byte records,
 //! with first-order line-mixing coefficients in a second record for the lines that have them.
 
 use std::ops::Range;
@@ -79,7 +79,7 @@ fn parse_coefficients(record: &str) -> std::result::Result<([f64; 4], [f64; 4]),
 }
 
 /// Reads an AER line file, such as `line_files_By_Molecule/02_CO2/02_CO2` of the AER line
-/// database v3.8.1 (`doi:10.5281/zenodo.5120012`), with its first-order line-mixing
+/// database, v3.8.1 and v3.9 (`doi:10.5281/zenodo.3837549`), with its first-order line-mixing
 /// coefficients ([`LineList::mixing`], `None` if no line of the file has any).
 ///
 /// - Records with S_ref = 0 or ν₀ ≤ 0 are skipped, with their coefficients. Lines that start

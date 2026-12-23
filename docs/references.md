@@ -1,5 +1,11 @@
 # References
 
+- K. Cady-Pereira et al., *AER Line File Parameters*, version 3.8.1, Zenodo (2020): LBLRTM's line
+  parameters, with line-mixing coefficients.
+  [doi:10.5281/zenodo.5120012](https://doi.org/10.5281/zenodo.5120012)
+- S. A. Clough et al., "Atmospheric radiative transfer modeling: a summary of the AER codes,"
+  *J. Quant. Spectrosc. Radiat. Transfer* **91**, 233–244 (2005).
+  [doi:10.1016/j.jqsrt.2004.05.058](https://doi.org/10.1016/j.jqsrt.2004.05.058)
 - R. R. Gamache et al., "Total internal partition sums for the HITRAN2020 database,"
   *J. Quant. Spectrosc. Radiat. Transfer* **271**, 107713 (2021).
   [doi:10.1016/j.jqsrt.2021.107713](https://doi.org/10.1016/j.jqsrt.2021.107713)
@@ -19,6 +25,9 @@
   approach to working with spectroscopic data,"
   *J. Quant. Spectrosc. Radiat. Transfer* **177**, 15–30 (2016).
   [doi:10.1016/j.jqsrt.2016.03.005](https://doi.org/10.1016/j.jqsrt.2016.03.005)
+- P. W. Rosenkranz, "Shape of the 5 mm oxygen band in the atmosphere,"
+  *IEEE Trans. Antennas Propag.* **23**, 498–506 (1975).
+  [doi:10.1109/TAP.1975.1141119](https://doi.org/10.1109/TAP.1975.1141119)
 - sasktran2, USask-ARG radiative transfer model.
   [https://github.com/usask-arg/sasktran2](https://github.com/usask-arg/sasktran2)
 - F. Schreier, "Optimized implementations of rational approximations for the Voigt and complex

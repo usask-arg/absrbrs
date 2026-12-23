@@ -604,8 +604,9 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`, after part 2's above:
   has them, so its last bits depend on the platform, as the Fast tier's do.
 - **§10.2, "Accurate tier ≤ 4 × Fast tier"** is no longer a target. It is met: 1.2 to 1.6 times.
 - **§9.3, abi3 wheels for Python 3.11 and later** becomes Python 3.12 and later (maintainer decision,
-  2026-12-22). sasktran2 supports Python 3.10 and 3.11 today, so it must raise its own minimum, or
-  make absrbrs optional, before it can depend on absrbrs (phase 6).
+  2026-12-22). sasktran2 supports Python 3.10 and 3.11 today. That does not matter if it depends on
+  the Rust crate, as planned (phase 6); to depend on the Python package, it would have to raise its
+  own minimum.
 
 ### Decisions
 

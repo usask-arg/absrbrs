@@ -157,12 +157,12 @@ class LineList:
     def from_aer(cls, path: str | os.PathLike[str]) -> LineList:
         """Read an AER line file, with its first-order line-mixing coefficients.
 
-        The format is that of the AER line database v3.8.1 (LBLRTM's; doi:10.5281/zenodo.5120012),
-        for example ``line_files_By_Molecule/02_CO2/02_CO2``: 100-byte records with HITRAN's
-        fields, and a second record with Y and G at 200, 250, 296 and 340 K after the lines
-        that have them. Records with S_ref = 0 or nu <= 0 are skipped, and so are comments
-        (``>`` or ``%``) and empty lines. The optional columns are ``None``, and so are the
-        mixing coefficients if no line of the file has any.
+        The format is that of the AER line database, v3.8.1 and v3.9 (LBLRTM's;
+        doi:10.5281/zenodo.3837549), for example ``line_files_By_Molecule/02_CO2/02_CO2``:
+        100-byte records with HITRAN's fields, and a second record with Y and G at 200, 250,
+        296 and 340 K after the lines that have them. Records with S_ref = 0 or nu <= 0 are
+        skipped, and so are comments (``>`` or ``%``) and empty lines. The optional columns are
+        ``None``, and so are the mixing coefficients if no line of the file has any.
 
         A lower-state energy below -1.001 cm^-1 is an estimate that its sign marks, and is read
         without the sign (as in LBLRTM); -1 means unknown and stays. The coefficients of a line
