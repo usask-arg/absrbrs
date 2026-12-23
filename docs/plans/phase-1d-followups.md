@@ -292,7 +292,8 @@ Measurements from the task reviews (shared machine, under load; not the engine r
   11 ns per region range (Task 2 review). Negligible while ranges are long; inline it if part 2
   shortens them.
 - **The rest of spec §8.5**: a scheduled job with pinned versions, the HAPI comparison, the
-  sasktran2 derivative paths (through its `Atmosphere` API) and published results.
+  sasktran2 derivative paths (through its `Atmosphere` API) and published results. Closed by
+  part 4.
 - **Tile coverage of one test**: `a_unit_cotangent_picks_one_point_of_the_forward_derivatives`
   (`tests/engine_lines.rs`) has its points 2047 and 2048 inside one tile now; the tile
   boundaries are covered by the `long_grid` tests.
@@ -581,7 +582,7 @@ tiers.
 - **The vectorisation check on macOS** does not see inlined copies (Decision 7): closed; CI runs
   it on aarch64 Linux, which does.
 - **Deferred by the design (§5)**: a cheaper Weideman; `Table::at` once per region.
-- **From part 1, unchanged**: the rest of spec §8.5; reporting the sasktran2
+- **From part 1, unchanged**: the rest of spec §8.5 (closed by part 4); reporting the sasktran2
   `Grid1DView::lower_bound` issue upstream (the maintainer's call); the `THIRD_PARTY.md`
   confirmations of sympy with mpmath and of sasktran2.
 
@@ -681,3 +682,75 @@ not change; in the compiled values loop of depth 0, one more constant is read fr
   1's and part 2's.
 - **The Accurate tier outside the bands** (Taylor and Weideman) is evaluated one point at a time, as
   the Fast tier's is.
+
+## Part 4: the comparison with HAPI and sasktran2 (spec §8.5)
+
+`benchmarks/` is now a project of its own, with HAPI 1.3.0.0 and sasktran2 2026.11.0 pinned. It
+compares both codes with absrbrs on three HITRAN bands at five conditions, and tells constants and
+conventions from line shapes with an independent sum (SciPy's Faddeeva function) that can use any of
+the three codes' constants. The results and their causes are in `docs/validation/comparison.md`.
+
+### Spec changes
+
+These amend §8.5 of `docs/specs/2026-10-14-absrbrs-design.md`:
+
+- **Partition functions** are matched by giving absrbrs's TIPS-2021 to both codes, which accept a
+  function. Their own default is TIPS-2025; its effect is reported.
+- **HAPI's self shifts** are zero where a table has no δ_self, and absrbrs uses δ_air. The
+  comparison is made both ways.
+- **An independent sum** is added to the two codes.
+- **"The VMR Jacobian"** is not compared as numbers: sasktran2 has no ∂σ/∂VMR. The term that its
+  weighting function leaves out is computed with absrbrs.
+- **"The results are published in the docs"**: the page has committed tables, from
+  `python -m absrbrs_comparison --write`. The weekly job checks the bounds, and shows its own tables
+  in its summary; it does not change the page.
+
+### Decisions
+
+1. **HITRAN's lines are fetched at run time**, into a temporary directory that is removed. The job
+   uses no cache, and its artifact holds only differences and timings (`THIRD_PARTY.md`).
+2. **CI runs the same comparison on made-up lines**, without network access, in the validation job.
+3. **Bounds**: absrbrs is held to its tiers' targets, and the other codes to a few times the
+   measured differences, because HITRAN's lines change (the A band's did in November 2026, and
+   again between 16 and 22 December). Relative differences of sasktran2 have a bound only where σ
+   is at least 10⁻³ of the band's peak.
+4. **The speed has no bound**: a shared runner is too noisy.
+5. **The grid is offset by 3.7 × 10⁻⁷ cm⁻¹**, so that no point falls on the end of a line's window:
+   HAPI includes the upper end and not the lower one, absrbrs and sasktran2 the opposite.
+
+### Measured
+
+The tables are in `docs/validation/comparison.md`: the accuracy for the lines that HITRAN served on
+2026-12-22 (the same run with the maintainer's tables gives the same CO₂ and H₂O results, and slightly
+different O₂ ones, because that table is from 16 December), and the speed on the i9-7920X.
+
+The speed was timed with the workloads of `benchmarks/sasktran2_speed.py` at `--points 20000 --levels
+51 --calls 2`, two processes per case, for two wheels of `1f5930f` and sasktran2's PyPI wheel. A
+separate script started a process only while other programs used fewer than two cores, and would have
+discarded it if they used more during the run (none was). An earlier pass without this check had
+cases up to four times too slow. sasktran2 ÷ absrbrs, above 1 where absrbrs is faster:
+
+| Band, threads | σ, x86-64-v3 | σ, default | σ, ∂T, ∂p, x86-64-v3 | σ, ∂T, ∂p, default |
+|---|---|---|---|---|
+| O₂, 1 | 1.47 | 0.79 | 1.46 | 0.70 |
+| O₂, 8 | 2.20 | 1.45 | 1.81 | 0.99 |
+| CO₂, 1 | 0.91 | 0.60 | 1.36 | 0.61 |
+| CO₂, 8 | 1.26 | 0.85 | 1.53 | 0.70 |
+
+The scheduled job was run once on GitHub from this branch (run 51187429960, 2026-12-22, 7 minutes),
+with a download from hitran.org: every difference is within its bound, and those checked against the
+page (six per band) are the same to the digits shown. On that runner absrbrs, built for x86-64-v3,
+was 1.4 to 2.5 times as fast as sasktran2 in every case, the CO₂ cross sections on one thread
+included.
+
+### Later phases
+
+- **For sasktran2**, whether to report upstream (the maintainer's call): the last grid point
+  (`Grid1DView::lower_bound`), the Gaussian branch that is never taken (spec Appendix A), and the
+  self broadening missing from the VMR weighting function. All three go away when sasktran2 uses
+  absrbrs.
+- **The default for a missing δ_self** (δ_air, as sasktran2) differs from HAPI's (zero), by up to 7 %
+  on the flanks of the O₂ lines at the surface. It is the largest difference between the codes, and
+  the maintainer may want to confirm it before 0.1.0.
+- **CO₂ cross sections on one thread** are the one case where the wheels' build is slower than
+  sasktran2 (by 5 to 10 %), and only on the i9-7920X.

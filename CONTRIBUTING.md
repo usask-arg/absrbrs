@@ -51,18 +51,19 @@ engine on the spec §10.1 workload, with the adjoint and the line-parameter rows
 minutes, on an idle machine): `cargo bench -p absrbrs --bench engine`; see
 `docs/plans/phase-1c-i-followups.md` and `docs/plans/phase-1c-ii-followups.md` for the protocol.
 
-The speed comparison with sasktran2's `LineAbsorber` on real HITRAN bands (spec §8.5) is
-`benchmarks/sasktran2_speed.py`. It reads your own HAPI tables (never committed) and runs
-sasktran2 only where it is installed, so CI does not run it:
+The comparison with HAPI and sasktran2 on real HITRAN bands (spec §8.5) is in `benchmarks/`, a
+project of its own that pins both codes; `docs/validation/comparison.md` presents its results:
 
 ```bash
-uv run --locked python benchmarks/sasktran2_speed.py --hitran /path/to/hitran_lines \
-    --sasktran2-python /path/to/an/interpreter/with/sasktran2
+uv run --locked --directory benchmarks python -m pytest               # on made-up lines, as CI does
+uv run --locked --directory benchmarks python -m absrbrs_comparison   # accuracy; add --write for the page's tables
+uv run --locked --directory benchmarks python sasktran2_speed.py      # speed, on an idle machine
 ```
 
-The script's docstring describes the workloads and the protocol (fresh processes, the codes
-alternating, the load average recorded); `docs/plans/phase-1d-followups.md` has the last
-results.
+The last two download the lines from hitran.org into a temporary directory. With `--hitran
+/path/to/hitran_lines` they take them from your own HAPI tables instead, which they only read. The
+speed script's docstring describes its workloads and protocol (fresh processes, the codes
+alternating, the load average recorded), and how to time another build of either code.
 
 CI also tests the packaged crate on its own, as `cargo test` on the crates.io sources would:
 extract `target/package/absrbrs-*.crate` outside the repository and run `cargo test --locked`
@@ -93,7 +94,8 @@ only to releases at least a week old.
   - the reference generator's tests, a regeneration of every reference file, and the Faddeeva
     prototype's tests;
   - the accuracy of both Faddeeva tiers against Arb values computed at run time, and
-    TIPS-2021 against HAPI's embedded tables at HAPI's nodes (`validation/`);
+    TIPS-2021 against HAPI's embedded tables at HAPI's nodes (`validation/`); and cross
+    sections of made-up lines against HAPI, sasktran2 and an independent sum (`benchmarks/`);
   - "All checks passed", which succeeds only if every job above did: the one check to
     require.
 - `.github/workflows/release.yml`, on pushes to `main`, tags `v*`, and pull requests that touch
@@ -102,9 +104,10 @@ only to releases at least a week old.
   one job checks on an emulated older CPU that `import absrbrs` then raises an ImportError
   (`python/absrbrs/_cpu.py`). A tag also checks the tag against the Cargo version and publishes.
 - `.github/workflows/docs.yml`: publishes the documentation from `main` to GitHub Pages.
-- `.github/workflows/scheduled.yml`, every Monday: the Rust tests on Intel macOS, and a
-  regeneration of every reference file on Linux and macOS that fails on any difference from
-  the committed data.
+- `.github/workflows/scheduled.yml`, every Monday: the Rust tests on Intel macOS; a regeneration
+  of every reference file on Linux and macOS that fails on any difference from the committed
+  data; and the comparison with HAPI and sasktran2 on HITRAN's current lines, which fails if a
+  difference exceeds its bound (`BOUNDS` in `benchmarks/absrbrs_comparison/compare.py`).
 
 ## Keeping the hot loops vectorised
 
@@ -158,8 +161,9 @@ with the operation that it must have packed.
 ## Reference data
 
 After changing dependencies in the root `pyproject.toml`, run `uv lock --directory validation`
-and commit `validation/uv.lock`: that lock embeds absrbrs's `requires-dist`, so CI's validation
-job fails until it is regenerated. The `validation-lock` pre-commit hook checks it.
+and `uv lock --directory benchmarks`, and commit both `uv.lock` files: they embed absrbrs's
+`requires-dist`, so CI's validation job fails until they are regenerated. The `validation-lock`
+and `benchmarks-lock` pre-commit hooks check them.
 
 Arb reference values live in `reference/data/` and are produced by `reference/` (python-flint,
 pinned). Regenerate them with

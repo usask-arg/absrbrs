@@ -87,8 +87,9 @@ testpaths = ["tests"]
 line-length = 100
 target-version = "py312"
 # First-party packages: absrbrs (python/), the reference generator (reference/), the
-# Faddeeva prototype (prototypes/faddeeva/) and the accuracy validation (validation/).
-src = ["python", "reference", "prototypes/faddeeva", "validation", "."]
+# Faddeeva prototype (prototypes/faddeeva/), the accuracy validation (validation/) and the
+# comparison with other codes (benchmarks/).
+src = ["python", "reference", "prototypes/faddeeva", "validation", "benchmarks", "."]
 # The design records keep the plan's code blocks verbatim; ruff would reformat them.
 extend-exclude = ["docs/plans", "docs/specs"]
 

@@ -271,7 +271,7 @@ jobs:
         run: uv run --locked --directory prototypes/faddeeva python -m pytest -q
 
   validation:
-    name: Accuracy against Arb (computed at run time) and TIPS-2021 against HAPI
+    name: Accuracy against Arb (computed at run time), HAPI and sasktran2
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -289,6 +289,9 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Both Faddeeva tiers against Arb (dense grid and random points), TIPS-2021 against HAPI
         run: uv run --locked --directory validation python -m pytest -q
+      # On made-up lines, without network access; HITRAN's lines are the scheduled job's.
+      - name: Cross sections against HAPI, sasktran2 and an independent sum
+        run: uv run --locked --directory benchmarks python -m pytest -q
 
   # The one status check to require in branch protection: it fails unless every job above
   # succeeded.

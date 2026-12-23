@@ -7,9 +7,9 @@ Python interface.
 absrbrs is in early development: cross sections with their temperature, pressure and VMR
 derivatives (phase 1c-i) and their line-parameter derivatives and adjoint (phase 1c-ii, with
 `line_derivatives=` and `LineByLine.vjp`) are complete, and phase 1d is under way: a faster
-Fast tier and a faster, more accurate Accurate tier (its first three parts) are done; the
-comparison with sasktran2 and HAPI and the 0.1.0 release are next. It is not published on PyPI or crates.io; see
-{doc}`installation` to build it.
+Fast tier, a faster, more accurate Accurate tier and the comparison with HAPI and sasktran2
+({doc}`validation/comparison`) are done; the 0.1.0 release is next. It is not published on PyPI
+or crates.io; see {doc}`installation` to build it.
 ```
 
 absrbrs computes line-by-line absorption cross sections from spectroscopic line lists.
@@ -49,6 +49,7 @@ theory/cross-sections
 :caption: Validation
 
 validation/faddeeva-accuracy
+validation/comparison
 validation/faddeeva-prototype
 ```
 
