@@ -28,6 +28,7 @@ fn columns() -> LineColumns {
         n_self: Some(vec![0.7, f64::NAN, 0.6, f64::NAN, 0.55, 0.7]),
         delta_self: Some(vec![f64::NAN, -0.004, -0.02, f64::NAN, f64::NAN, -0.002]),
         deltap_air: Some(vec![1e-5, f64::NAN, 2e-5, f64::NAN, 0.0, -1e-5]),
+        mixing: None,
     }
 }
 
@@ -793,6 +794,7 @@ fn many_lines() -> LineList {
                 1e-5 * (i % 3) as f64
             }
         })),
+        mixing: None,
     })
     .unwrap()
 }

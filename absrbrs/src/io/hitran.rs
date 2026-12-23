@@ -138,7 +138,11 @@ fn text<'a>(
 }
 
 /// A finite floating-point field.
-fn float(record: &str, range: &Range<usize>, name: &str) -> std::result::Result<f64, String> {
+pub(super) fn float(
+    record: &str,
+    range: &Range<usize>,
+    name: &str,
+) -> std::result::Result<f64, String> {
     let t = text(record, range, name)?;
     parse_number(t).ok_or_else(|| format!("{name}: cannot parse {t:?}"))
 }

@@ -97,6 +97,7 @@ impl PyLineList {
             n_self: optional(n_self, "n_self")?,
             delta_self: optional(delta_self, "delta_self")?,
             deltap_air: optional(deltap_air, "deltap_air")?,
+            mixing: None,
         };
         let result = py.detach(|| lines::LineList::from_columns(columns));
         Self::wrap(py, result)

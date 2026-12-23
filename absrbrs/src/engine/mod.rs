@@ -732,6 +732,7 @@ mod tests {
                     .collect(),
             ),
             deltap_air: Some((0..n).map(|k| pick(k, &[0.0, 1e-5])).collect()),
+            mixing: None,
         })
         .unwrap()
     }

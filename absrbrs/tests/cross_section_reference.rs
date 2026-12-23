@@ -93,6 +93,7 @@ fn setup(r: &Record) -> (LineList, RecordPartition, Vec<f64>, Condition) {
         n_self: Some(optional("n_self")),
         delta_self: Some(optional("delta_self")),
         deltap_air: Some(column("deltap_air")),
+        mixing: None,
     })
     .unwrap();
     let temperature = r.input_f64("temperature");

@@ -171,7 +171,7 @@ pinned). Regenerate them with
 and commit the data together with the manifest. Never edit the data by hand. Tolerances in
 tests are never loosened without a written justification in the test.
 
-## Local HITRAN line data (opt-in)
+## Local line data (opt-in)
 
 HITRAN line data is never committed, shipped or uploaded, including in CI artifacts, so the
 tests use synthetic records. One opt-in test reads your own HAPI caches (for example
@@ -182,7 +182,16 @@ skipped records:
 ABSRBRS_HITRAN_LINES_DIR=/path/to/hitran_lines cargo test -p absrbrs --release --test local_hitran -- --nocapture
 ```
 
-Without the variable it is skipped; CI never sets it.
+The same holds for the AER line files (LBLRTM's line database), whose licence restricts their
+use: another opt-in test reads your own copy (for example the `line_files_By_Molecule` that
+sasktran2 downloads), checks every file against a count of its records and prints how many lines
+have mixing coefficients:
+
+```bash
+ABSRBRS_AER_LINES_DIR=/path/to/line_files_By_Molecule cargo test -p absrbrs --release --test local_aer -- --nocapture
+```
+
+Without the variables they are skipped; CI never sets them.
 
 ## Generated data (`tools/`)
 

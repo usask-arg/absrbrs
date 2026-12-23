@@ -22,6 +22,7 @@ fn columns() -> LineColumns {
         n_self: Some(vec![0.7, f64::NAN, 0.6, f64::NAN, 0.55, 0.7]),
         delta_self: Some(vec![f64::NAN, -0.004, -0.02, f64::NAN, f64::NAN, -0.002]),
         deltap_air: None,
+        mixing: None,
     }
 }
 

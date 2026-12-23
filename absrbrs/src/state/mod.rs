@@ -448,6 +448,7 @@ mod dual_checks {
             delta_air: vec![-0.001, -0.002],
             deltap_air: Some(vec![f64::NAN, 2e-5]),
             delta_self: None,
+            mixing: None,
         })
         .unwrap();
         let a = LineParameters::from_list(&list, 0);
