@@ -80,6 +80,13 @@ def reals(name: str, what: str, values: ArrayLike) -> NDArray[np.float64]:
     return one_dimensional(what, array)
 
 
+def flag(name: str, value: Any) -> bool:
+    """A bool (a Python or a numpy one; TypeError otherwise)."""
+    if not isinstance(value, bool | np.bool_):
+        raise TypeError(f"{name} must be a bool, not {type(value).__name__}")
+    return bool(value)
+
+
 def read_only(array: NDArray[Any]) -> NDArray[Any]:
     """``array``, made read-only."""
     array.flags.writeable = False

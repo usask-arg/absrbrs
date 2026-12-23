@@ -2,7 +2,8 @@
 
 Units are HITRAN's: wavenumbers and energies in cm^-1, intensities at 296 K in
 cm^-1/(molecule cm^-2), half-widths and shifts at 296 K and 1 atm in cm^-1 atm^-1, and the
-temperature coefficient of the air shift in cm^-1 atm^-1 K^-1. Molecules and isotopologues
+temperature coefficient of the air shift in cm^-1 atm^-1 K^-1. The line-mixing coefficients Y
+and G are in atm^-1 and atm^-2. Molecules and isotopologues
 use HITRAN's numbering (molecule 2 is CO2; local isotopologue 1 is the most abundant).
 """
 
@@ -14,8 +15,16 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from absrbrs import _absrbrs
+from absrbrs._convert import (
+    invalid_input,
+    numbers,
+    numeric,
+    one_dimensional,
+    read_only,
+    real,
+    reals,
+)
 from absrbrs._convert import molecule as to_molecule
-from absrbrs._convert import numbers, read_only, real, reals
 
 __all__ = ["LineList"]
 
@@ -24,18 +33,52 @@ def _column(name: str, values: ArrayLike) -> NDArray[np.float64]:
     return reals(name, f"line column `{name}`", values)
 
 
+def _mixing(
+    n_lines: int,
+    temperature: ArrayLike | None,
+    y: ArrayLike | None,
+    g: ArrayLike | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None:
+    """The mixing coefficients for the extension: the nodes, and Y and G flat (zero for the one
+    not given), or None without either."""
+    if y is None and g is None:
+        if temperature is not None:
+            raise invalid_input("mixing_temperature is given without mixing_y or mixing_g")
+        return None
+    if temperature is None:
+        raise invalid_input("mixing_y and mixing_g need mixing_temperature")
+    nodes = reals("mixing_temperature", "mixing_temperature", temperature)
+    shape = (n_lines, nodes.size)
+
+    def rows(name: str, values: ArrayLike | None) -> NDArray[np.float64]:
+        if values is None:
+            return np.zeros(n_lines * nodes.size)
+        array = np.asarray(numeric(name, values, "iuf", "real numbers"), dtype=np.float64)
+        if array.shape != shape:
+            raise invalid_input(
+                f"{name} has shape {array.shape}, expected {shape} (lines, temperatures)"
+            )
+        return one_dimensional(name, array.reshape(-1))
+
+    return nodes, rows("mixing_y", y), rows("mixing_g", g)
+
+
 class LineList:
     """Spectral lines, sorted by wavenumber, in structure-of-arrays columns.
 
     A line list is immutable: :meth:`select` and :meth:`with_column` return new lists. Build
-    one with :meth:`from_hitran`, :meth:`from_hapi` or :meth:`from_arrays`; the constructor is
-    not public.
+    one with :meth:`from_hitran`, :meth:`from_hapi`, :meth:`from_aer` or :meth:`from_arrays`; the
+    constructor is not public.
 
     Every column property returns a fresh read-only copy, in the sorted order. The optional
     columns (``n_self``, ``delta_self``, ``deltap_air``) are ``None`` when the column was not
     supplied (a ``.par`` file never supplies them); a NaN entry means "absent for this line",
     and a column of all NaN stays an array. An absent n_self defaults to n_air, an absent
     delta_self to delta_air, and an absent deltap_air to 0.
+
+    A list may have first-order line-mixing coefficients (``mixing_y`` and ``mixing_g`` at the
+    temperatures ``mixing_temperature``; ``None`` without them). They stay with their lines
+    when the list is sorted, selected from or changed.
     """
 
     __slots__ = ("_inner",)
@@ -44,8 +87,8 @@ class LineList:
 
     def __init__(self) -> None:
         raise TypeError(
-            "use LineList.from_hitran, LineList.from_hapi or LineList.from_arrays to build a "
-            "line list"
+            "use LineList.from_hitran, LineList.from_hapi, LineList.from_aer or "
+            "LineList.from_arrays to build a line list"
         )
 
     @classmethod
@@ -111,6 +154,39 @@ class LineList:
         return cls._wrap(_absrbrs.LineList.from_hapi(directory, table))
 
     @classmethod
+    def from_aer(cls, path: str | os.PathLike[str]) -> LineList:
+        """Read an AER line file, with its first-order line-mixing coefficients.
+
+        The format is that of the AER line database v3.8.1 (LBLRTM's; doi:10.5281/zenodo.5120012),
+        for example ``line_files_By_Molecule/02_CO2/02_CO2``: 100-byte records with HITRAN's
+        fields, and a second record with Y and G at 200, 250, 296 and 340 K after the lines
+        that have them. Records with S_ref = 0 or nu <= 0 are skipped, and so are comments
+        (``>`` or ``%``) and empty lines. The optional columns are ``None``, and so are the
+        mixing coefficients if no line of the file has any.
+
+        A lower-state energy below -1.001 cm^-1 is an estimate that its sign marks, and is read
+        without the sign (as in LBLRTM); -1 means unknown and stays. The coefficients of a line
+        with the flag -3, which scale its width, are not used.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The file.
+
+        Returns
+        -------
+        LineList
+
+        Raises
+        ------
+        FileNotFoundError, PermissionError, OSError
+            If the file cannot be read.
+        ParseError
+            If a record is malformed; ``line_number`` is its line in the file.
+        """
+        return cls._wrap(_absrbrs.LineList.from_aer(path))
+
+    @classmethod
     def from_arrays(
         cls,
         *,
@@ -126,6 +202,9 @@ class LineList:
         n_self: ArrayLike | None = None,
         delta_self: ArrayLike | None = None,
         deltap_air: ArrayLike | None = None,
+        mixing_temperature: ArrayLike | None = None,
+        mixing_y: ArrayLike | None = None,
+        mixing_g: ArrayLike | None = None,
     ) -> LineList:
         """Build a line list from 1-D columns, in any order; the lines are sorted by nu.
 
@@ -152,6 +231,14 @@ class LineList:
             (cm^-1 atm^-1) and temperature coefficient of the air shift (cm^-1 atm^-1 K^-1).
             ``None`` means the column is not supplied (absent for every line), and a NaN entry
             absent for that line.
+        mixing_temperature : array_like, optional
+            The temperatures of the line-mixing coefficients, K: 1-D, positive and strictly
+            increasing. Y and G are linear in T between them, and their first and last segments
+            are extended beyond them; with one temperature they do not depend on T.
+        mixing_y, mixing_g : array_like, optional
+            First-order (Rosenkranz) line-mixing coefficients Y (atm^-1) and G (atm^-2), shaped
+            ``(number of lines, number of temperatures)`` and finite. One of the two may be left
+            out (zero). A line whose coefficients are all zero has no mixing.
 
         Returns
         -------
@@ -164,7 +251,8 @@ class LineList:
         InvalidInputError
             If a column is not 1-D, the columns differ in length, a required value is not
             finite, nu <= 0, S_ref or a half-width is negative, an optional value is infinite,
-            or a molecule or isotopologue number does not fit 0 to 65535.
+            a molecule or isotopologue number does not fit 0 to 65535, or the mixing
+            coefficients break the rules above.
         BufferError
             If the extension cannot borrow an array (it is being written to elsewhere).
         MemoryError
@@ -174,10 +262,11 @@ class LineList:
         def optional(name: str, values: ArrayLike | None) -> NDArray[np.float64] | None:
             return None if values is None else _column(name, values)
 
+        centres = _column("nu", nu)
         inner = _absrbrs.LineList.from_columns(
             numbers("molecule", "line column `molecule`", molecule),
             numbers("isotopologue", "line column `isotopologue`", isotopologue),
-            _column("nu", nu),
+            centres,
             _column("s_ref", s_ref),
             _column("e_lower", e_lower),
             _column("gamma_air", gamma_air),
@@ -187,6 +276,7 @@ class LineList:
             optional("n_self", n_self),
             optional("delta_self", delta_self),
             optional("deltap_air", deltap_air),
+            _mixing(centres.size, mixing_temperature, mixing_y, mixing_g),
         )
         return cls._wrap(inner)
 
@@ -200,7 +290,10 @@ class LineList:
         molecules = ", ".join(str(m) for m in np.unique(self.molecule))
         nu = self.nu
         lines = "1 line" if n == 1 else f"{n} lines"
-        return f"LineList({lines}, molecules [{molecules}], nu {nu[0]:g} to {nu[-1]:g} cm^-1)"
+        mixing = ", with mixing coefficients" if self._inner.has_mixing() else ""
+        return (
+            f"LineList({lines}, molecules [{molecules}], nu {nu[0]:g} to {nu[-1]:g} cm^-1{mixing})"
+        )
 
     def _required(self, name: str) -> NDArray[np.float64]:
         column = self._inner.column(name)
@@ -271,6 +364,30 @@ class LineList:
         """Temperature coefficients of the air shift, cm^-1 atm^-1 K^-1, or None if not
         supplied."""
         return self._optional("deltap_air")
+
+    @property
+    def mixing_temperature(self) -> NDArray[np.float64] | None:
+        """The temperatures of the line-mixing coefficients, K, or None without them."""
+        nodes = self._inner.mixing("temperature")
+        return None if nodes is None else read_only(nodes)
+
+    @property
+    def mixing_y(self) -> NDArray[np.float64] | None:
+        """The line-mixing coefficients Y, atm^-1, shaped ``(lines, temperatures)``, or None
+        without them."""
+        return self._mixing_rows("y")
+
+    @property
+    def mixing_g(self) -> NDArray[np.float64] | None:
+        """The line-mixing coefficients G, atm^-2, shaped ``(lines, temperatures)``, or None
+        without them."""
+        return self._mixing_rows("g")
+
+    def _mixing_rows(self, name: str) -> NDArray[np.float64] | None:
+        nodes, rows = self._inner.mixing("temperature"), self._inner.mixing(name)
+        if nodes is None or rows is None:
+            return None
+        return read_only(rows.reshape((len(self), nodes.size)))
 
     def select(
         self,

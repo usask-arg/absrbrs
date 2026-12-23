@@ -21,7 +21,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from absrbrs import _absrbrs
-from absrbrs._convert import invalid_input, number, numeric, read_only, real, reals
+from absrbrs._convert import flag, invalid_input, number, numeric, read_only, real, reals
 from absrbrs._convert import molecule as to_molecule
 from absrbrs.line_derivatives import FIELDS, LineGradient, LineJacobian, LineParam
 from absrbrs.lines import LineList
@@ -361,6 +361,12 @@ class LineByLine:
         The cutoff width W, cm^-1 (finite and positive).
     cull_below : float, optional
         If given, the lines with S_ref below it (cm^-1/(molecule cm^-2)) are dropped.
+    line_mixing : bool, optional
+        Whether to use the list's line-mixing coefficients (default True; it changes nothing for
+        a list without them). A line with the coefficients Y and G contributes
+        A ((1 + p^2 G) Re w + p Y Im w), with p the total pressure in atm, and every derivative
+        includes both terms. Cross sections with mixing can be slightly negative where the
+        lines nearly cancel; they are not clamped.
     partition : dict, optional
         User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
         temperatures (K) of a table, for the isotopologues it covers; the others use
@@ -390,6 +396,7 @@ class LineByLine:
         tier: str = "fast",
         cutoff: float = 25.0,
         cull_below: float | None = None,
+        line_mixing: bool = True,
         partition: PartitionTables | None = None,
     ) -> None:
         if not isinstance(lines, LineList):
@@ -398,7 +405,12 @@ class LineByLine:
             raise TypeError(f"tier must be a str, not {type(tier).__name__}")
         cull = None if cull_below is None else real("cull_below", cull_below)
         self._inner = _absrbrs.LineByLine(
-            lines._inner, tier, real("cutoff", cutoff), cull, _tables(partition)
+            lines._inner,
+            tier,
+            real("cutoff", cutoff),
+            cull,
+            flag("line_mixing", line_mixing),
+            _tables(partition),
         )
 
     def __len__(self) -> int:
@@ -620,6 +632,7 @@ def cross_section(
     tier: str = "fast",
     cutoff: float = 25.0,
     cull_below: float | None = None,
+    line_mixing: bool = True,
     derivatives: str | Sequence[str] = (),
     line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
@@ -627,13 +640,20 @@ def cross_section(
 ) -> CrossSection:
     """Cross sections of ``lines``, and optionally their derivatives.
 
-    A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=...,
+    A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=..., line_mixing=...,
     partition=...).cross_section(wavenumber=..., ...)``. Build a :class:`LineByLine` once to
     evaluate the same lines repeatedly. See :class:`LineByLine` and
     :meth:`LineByLine.cross_section` for the parameters, the return value and the
     exceptions.
     """
-    lbl = LineByLine(lines, tier=tier, cutoff=cutoff, cull_below=cull_below, partition=partition)
+    lbl = LineByLine(
+        lines,
+        tier=tier,
+        cutoff=cutoff,
+        cull_below=cull_below,
+        line_mixing=line_mixing,
+        partition=partition,
+    )
     return lbl.cross_section(
         wavenumber=wavenumber,
         temperature=temperature,
