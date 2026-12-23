@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.12"
 # dependencies = ["mpmath==1.3.0"]
 # ///
 """Generate absrbrs/src/faddeeva/{fast,accurate}/taylor_coefficients.rs: each tier's Taylor

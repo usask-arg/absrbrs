@@ -1,5 +1,5 @@
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.12"
 # dependencies = []
 # ///
 """Build absrbrs/data/tips2021.bin from the TIPS-2021 tables (Gamache et al. 2021).

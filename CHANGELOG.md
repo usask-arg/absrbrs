@@ -128,6 +128,8 @@ All notable changes to absrbrs are recorded here. The format follows
   to 108 times with three state derivatives (single-threaded, O₂ and CO₂, on an Intel i9-7920X).
   Its last bits now differ between platforms, as the Fast tier's do. The Fast tier's results are
   bitwise unchanged.
+- The Python package needs Python 3.12 or later (it was 3.11): numpy 2.5 does, and one minimum
+  keeps a single numpy in the locked environments. The wheels are abi3 for 3.12.
 - The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; Intel processors from about 2013,
   AMD from about 2015), about twice as fast as the baseline x86-64 target. On an older processor
   `import absrbrs` raises an `ImportError` that says how to build from source. Source builds

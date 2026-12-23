@@ -87,8 +87,8 @@ only to releases at least a week old.
     x86-64 wheels are), and `cargo check` of the libraries with Rust 1.85.0 (the MSRV);
   - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, for the
     baseline and for x86-64-v3, and on Linux aarch64;
-  - on each of the three systems, one abi3 wheel built and tested with Python 3.11 and 3.14,
-    and on Linux also with Python 3.11 and the oldest supported numpy (1.26);
+  - on each of the three systems, one abi3 wheel built and tested with Python 3.12 and 3.14,
+    and on Linux also with Python 3.12 and the oldest supported numpy (1.26);
   - the strict documentation build and the type stubs;
   - the reference generator's tests, a regeneration of every reference file, and the Faddeeva
     prototype's tests;
