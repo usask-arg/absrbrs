@@ -134,7 +134,7 @@ impl LineMixing {
     }
 
     /// The coefficients of the lines `indices`, in that order.
-    pub(super) fn take(&self, indices: &[usize]) -> LineMixing {
+    pub(crate) fn take(&self, indices: &[usize]) -> LineMixing {
         let n = self.temperatures.len();
         let entries: Vec<usize> = indices.iter().flat_map(|&i| i * n..(i + 1) * n).collect();
         LineMixing {

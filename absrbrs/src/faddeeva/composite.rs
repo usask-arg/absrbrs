@@ -235,7 +235,7 @@ pub(crate) fn w<T: Composite, const DERIVATIVE: bool>(z: Complex64) -> (Complex6
 /// a debug assertion, on in the tests, and the profile layer's bitwise tests against
 /// point-by-point evaluation guard it).
 ///
-/// The loop is spelled out here and in [`triplets_in_region`] (the formulas are not): one
+/// The loop is spelled out here and in [`w_in_region`] (the formulas are not): one
 /// loop shared by both, generic over the derivative, made the engine's O₂ values path 19%
 /// slower (phase 1c-ii, Task 1).
 pub(crate) fn values_in_region<T: Composite>(
@@ -264,13 +264,36 @@ pub(crate) fn values_in_region<T: Composite>(
 
 /// Calls `f(i, x, triplet)` for each x = `xs[i]` (all in `region` at y once reflected to |x|),
 /// with the triplet by that region's formula: bitwise equal to `faddeeva::kernel(x, y, T::TIER)`
-/// for y ≥ 0 (already `+ 0.0`), with K_x's sign restored for x < 0. As in
-/// [`values_in_region`], `region` is not one of the tier's bands.
+/// for y ≥ 0 (already `+ 0.0`). The loop is [`w_in_region`]'s.
 pub(crate) fn triplets_in_region<T: Composite>(
     region: Region,
     y: f64,
     xs: impl Iterator<Item = f64>,
     mut f: impl FnMut(usize, f64, Kernel),
+) {
+    w_in_region::<T, true>(region, y, xs, |i, x, w, dw| {
+        f(
+            i,
+            x,
+            Kernel {
+                k: w.re,
+                k_x: dw.re,
+                k_y: -dw.im,
+            },
+        );
+    });
+}
+
+/// Calls `f(i, x, w, w′)` for each x = `xs[i]` (all in `region` at y once reflected to |x|), with
+/// w and (when `DERIVATIVE`; otherwise 0) w′ by that region's formula: bitwise equal to
+/// `faddeeva::w(x + iy, T::TIER)` for y ≥ 0 (already `+ 0.0`), with the signs of Im w and Re w′
+/// restored for x < 0. As in [`values_in_region`], `region` is not one of the tier's bands.
+#[inline(always)]
+pub(crate) fn w_in_region<T: Composite, const DERIVATIVE: bool>(
+    region: Region,
+    y: f64,
+    xs: impl Iterator<Item = f64>,
+    mut f: impl FnMut(usize, f64, Complex64, Complex64),
 ) {
     debug_assert!(!has_band::<T>(region));
     macro_rules! each {
@@ -278,25 +301,27 @@ pub(crate) fn triplets_in_region<T: Composite>(
             for (i, x) in xs.enumerate() {
                 let $a = if x < 0.0 { -x } else { x };
                 let (w, dw): (Complex64, Complex64) = $w;
-                // As `faddeeva::w`: w′(−x + iy) = −conj(w′(x + iy)) negates Re w′ only.
-                let k_x = if x < 0.0 { -dw.re } else { dw.re };
+                // As `faddeeva::w`: w(−x + iy) = conj(w(x + iy)) negates Im w only, and
+                // w′(−x + iy) = −conj(w′(x + iy)) Re w′ only.
+                let (w_im, dw_re) = if x < 0.0 {
+                    (-w.im, -dw.re)
+                } else {
+                    (w.im, dw.re)
+                };
                 f(
                     i,
                     x,
-                    Kernel {
-                        k: w.re,
-                        k_x,
-                        k_y: -dw.im,
-                    },
+                    Complex64::new(w.re, w_im),
+                    Complex64::new(dw_re, dw.im),
                 );
             }
         };
     }
     match region {
-        Region::Gauss => each!(|a| T::gauss::<true>(a, y)),
-        Region::Taylor => each!(|a| T::taylor::<true>(a, y)),
-        Region::Lorentzian => each!(|a| lorentzian::<true>(a, y, a.hypot(y))),
-        _ => each!(|a| T::weideman::<true>(Complex64::new(a, y))),
+        Region::Gauss => each!(|a| T::gauss::<DERIVATIVE>(a, y)),
+        Region::Taylor => each!(|a| T::taylor::<DERIVATIVE>(a, y)),
+        Region::Lorentzian => each!(|a| lorentzian::<DERIVATIVE>(a, y, a.hypot(y))),
+        _ => each!(|a| T::weideman::<DERIVATIVE>(Complex64::new(a, y))),
     }
 }
 

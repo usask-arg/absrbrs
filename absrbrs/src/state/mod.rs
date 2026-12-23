@@ -16,6 +16,7 @@
 #[cfg(test)]
 mod dual;
 mod jacobian;
+mod mixing;
 mod real;
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub(crate) use jacobian::line_shape_line_jacobian;
 pub(crate) use jacobian::{
     PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
 };
+pub(crate) use mixing::{Mixing, MixingCondition};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};
