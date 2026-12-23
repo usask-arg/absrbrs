@@ -29,10 +29,10 @@ def faddeeva(
         Points with Im z >= 0 and finite (complex, or real numbers, which are taken as complex
         numbers with Im z = 0).
     tier : {"fast", "accurate"}, optional
-        The accuracy tier. The value error bound is relative to Re w, and the derivative error
-        bound (componentwise) is relative to ``|w'|``. The bounds are validated for
-        0 <= Im z <= 1e6 and ``|Re z| <= 1e8``; outside that domain the results are computed
-        without an accuracy guarantee.
+        The accuracy tier. The value error bound is relative to Re w (for Im w, to ``|w|``), and
+        the derivative error bound (componentwise) is relative to ``|w'|``. The bounds are
+        validated for 0 <= Im z <= 1e6 and ``|Re z| <= 1e8``; outside that domain the results are
+        computed without an accuracy guarantee.
 
     Returns
     -------

@@ -21,6 +21,7 @@ def reference():
 def test_tier_meets_its_targets(reference, tier):
     r = faddeeva.measure(*reference, tier)
     assert r["max_value_error"] <= r["value_target"], r
+    assert r["max_imaginary_error"] <= r["value_target"], r
     assert r["max_derivative_error"] <= r["derivative_target"], r
 
 

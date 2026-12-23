@@ -9,6 +9,7 @@ from numpy.typing import NDArray
 
 from absrbrs import special
 
+# The largest errors allowed: of K and Im w, and of w′.
 TARGETS = {"fast": (1e-6, 1e-5), "accurate": (2e-14, 2e-14)}
 # The |z| at which each tier changes the depth of its continued fraction (docs/theory/faddeeva.md).
 RADII = np.array([5.75, 15.0, 50.0, 1750.0, 9.5, 23.0, 80.0, 300.0])
@@ -64,8 +65,9 @@ def points() -> NDArray[np.complex128]:
 
 
 def measure(z: NDArray[np.complex128], w_ref, dw_ref, tier: str) -> dict:
-    """The largest value and derivative errors of ``tier``, where they occur, and how many points
-    were exempt (true K below the smallest normal double)."""
+    """The largest errors of ``tier`` and where they occur: of K relative to K, of Im w relative to
+    |w| (which line mixing uses) and of w′ relative to |w′|, and how many points were exempt from
+    the first (true K below the smallest normal double)."""
     w, dw = special.faddeeva(z, tier=tier)
     k = w_ref.real
     tiny = np.finfo(np.float64).tiny
@@ -74,15 +76,17 @@ def measure(z: NDArray[np.complex128], w_ref, dw_ref, tier: str) -> dict:
         de = np.maximum(np.abs(dw.real - dw_ref.real), np.abs(dw.imag - dw_ref.imag)) / np.abs(
             dw_ref
         )
-    ve = np.where(np.isnan(ve), np.inf, ve)
-    de = np.where(np.isnan(de), np.inf, de)
-    iv, idv = int(np.argmax(ve)), int(np.argmax(de))
+        ie = np.abs(w.imag - w_ref.imag) / np.abs(w_ref)
+    ve, ie, de = (np.where(np.isnan(e), np.inf, e) for e in (ve, ie, de))
+    iv, ii, idv = (int(np.argmax(e)) for e in (ve, ie, de))
     return {
         "tier": tier,
         "points": int(z.size),
         "exempt": int(np.count_nonzero(k < tiny)),
         "max_value_error": float(ve[iv]),
         "at_value": [float(z[iv].real), float(z[iv].imag)],
+        "max_imaginary_error": float(ie[ii]),
+        "at_imaginary": [float(z[ii].real), float(z[ii].imag)],
         "max_derivative_error": float(de[idv]),
         "at_derivative": [float(z[idv].real), float(z[idv].imag)],
         "value_target": TARGETS[tier][0],
