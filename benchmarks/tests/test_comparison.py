@@ -6,13 +6,20 @@ import numpy as np
 import pytest
 
 import absrbrs as ab
-from absrbrs_comparison import compare, direct, hitran, report
+from absrbrs_comparison import __main__ as cli
+from absrbrs_comparison import aer, compare, direct, hitran, report
 from absrbrs_comparison.codes import partition
 
 from .conftest import BANDS
 
+MIXING = {
+    "mixing_temperature": np.array([200.0, 250.0, 296.0, 340.0]),
+    "mixing_y": np.array([[0.4, 0.3, 0.25, 0.2], [-0.3, -0.35, -0.3, -0.2]]),
+    "mixing_g": np.array([[-0.03, -0.02, 0.0, 0.01], [0.05, 0.04, 0.02, 0.02]]),
+}
 
-def example_lines() -> direct.Lines:
+
+def example_lines(**mixing) -> direct.Lines:
     return direct.Lines(
         molecule=np.array([7, 7]),
         isotopologue=np.array([1, 2]),
@@ -24,18 +31,20 @@ def example_lines() -> direct.Lines:
         gamma_self=np.array([0.055, 0.02]),
         n_air=np.array([0.7, 0.6]),
         delta_air=np.array([-0.008, 0.004]),
+        **mixing,
     )
 
 
 @pytest.mark.parametrize("model", [direct.ABSRBRS, direct.HAPI], ids=lambda m: m.name)
 @pytest.mark.parametrize("pressure", [90_000.0, 50.0])
-def test_direct_derivatives_match_central_differences(model, pressure):
+@pytest.mark.parametrize("mixing", [{}, MIXING], ids=["unmixed", "mixed"])
+def test_direct_derivatives_match_central_differences(model, pressure, mixing):
     grid = np.linspace(12_999.5, 13_001.5, 200) + 1e-7
-    state = np.array([250.0, pressure, 0.2])
+    state = np.array([260.0, pressure, 0.2])
 
     def sigma(condition):
         return direct.cross_section(
-            example_lines(), grid, *condition, model=model, partition=partition, cutoff=25.0
+            example_lines(**mixing), grid, *condition, model=model, partition=partition, cutoff=25.0
         )
 
     _, jacobian = sigma(state)
@@ -68,6 +77,16 @@ def test_the_codes_agree_within_the_bounds(tables):
         assert max(metrics["vmr_term_relative"]) > 1e-3
     page = report.summary(results, {"absrbrs": ab.__version__}, [])
     assert page.count("| O₂ 13000–13010 |") == 12  # 1 + 5 + 5 + 1 rows
+
+
+def test_the_codes_agree_with_line_mixing(aer_release, capsys):
+    assert cli.main(["--aer", str(aer_release), "--points", "1001"]) == 0
+    page = capsys.readouterr().out
+    for band in aer.BANDS:
+        assert page.count(f"| {band.title} |") == len(aer.TEMPERATURE)
+    result = aer.measure(aer_release, aer.BANDS[1], 1001)
+    assert result["mixed_lines"] == 26
+    assert result["metrics"]["mixing_of_peak"][0] > 0.05
 
 
 def test_failures_name_the_metric_and_reject_nan():

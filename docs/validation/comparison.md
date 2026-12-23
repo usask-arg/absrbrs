@@ -9,7 +9,8 @@ With the same settings, the three codes agree to about 10⁻⁴ of the cross sec
 between the lines at very low pressure, where HAPI differs by up to 10⁻³ and sasktran2 by more.
 These differences come from the other codes' approximations of the Voigt function and from
 rounded physical constants: absrbrs itself agrees with an independent sum of the lines to its
-own accuracy targets.
+own accuracy targets. With line mixing, on AER's lines, absrbrs and sasktran2 agree to 4 × 10⁻⁷ of the
+peak or better above 250 K; below that, sasktran2 misreads some of the coefficients.
 
 ## What is compared
 
@@ -104,6 +105,30 @@ Largest relative differences:
   absrbrs uses TIPS-2021. The last column is the largest change of a line's strength between
   180 and 300 K when one replaces the other.
 
+## Line mixing
+
+HITRAN's 160-character records have no line-mixing coefficients, so this comparison uses AER's line
+files (version 3.8.1), which absrbrs and sasktran2 read and HAPI does not. The three bands have
+strong mixing: the 60 GHz band of O₂, two Q branches of CO₂ near 14 µm, and a Q branch of CH₄ at
+7.7 µm. The independent sum has the mixing terms too. Every column is a fraction of the band's
+peak, and "Effect of mixing" is the change of σ when the coefficients are used:
+
+```{include} comparison-mixing-table.md
+```
+
+- **sasktran2** gives a line with coefficients the J-pole approximation at every distance, without the
+  Lorentzian of the other lines. This is why the differences are smaller here than on HITRAN's
+  lines.
+- **Below 250 K, sasktran2 misreads the coefficient Y at 200 K.** Its reader starts one column too
+  late and loses the minus sign, which affects half of the lines with mixing (134 034 of 269 503
+  for CO₂). At 220 K and 1 atm its cross sections are then wrong by up to 22 % of the peak for O₂,
+  15 % for CO₂ and 3 % for CH₄. When absrbrs is given the same wrong coefficients, the two agree to
+  5 × 10⁻⁸. The table has no temperature below 250 K for this reason.
+- **Outside the coefficients' temperatures** (200 to 340 K), sasktran2 keeps the end values, and absrbrs
+  extends the last segment, as LBLRTM does.
+- **Negative sums.** sasktran2 replaces them by zero, and absrbrs returns them. There is none in these
+  three bands.
+
 ## Speed
 
 Seconds per call for 20 000 grid points and 51 atmospheric levels from 0 to 100 km, with
@@ -149,6 +174,15 @@ uv run --locked python -m absrbrs_comparison      # accuracy, about 5 minutes
 uv run --locked python sasktran2_speed.py         # speed
 ```
 
-A scheduled job runs both every week with HITRAN's current lines. It fails if a difference
+The comparison with line mixing needs your own copy of AER's line files, whose licence limits their
+use (sasktran2 downloads one into its database directory):
+
+```bash
+uv run --locked python -m absrbrs_comparison --aer DIR   # DIR holds line_files_By_Molecule
+```
+
+A scheduled job runs the first two every week with HITRAN's current lines. It fails if a difference
 exceeds its bound, and its summary shows the tables. The tables on this page are for the
-lines that HITRAN served on 2026-12-22; {download}`comparison.json <data/comparison.json>` has every number and the bounds.
+lines that HITRAN served on 2026-12-22. {download}`comparison.json <data/comparison.json>` has every
+number and the bounds, and {download}`comparison-mixing.json <data/comparison-mixing.json>` has
+those of the line mixing.

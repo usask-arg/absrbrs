@@ -32,8 +32,10 @@ def _q(molecule: int, isotopologue: int, temperature: float) -> float:
     return partition(molecule, isotopologue, temperature)[0]
 
 
-def absrbrs(lines: ab.LineList, grid, t, p, vmr, *, tier: str, derivatives=()) -> ab.CrossSection:
-    engine = ab.LineByLine(lines, cutoff=CUTOFF, tier=tier)
+def absrbrs(
+    lines: ab.LineList, grid, t, p, vmr, *, tier: str, derivatives=(), line_mixing: bool = True
+) -> ab.CrossSection:
+    engine = ab.LineByLine(lines, cutoff=CUTOFF, tier=tier, line_mixing=line_mixing)
     return engine.cross_section(
         wavenumber=grid, temperature=t, pressure=p, vmr=vmr, derivatives=derivatives
     )
@@ -60,6 +62,9 @@ def direct_sum(
                 "gamma_self",
                 "n_air",
                 "delta_air",
+                "mixing_temperature",
+                "mixing_y",
+                "mixing_g",
             )
         },
     )
@@ -96,10 +101,13 @@ def hapi(directory: Path, table: str, grid, t, p, vmr) -> np.ndarray:
 
 
 def sasktran2(
-    directory: Path, table: str, grid, t, p, vmr
+    directory: Path, table: str, grid, t, p, vmr, *, database: str = "HITRAN"
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """sasktran2's values, and its T and p derivatives (it has none for the VMR)."""
-    absorber = sasktran2_lines.absorber(directory, table, _q)
+    """sasktran2's values, and its T and p derivatives (it has none for the VMR).
+
+    ``database`` is "HITRAN" or "AER"; the AER lines are used with their line mixing.
+    """
+    absorber = sasktran2_lines.absorber(directory, table, _q, database=database)
     values = np.array(absorber.cross_section(grid, t, p, vmr * p))
     _, jacobian = absorber.atmosphere_quantities_and_derivatives(
         sasktran2_lines.atmosphere(grid, t, p), vmr=vmr

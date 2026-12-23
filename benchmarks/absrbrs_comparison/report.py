@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import numpy as np
+
+from . import aer
 from .bands import PRESSURE, TEMPERATURE
 
 
@@ -14,13 +17,18 @@ def _worst(result: dict, metric: str) -> str:
     return f"{max(result['metrics'][metric]):.1e}"
 
 
-def _by_condition(results: list[dict], columns: dict[str, str]) -> str:
+def _by_condition(
+    results: list[dict],
+    columns: dict[str, str],
+    temperature: np.ndarray = TEMPERATURE,
+    pressure: np.ndarray = PRESSURE,
+) -> str:
     """One row per band and condition, one column per metric."""
     rows = [
         [result["band"], f"{t:g}", f"{p:,g}".replace(",", " ")]
         + [f"{result['metrics'][metric][k]:.1e}" for metric in columns.values()]
         for result in results
-        for k, (t, p) in enumerate(zip(TEMPERATURE.tolist(), PRESSURE.tolist(), strict=True))
+        for k, (t, p) in enumerate(zip(temperature.tolist(), pressure.tolist(), strict=True))
     ]
     return _table(["Band (cm⁻¹)", "T (K)", "p (Pa)", *columns], rows)
 
@@ -83,6 +91,23 @@ def other(results: list[dict]) -> str:
     )
 
 
+def mixing(results: list[dict]) -> str:
+    """Line mixing on AER's lines (:mod:`.aer`): every difference is a fraction of the peak."""
+    return _by_condition(
+        results,
+        {
+            "Effect of mixing": "mixing_of_peak",
+            "Accurate, σ": "accurate_of_peak",
+            "Fast, σ": "fast_of_peak",
+            "sasktran2, σ": "sasktran2_of_peak",
+            "sasktran2, ∂σ/∂T": "sasktran2_temperature_of_peak",
+            "sasktran2, ∂σ/∂p": "sasktran2_pressure_of_peak",
+        },
+        aer.TEMPERATURE,
+        aer.PRESSURE,
+    )
+
+
 TABLES = {
     "comparison-absrbrs-table.md": ("absrbrs against the independent sum", absrbrs),
     "comparison-hapi-table.md": ("HAPI against absrbrs", hapi),
@@ -91,15 +116,20 @@ TABLES = {
 }
 """The file of each table in ``docs/validation/``, its title and its writer."""
 
+AER_TABLES = {"comparison-mixing-table.md": ("Line mixing on AER's lines", mixing)}
+"""The same for the comparison on AER's lines."""
 
-def summary(results: list[dict], versions: dict[str, str], failed: list[str]) -> str:
+
+def summary(
+    results: list[dict], versions: dict[str, str], failed: list[str], tables: dict = TABLES
+) -> str:
     """Every table in one page, for the scheduled job's summary."""
     parts = ["# absrbrs against HAPI and sasktran2\n"]
     parts.append(", ".join(f"{name} {version}" for name, version in versions.items()) + "\n")
     if failed:
         parts.append("**Above the bounds:**\n")
         parts.append("\n".join(f"- {message}" for message in failed) + "\n")
-    for title, write in TABLES.values():
+    for title, write in tables.values():
         parts.append(f"## {title}\n")
         parts.append(write(results))
     return "\n".join(parts)

@@ -22,7 +22,7 @@ class Band:
     @property
     def title(self) -> str:
         subscripts = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
-        return f"{self.molecule.translate(subscripts)} {self.low:.0f}–{self.high:.0f}"
+        return f"{self.molecule.translate(subscripts)} {self.low:g}–{self.high:g}"
 
     def grid(self, points: int) -> np.ndarray:
         """A uniform grid, cm^-1.

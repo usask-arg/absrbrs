@@ -56,7 +56,8 @@ def of_peak(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def strong_relative(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """max |a - b|/|b| over the points where b is at least ``STRONG`` times its maximum."""
     strong = b >= STRONG * np.max(b, axis=1, keepdims=True)
-    return np.max(np.where(strong, np.abs(a - b) / np.abs(b), 0.0), axis=1)
+    ratio = np.divide(np.abs(a - b), np.abs(b), out=np.zeros_like(b), where=strong)
+    return np.max(ratio, axis=1)
 
 
 def measure(directory: Path, band: Band, points: int) -> dict:
@@ -145,13 +146,18 @@ def partition_effect(lines: ab.LineList) -> float:
     return largest
 
 
-def failures(results: list[dict]) -> list[str]:
+def failures(
+    results: list[dict],
+    bounds: dict[str, float] = BOUNDS,
+    temperature: np.ndarray = TEMPERATURE,
+    pressure: np.ndarray = PRESSURE,
+) -> list[str]:
     """A message for every metric above its bound (or not a number)."""
     return [
-        f"{result['band']}, T = {TEMPERATURE[k]:g} K, p = {PRESSURE[k]:g} Pa: "
+        f"{result['band']}, T = {temperature[k]:g} K, p = {pressure[k]:g} Pa: "
         f"{name} = {value:.2e}, above {bound:.0e}"
         for result in results
-        for name, bound in BOUNDS.items()
+        for name, bound in bounds.items()
         for k, value in enumerate(result["metrics"][name])
         if not value <= bound
     ]
