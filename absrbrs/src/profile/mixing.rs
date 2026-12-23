@@ -64,7 +64,7 @@ pub(crate) struct MixedCoefficients {
 }
 
 impl MixedCoefficients {
-    /// The line's gᵀ ∂σ/∂θ from its adjoint sums ([`adjoint_sums`]).
+    /// The line's gᵀ ∂σ/∂θ from its adjoint sums ([`mixed_adjoint_sums`]).
     pub(crate) fn dot(&self, g: &[f64; 6]) -> f64 {
         self.k * g[0]
             + self.l * g[1]
@@ -178,7 +178,7 @@ fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
             y,
             |r| {
                 for (start, grid) in blocks {
-                    rational_w::<T, DERIVATIVE, _, _, _, _>(&r, p, grid, &mut block, PhantomData);
+                    rational_w(&r, p, grid, &mut block, Path::<T, DERIVATIVE>(PhantomData));
                     f(start, &block);
                 }
             },
@@ -196,6 +196,10 @@ fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
     });
 }
 
+/// The tier and `DERIVATIVE` of a call of [`rational_w`], as an argument: the call infers the sizes
+/// of its form, and Rust before 1.89 cannot infer some of the const parameters and name others.
+struct Path<T, const DERIVATIVE: bool>(PhantomData<T>);
+
 /// Fills `block` with the points of `grid` (at most [`BLOCK`]), all in the region of `r`.
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
@@ -211,7 +215,7 @@ fn rational_w<
     p: &LineProfile,
     grid: &[f64],
     block: &mut WBlock,
-    _: PhantomData<T>,
+    _: Path<T, DERIVATIVE>,
 ) {
     // The grid cut to the length n, so that the indexing below needs no check.
     let n = grid.len().min(BLOCK);
