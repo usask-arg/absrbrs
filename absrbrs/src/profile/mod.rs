@@ -1006,6 +1006,7 @@ fn rational_block<
     let n = grid.len().min(BLOCK);
     block.len = n;
     let grid = &grid[..n];
+    #[allow(clippy::needless_range_loop)]
     for i in 0..n {
         let x = p.x_on::<T>(grid[i]);
         let q = r.parts(x);
