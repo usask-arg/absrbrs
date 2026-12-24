@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod continuum;
 pub mod engine;
 pub mod error;
 pub mod faddeeva;

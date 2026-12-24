@@ -48,6 +48,15 @@ pub enum Error {
         /// What is wrong with the record.
         message: String,
     },
+    /// A file is not in the expected format, or what it holds is invalid (a file of records has
+    /// [`Parse`](Self::Parse) instead).
+    #[error("{path}: {message}")]
+    Format {
+        /// The file, as given.
+        path: String,
+        /// What is wrong with it.
+        message: String,
+    },
     /// A file could not be read.
     #[error("cannot read {path}: {message}")]
     Io {
@@ -99,6 +108,14 @@ mod tests {
             }
             .to_string(),
             "CO2.par, line 17: bad width"
+        );
+        assert_eq!(
+            Error::Format {
+                path: "continuum.nc".into(),
+                message: "not a netCDF file".into()
+            }
+            .to_string(),
+            "continuum.nc: not a netCDF file"
         );
         assert_eq!(
             Error::Io {

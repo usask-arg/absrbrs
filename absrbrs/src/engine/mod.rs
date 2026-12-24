@@ -8,7 +8,7 @@
 
 mod adjoint;
 mod params;
-mod tile;
+pub(crate) mod tile;
 
 use std::collections::BTreeMap;
 use std::fmt;

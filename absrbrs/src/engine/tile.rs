@@ -56,14 +56,14 @@ pub(super) struct Call<'a> {
 
 /// One task: condition `condition`, grid points `start..start + out.len()`, and the matching
 /// slices of the N Jacobian rows and of the line-parameter block.
-pub(super) struct Task<'a, const N: usize> {
+pub(crate) struct Task<'a, const N: usize> {
     pub condition: usize,
     pub start: usize,
     pub out: &'a mut [f64],
     pub jac: [&'a mut [f64]; N],
     /// The task's parts of the line-parameter block, in parameter order, at most one per
     /// parameter (empty without line parameters; [`split_lines`]).
-    pub lines: Vec<LineSlice<'a>>,
+    pub(super) lines: Vec<LineSlice<'a>>,
 }
 
 /// The values of one line parameter at a task's condition and grid points: `values[i]` is the
@@ -77,7 +77,7 @@ pub(super) struct LineSlice<'a> {
 /// Splits `out` (`[condition][point]`, rows of `n_grid` > 0 points) and `jac`
 /// (`[direction][condition][point]`, N directions) into the tasks of a call, tiles of `tile`
 /// > 0 points, in (condition, tile) order. The lengths must have been checked.
-pub(super) fn split<'a, const N: usize>(
+pub(crate) fn split<'a, const N: usize>(
     out: &'a mut [f64],
     jac: &'a mut [f64],
     n_grid: usize,
