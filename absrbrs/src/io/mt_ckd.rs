@@ -21,8 +21,8 @@ pub enum ForeignContinuum {
 }
 
 /// Reads the coefficients of the MT_CKD water-vapour continuum from AER's netCDF file
-/// `absco-ref_wv-mt-ckd.nc` (<https://github.com/AER-RC/MT_CKD_H2O>, in `data/`; versions 4.1 and
-/// later; also linked from <https://hitran.org/mtckd/>).
+/// `absco-ref_wv-mt-ckd.nc` (<https://github.com/AER-RC/MT_CKD_H2O>, in `data/`; also linked from
+/// <https://hitran.org/mtckd/>). Versions 4.0.1 to 4.3 have been checked; 4.0.1 has no title.
 ///
 /// The continuum holds the pedestals of the H₂O lines for a cutoff of 25 cm⁻¹: compute the lines
 /// with [`Options::subtract_pedestal`](crate::Options::subtract_pedestal) and that cutoff.
@@ -62,5 +62,54 @@ pub fn read_mt_ckd_water(
         Ok(continuum) => Ok(continuum.with_title(title)),
         Err(crate::Error::InvalidInput(message)) => Err(file.error(message)),
         Err(other) => Err(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Condition, State};
+
+    /// Opt-in: the user's own checkout of AER's MT_CKD_H2O repository, against the sample output
+    /// that comes with it (`run_example/`: 300 K, 1013 mbar and an H₂O fraction of 0.00990098).
+    /// Set ABSRBRS_MT_CKD_DIR to the checkout, of version 4.1 or later (4.0.1's sample leaves out
+    /// the radiation term); skipped otherwise (and never run in CI, since AER's data is not
+    /// redistributed).
+    #[test]
+    fn agrees_with_the_sample_output_of_a_local_copy() {
+        let Ok(dir) = std::env::var("ABSRBRS_MT_CKD_DIR") else {
+            eprintln!("skipped: set ABSRBRS_MT_CKD_DIR to a checkout of AER's MT_CKD_H2O");
+            return;
+        };
+        let dir = Path::new(&dir);
+        let path = dir.join("data/absco-ref_wv-mt-ckd.nc");
+        let continuum = read_mt_ckd_water(&path, ForeignContinuum::Standard).unwrap();
+        println!("{}", continuum.title());
+        let sample = Dataset::read(&dir.join("run_example/mt_ckd_h2o_output.nc")).unwrap();
+        let grid = sample.values("wavenumbers").unwrap();
+        assert!(!grid.is_empty());
+        let vmr = 0.009_900_98;
+        let condition = [Condition::new(300.0, 101_300.0, vmr)];
+        let (mut sigma, mut d) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
+        let states = [State::Vmr];
+        continuum
+            .cross_section_state_jacobian(&grid, &condition, &states, &mut sigma, &mut d, None)
+            .unwrap();
+        // The sample has the two parts, in cm²: σ is their sum, and ∂σ/∂VMR gives each.
+        let own = sample.values("self_absorption").unwrap();
+        let foreign = sample.values("frgn_absorption").unwrap();
+        let mut worst = 0.0f64;
+        for i in 0..grid.len() {
+            let parts = [
+                vmr * (sigma[i] + (1.0 - vmr) * d[i]),
+                (1.0 - vmr) * (sigma[i] - vmr * d[i]),
+            ];
+            for (part, expected) in parts.into_iter().zip([own[i], foreign[i]]) {
+                worst = worst.max((1e4 * part / expected - 1.0).abs());
+            }
+        }
+        println!("largest relative difference: {worst:.1e}");
+        // AER's c₂ is 1.4387752 cm K, 5e-7 below the SI's.
+        assert!(worst <= 1e-6, "{worst:e}");
     }
 }

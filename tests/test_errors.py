@@ -48,6 +48,12 @@ def test_hierarchy():
             "CO2.par, line 17: bad width",
             {"path": "CO2.par", "line_number": 17},
         ),
+        (
+            {"variant": "Format", "path": "a.nc", "message": "not a netCDF file"},
+            absrbrs.ParseError,
+            "a.nc: not a netCDF file",
+            {"path": "a.nc", "line_number": None},
+        ),
     ],
 )
 def test_core_errors_map_to_their_classes(kwargs, cls, message, attributes):

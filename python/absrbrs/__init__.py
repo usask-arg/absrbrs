@@ -6,6 +6,7 @@ from importlib.metadata import version as _version
 # First: on a CPU that the extension is not built for, importing the extension ends the process.
 import absrbrs._cpu as _cpu  # noqa: F401
 from absrbrs import _absrbrs, line_derivatives, partition, special
+from absrbrs.continuum import WaterContinuum
 from absrbrs.engine import (
     MAX_CROSS_SECTION_VALUES,
     MAX_LINE_PARAMETER_ENTRIES,
@@ -47,6 +48,7 @@ __all__ = [
     "MissingPartitionFunctionError",
     "OutsideTableError",
     "ParseError",
+    "WaterContinuum",
     "__version__",
     "cross_section",
     "line_combination",
