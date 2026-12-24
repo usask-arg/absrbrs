@@ -108,6 +108,10 @@ All notable changes to absrbrs are recorded here. The format follows
   one in the form of MT_CKD, with its temperature, pressure and VMR derivatives, from arrays or from
   AER's coefficient file (`absrbrs::io::read_mt_ckd_water`, `WaterContinuum.from_mt_ckd`). absrbrs does not
   include the file, which AER licenses for research use only.
+- Collision-induced absorption (phase 2, part 3): `absrbrs::continuum::CollisionInducedAbsorption` and
+  `absrbrs.CollisionInducedAbsorption` evaluate the absorption by a pair of molecules, such as O₂–O₂, O₂–N₂ or
+  N₂–N₂, with its derivatives with respect to temperature, pressure and the partner's VMR, from arrays
+  or from HITRAN's `.cia` files (`absrbrs::io::read_hitran_cia`, `CollisionInducedAbsorption.from_hitran`).
 - `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
   `line_number` `None`).
 

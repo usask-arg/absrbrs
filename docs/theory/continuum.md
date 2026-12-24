@@ -4,7 +4,7 @@ The lines of H₂O, each cut off 25 cm⁻¹ from its centre, do not give all of 
 varies slowly with wavenumber and dominates in the windows between the bands. A continuum model
 supplies it as smooth coefficients, fitted to measurements for a stated treatment of the lines.
 absrbrs evaluates the one in general use, MT_CKD (see {doc}`/references`, Mlawer et al.), with its
-derivatives (`absrbrs/src/continuum.rs`). The coefficients are AER's and do not come with absrbrs:
+derivatives (`absrbrs/src/continuum/water.rs`). The coefficients are AER's and do not come with absrbrs:
 see {doc}`/line-data` for where to get them and **the terms, which allow research use only**.
 
 ## Use
@@ -90,5 +90,6 @@ into agreement with surface radiance measurements, presumably because it include
 - **Other line treatments.** AER fits MT_CKD with its own line-by-line model, LBLRTM. LBLRTM also multiplies each
   line by R(ν, T)/R(ν₀, T), which absrbrs, like HITRAN's definition of the line intensity, does not. The two agree
   near a line's centre and differ in its wings, most at low wavenumbers, where ν changes most over 25 cm⁻¹.
-- **Other molecules.** MT_CKD has continua of CO₂, O₃, O₂ and N₂ too; only that of H₂O is here. Absorption
-  by N₂ in collisions with H₂O belongs to the N₂ continuum, not to this one.
+- **Other molecules.** MT_CKD has continua of CO₂, O₃, O₂ and N₂ too; only that of H₂O is here. For O₂ and N₂,
+  absrbrs has HITRAN's {doc}`collision-induced`. Absorption by N₂ in collisions with H₂O belongs
+  there, not to this continuum.

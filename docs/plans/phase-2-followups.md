@@ -141,7 +141,7 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 
 ### Later
 
-- **The other continua.** O₂ and N₂ from HITRAN's collision-induced absorption files. CO₂ needs more than a table:
+- **The other continua.** O₂ and N₂ are done, from HITRAN's files (part 3). CO₂ needs more than a table:
   LBLRTM uses it with sub-Lorentzian line wings (a χ factor) and another form of the pedestal, so its lines
   would need both.
 - **LBLRTM's line factor R(ν, T)/R(ν₀, T)** is not in absrbrs (HITRAN's definition has no such factor). The
@@ -149,3 +149,47 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
   wavenumbers. Not quantified. An option would be small if it is needed.
 - **sasktran2's open pull request for MT_CKD** adds the continuum to lines whose pedestals are left in, because its
   `subtract_pedestal` flag has no effect. Using absrbrs settles it.
+
+## Part 3: collision-induced absorption
+
+Follows `docs/plans/2026-12-24-phase-2-part3-collision-induced.md`. The formula, the rules of the reader and which
+files to add are in `docs/theory/collision-induced.md`.
+
+### Spec changes
+
+- **New** in `docs/specs/2026-10-14-absrbrs-design.md`'s terms: `absrbrs::continuum::CollisionInducedAbsorption` and
+  `CiaDataSet`, `absrbrs::io::read_hitran_cia` and `absrbrs.CollisionInducedAbsorption`. The spec had no
+  collision-induced absorption.
+
+### Decisions
+
+1. **Per molecule of A, with the partner's VMR.** The results have the units of the lines' and are added to
+   them. In Python the argument is `partner_vmr`: with `vmr`, the VMR of O₂ given to the lines would be accepted for
+   `O2-N2` and the result would be too small by a factor of 3.7. In Rust it is `Condition::vmr`, and the documentation says whose it is.
+2. **The reader groups the data sets**, since the file does not. The rules reproduce HITRAN's table of bands
+   for the 29 files tried. They are not HITRAN's, so a future file could need another; `bands` shows the
+   outcome, and `from_arrays` takes any other choice.
+3. **A later source replaces an earlier one** of the same band and temperatures; they are not averaged.
+4. **Data sets less than 1 K apart are averaged**, for the sake of the temperature derivative.
+5. **Linear in T, constant beyond the data**, and negative coefficients kept. An extrapolation is not safe with
+   measured data, and an error outside the range (as for the partition functions) would make the bands
+   measured at one temperature useless.
+6. **The files for air are read like the others**, with a warning in the documentation. absrbrs does not check
+   that a user does not add a mixture to its pairs.
+7. **No derivatives with respect to the coefficients**, as for the water continuum.
+
+### Measured
+
+- **Speed**: 16 ns per value and 35 ns with the three state derivatives, on one thread (Python, default build,
+  an Intel i9-7920X), for the nine bands of `O2-O2_2024.cia` on 3.3 million points from 1000 to 34 000 cm⁻¹ at ten
+  conditions. Reading the file takes 20 to 40 ms.
+- **Agreement** with a separate implementation in NumPy (reader and evaluation) on the 29 files, at eight
+  temperatures: 4 × 10⁻¹³ relative for O₂ and N₂. The largest difference for any file is 9 × 10⁻¹¹, in `CO2-CO2`, where
+  noisy coefficients of opposite signs nearly cancel.
+
+### Later
+
+- **Other models.** MT_CKD has its own continua of O₂ and N₂, which differ from HITRAN's tables; not compared.
+- **N₂–O₂ below 650 cm⁻¹** is missing in HITRAN, so N₂'s absorption in air comes out too small there.
+- **HITRAN's alternate files** (theoretical O₂ bands, the A band for a given line list) can be read; which one is
+  better for a purpose is for the user to decide.

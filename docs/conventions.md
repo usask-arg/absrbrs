@@ -39,6 +39,10 @@ pedestals off, for use with a continuum that contains them. The MT_CKD water con
 defined for the 25 cm⁻¹ cutoff ({doc}`theory/continuum`). Its cross sections are per molecule of H₂O,
 like the lines', and `vmr` is that of H₂O. No continuum is added unless you add it.
 
+The same holds for collision-induced absorption by a pair A–B ({doc}`theory/collision-induced`): its cross
+sections are per molecule of A. Its VMR is that of the partner B, and the argument is called
+`partner_vmr`.
+
 ## Partial pressures
 
 For an absorber with volume mixing ratio VMR at total pressure p, the self-broadening partial
