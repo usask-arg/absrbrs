@@ -3,7 +3,8 @@
 //! (reference/data/cross_section.jsonl), and the derivatives with respect to every field of
 //! every line on a 153-point grid at three of them (reference/data/cross_section_lines.jsonl).
 //! With first-order line mixing on four of the lines, all of these at six conditions
-//! (reference/data/cross_section_mixing.jsonl).
+//! (reference/data/cross_section_mixing.jsonl), and the same with each line's pedestal
+//! subtracted (reference/data/cross_section_pedestal.jsonl).
 
 mod common;
 
@@ -404,12 +405,15 @@ fn fast_line_derivatives_meet_the_kernel_bound() {
     assert!(w.error <= 1e-5, "{:e} at {}", w.error, w.at);
 }
 
-/// The largest errors of `tier` with line mixing: of the values, relative to their scale
-/// Σ A (|r| K + |m| |w|), and of the state and line-field derivatives, by the metric of
-/// [`worst_derivative_error`]. The generator evaluates Re[∂(A (r − i m)) w + A (r − i m) w′ ∂z],
-/// not the engine's combination of K, L, K_x and K_y.
-fn worst_mixing_errors(tier: Tier) -> [Worst; 2] {
-    let records = load("cross_section_mixing.jsonl");
+/// The largest errors of `tier` over the records of `file`: of the values, relative to their
+/// scale, and of the state and line-field derivatives, by the metric of
+/// [`worst_derivative_error`].
+///
+/// With line mixing the scale of the values is Σ A (|r| K + |m| |w|), and the generator
+/// evaluates Re[∂(A (r − i m)) w + A (r − i m) w′ ∂z], not the engine's combination of K, L, K_x
+/// and K_y. With the pedestals subtracted the scale is Σ A (K + K_W).
+fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
+    let records = load(file);
     assert_eq!(records.len(), 6);
     let mut worst = [Worst::default(), Worst::default()];
     let mut fields_seen = 0;
@@ -435,7 +439,8 @@ fn worst_mixing_errors(tier: Tier) -> [Worst; 2] {
         let params: Vec<LineParam> = fields.iter().map(|f| f.1.clone()).collect();
         let options = Options::default()
             .with_tier(tier)
-            .with_cutoff(r.input_f64("cutoff"));
+            .with_cutoff(r.input_f64("cutoff"))
+            .with_subtract_pedestal(r.inputs.contains_key("subtract_pedestal"));
         let lbl = LineByLine::new(&list, partition, options).unwrap();
         let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
         let n = grid.len();
@@ -496,7 +501,7 @@ fn worst_mixing_errors(tier: Tier) -> [Worst; 2] {
     assert_eq!(fields_seen, 40);
     for (what, w) in ["values", "derivatives"].iter().zip(&worst) {
         eprintln!(
-            "{tier:?} {what} with mixing vs Arb: worst {:e} at {}",
+            "{tier:?} {what} of {file} vs Arb: worst {:e} at {}",
             w.error, w.at
         );
     }
@@ -507,7 +512,7 @@ fn worst_mixing_errors(tier: Tier) -> [Worst; 2] {
 /// derivatives).
 #[test]
 fn accurate_values_and_derivatives_with_mixing_match_arb() {
-    let [values, derivatives] = worst_mixing_errors(Tier::Accurate);
+    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_mixing.jsonl");
     assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
@@ -517,7 +522,26 @@ fn accurate_values_and_derivatives_with_mixing_match_arb() {
 /// relative to |w|) and 1e-5 for the derivatives.
 #[test]
 fn fast_values_and_derivatives_with_mixing_meet_the_kernel_bounds() {
-    let [values, derivatives] = worst_mixing_errors(Tier::Fast);
+    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_mixing.jsonl");
+    assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);
+}
+
+/// The Accurate tier with the pedestals subtracted: the bounds without the subtraction, relative
+/// to the sizes of the terms before they cancel.
+#[test]
+fn accurate_values_and_derivatives_without_pedestals_match_arb() {
+    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_pedestal.jsonl");
+    assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
+}
+
+/// The Fast tier with the pedestals subtracted: its kernel's bounds.
+#[test]
+fn fast_values_and_derivatives_without_pedestals_meet_the_kernel_bounds() {
+    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_pedestal.jsonl");
     assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);

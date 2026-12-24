@@ -8,8 +8,8 @@ use std::ops::Range;
 use super::{Condition, EngineLine, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
 use crate::profile::{
-    self, Block, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile, Point,
-    WBlock,
+    self, Block, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile, Pedestal,
+    Point, WBlock,
 };
 use crate::state::{
     LineShape, Mixing, MixingCondition, PartitionRatio, StateCondition, StateJacobian, line_shape,
@@ -255,6 +255,31 @@ impl LineByLine {
         Some(mc?.of(self.mixing.as_ref()?, line.mixing?))
     }
 
+    /// The pedestal of the line `p`, if the pedestals are subtracted.
+    pub(super) fn pedestal(&self, p: &LineProfile) -> Option<Pedestal> {
+        self.options
+            .subtract_pedestal
+            .then(|| Pedestal::new(p, self.options.cutoff, self.options.tier))
+    }
+
+    /// Subtracts the pedestal of the line `p` (if the pedestals are subtracted) from σ, `out`,
+    /// and from its derivatives, `rows`, with the coefficients `coefficients`: each on the grid
+    /// points of the line's window.
+    fn subtract_pedestal<const N: usize>(
+        &self,
+        p: &LineProfile,
+        coefficients: &[Coefficients; N],
+        out: &mut [f64],
+        rows: &mut [&mut [f64]; N],
+    ) -> Option<Pedestal> {
+        let pedestal = self.pedestal(p)?;
+        profile::subtract(out, pedestal.value());
+        for (row, c) in rows.iter_mut().zip(coefficients) {
+            profile::subtract(row, pedestal.derivative(c));
+        }
+        Some(pedestal)
+    }
+
     /// The values task: σ at the task's grid points. Its slice of `out` is overwritten.
     pub(super) fn values_task(&self, call: &Call<'_>, task: Task<'_, 0>) {
         let Task {
@@ -287,7 +312,10 @@ impl LineByLine {
     fn add_values(&self, grid: &[f64], p: LineProfile, mixing: Option<Mixing>, out: &mut [f64]) {
         let tier = self.options.tier;
         match mixing {
-            None => profile::add_values(grid, &p, tier, out),
+            None => {
+                profile::add_values(grid, &p, tier, out);
+                self.subtract_pedestal(&p, &[], out, &mut []);
+            }
             Some(m) => profile::add_mixed_values(grid, &MixedProfile::new(p, &m), tier, out),
         }
     }
@@ -377,6 +405,7 @@ impl LineByLine {
                 &mut rows,
                 (),
             );
+            self.subtract_pedestal(&p, &coefficients, out, &mut rows);
         }
     }
 
@@ -483,46 +512,52 @@ impl LineByLine {
                 );
                 continue;
             }
-            if targets.is_empty() {
+            let n = window.len();
+            let (grid, out, tier) = (&grid[window.clone()], &mut out[window], self.options.tier);
+            match targets[..] {
                 // No parameter term on this line: the state path of `jacobian_task`.
-                profile::add_values_and_derivatives(
-                    &grid[window.clone()],
+                [] => profile::add_values_and_derivatives(
+                    grid,
                     &p,
                     &coefficients,
-                    self.options.tier,
-                    &mut out[window],
+                    tier,
+                    out,
                     &mut rows,
                     (),
-                );
-                continue;
-            }
-            if let [(c, slice, offset)] = targets[..] {
+                ),
                 // One parameter term on this line (the common case): its slice directly, the
                 // same arithmetic as below, without the loop over the targets.
-                let values = &mut lines[slice].values[offset..];
-                profile::add_values_and_derivatives(
-                    &grid[window.clone()],
+                [(c, slice, offset)] => {
+                    let values = &mut lines[slice].values[offset..];
+                    profile::add_values_and_derivatives(
+                        grid,
+                        &p,
+                        &coefficients,
+                        tier,
+                        out,
+                        &mut rows,
+                        OneTarget { c, values },
+                    );
+                }
+                _ => profile::add_values_and_derivatives(
+                    grid,
                     &p,
                     &coefficients,
-                    self.options.tier,
-                    &mut out[window],
+                    tier,
+                    out,
                     &mut rows,
-                    OneTarget { c, values },
-                );
-                continue;
+                    EachTarget {
+                        targets: &targets,
+                        lines: &mut lines,
+                    },
+                ),
             }
-            profile::add_values_and_derivatives(
-                &grid[window.clone()],
-                &p,
-                &coefficients,
-                self.options.tier,
-                &mut out[window],
-                &mut rows,
-                EachTarget {
-                    targets: &targets,
-                    lines: &mut lines,
-                },
-            );
+            if let Some(pedestal) = self.subtract_pedestal(&p, &coefficients, out, &mut rows) {
+                for (c, slice, offset) in &targets {
+                    let values = &mut lines[*slice].values[*offset..offset + n];
+                    profile::subtract(values, pedestal.derivative(c));
+                }
+            }
         }
     }
 }

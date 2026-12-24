@@ -50,6 +50,13 @@ pub struct Options {
     /// Whether the line-mixing coefficients of the list ([`LineList::mixing`]) are used.
     /// Default `true`; it changes nothing for a list without them.
     pub line_mixing: bool,
+    /// Whether each line contributes its profile less its pedestal, the profile's value at the
+    /// cutoff: A·(K(x, y) − K(W/σ_D, y)). Default `false`. For H₂O with the MT_CKD continuum
+    /// ([`WaterContinuum`](crate::continuum::WaterContinuum)), which holds the pedestals of the
+    /// lines for W = 25 cm⁻¹: without the subtraction they are counted twice. Near the edges
+    /// of its window a shifted line can then contribute slightly less than zero. Not available
+    /// with line mixing ([`LineByLine::new`]).
+    pub subtract_pedestal: bool,
 }
 
 impl Default for Options {
@@ -59,6 +66,7 @@ impl Default for Options {
             cutoff: 25.0,
             cull_below: None,
             line_mixing: true,
+            subtract_pedestal: false,
         }
     }
 }
@@ -87,6 +95,13 @@ impl Options {
     /// These options with (`true`) or without (`false`) the list's line mixing.
     pub fn with_line_mixing(mut self, line_mixing: bool) -> Options {
         self.line_mixing = line_mixing;
+        self
+    }
+
+    /// These options with (`true`) or without (`false`) the subtraction of each line's
+    /// pedestal.
+    pub fn with_subtract_pedestal(mut self, subtract_pedestal: bool) -> Options {
+        self.subtract_pedestal = subtract_pedestal;
         self
     }
 
@@ -281,7 +296,9 @@ impl LineByLine {
     /// # Errors
     ///
     /// - [`Error::InvalidInput`] if the options are invalid (a cutoff that is not finite and
-    ///   positive, a `cull_below` that is not finite and non-negative), if an isotopologue has
+    ///   positive, a `cull_below` that is not finite and non-negative), if a line has
+    ///   line-mixing coefficients that are used and the pedestals are to be subtracted (the
+    ///   pedestal of such a line is not defined here), if an isotopologue has
     ///   no known mass (some TIPS-2021 isotopologues are not in the isotopologue table), or if
     ///   its partition function does not cover 296 K or is not finite and positive there; the
     ///   message names the isotopologue (and the table's range, when known).
@@ -331,6 +348,13 @@ impl LineByLine {
                     mixed.len() - 1
                 }),
             });
+        }
+        if options.subtract_pedestal && !mixed.is_empty() {
+            return Err(Error::InvalidInput(format!(
+                "subtract_pedestal is not available with line mixing, and {} of the lines have \
+                 mixing coefficients: turn line_mixing off, or leave the pedestals in",
+                mixed.len()
+            )));
         }
         Ok(LineByLine {
             options,
@@ -639,7 +663,7 @@ impl LineByLine {
 
 /// Runs `f` on every task: on `pool`, or in order on this thread for `None`. Each task writes
 /// only its own slices, so the order does not change the results.
-fn run<T: Send>(pool: Option<&ThreadPool>, tasks: Vec<T>, f: impl Fn(T) + Send + Sync) {
+pub(crate) fn run<T: Send>(pool: Option<&ThreadPool>, tasks: Vec<T>, f: impl Fn(T) + Send + Sync) {
     use rayon::iter::{IntoParallelIterator, ParallelIterator};
     match pool {
         None => tasks.into_iter().for_each(f),
@@ -648,7 +672,7 @@ fn run<T: Send>(pool: Option<&ThreadPool>, tasks: Vec<T>, f: impl Fn(T) + Send +
 }
 
 /// `InvalidInput` if a state direction is requested twice.
-fn check_states(states: &[State]) -> Result<()> {
+pub(crate) fn check_states(states: &[State]) -> Result<()> {
     for (k, s) in states.iter().enumerate() {
         if states[..k].contains(s) {
             return Err(Error::InvalidInput(format!(
@@ -660,7 +684,7 @@ fn check_states(states: &[State]) -> Result<()> {
 }
 
 /// `InvalidInput` unless `grid` is finite and strictly increasing.
-fn validate_grid(grid: &[f64]) -> Result<()> {
+pub(crate) fn validate_grid(grid: &[f64]) -> Result<()> {
     for (i, &nu) in grid.iter().enumerate() {
         if !nu.is_finite() {
             return Err(Error::InvalidInput(format!(
@@ -678,7 +702,7 @@ fn validate_grid(grid: &[f64]) -> Result<()> {
 }
 
 /// `InvalidInput` unless every condition has T > 0, p ≥ 0 and 0 ≤ VMR ≤ 1, all finite.
-fn validate_conditions(conditions: &[Condition]) -> Result<()> {
+pub(crate) fn validate_conditions(conditions: &[Condition]) -> Result<()> {
     for (k, c) in conditions.iter().enumerate() {
         let problem = if !(c.temperature.is_finite() && c.temperature > 0.0) {
             format!(
@@ -698,7 +722,7 @@ fn validate_conditions(conditions: &[Condition]) -> Result<()> {
 }
 
 /// `InvalidInput` unless a buffer of `len` values matches the product of `dims`.
-fn check_len(what: &str, len: usize, dims: &[usize]) -> Result<()> {
+pub(crate) fn check_len(what: &str, len: usize, dims: &[usize]) -> Result<()> {
     let expected = dims.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
     if expected == Some(len) {
         return Ok(());
