@@ -16,7 +16,11 @@ its cutoff, over its whole window. The lines must then leave the pedestals out:
 import absrbrs
 
 where = dict(
-    wavenumber=wavenumber, temperature=280.0, pressure=9e4, vmr=0.01, derivatives=["temperature", "vmr"]
+    wavenumber=wavenumber,
+    temperature=280.0,
+    pressure=9e4,
+    vmr=0.01,
+    derivatives=["temperature", "vmr"],
 )
 lines = absrbrs.cross_section(h2o, subtract_pedestal=True, cutoff=25.0, **where)
 continuum = absrbrs.WaterContinuum.from_mt_ckd("absco-ref_wv-mt-ckd.nc").cross_section(**where)
