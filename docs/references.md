@@ -31,12 +31,23 @@
   approach to working with spectroscopic data,"
   *J. Quant. Spectrosc. Radiat. Transfer* **177**, 15–30 (2016).
   [doi:10.1016/j.jqsrt.2016.03.005](https://doi.org/10.1016/j.jqsrt.2016.03.005)
+- J. Lamouroux et al., "Updated database plus software for line-mixing in CO₂ infrared spectra and their test
+  using laboratory spectra in the 1.5–2.3 μm region," *J. Quant. Spectrosc. Radiat. Transfer* **111**,
+  2321–2331 (2010).
+  [doi:10.1016/j.jqsrt.2010.03.006](https://doi.org/10.1016/j.jqsrt.2010.03.006)
 - E. J. Mlawer et al., "Development and recent evaluation of the MT_CKD model of continuum
   absorption," *Phil. Trans. R. Soc. A* **370**, 2520–2556 (2012).
   [doi:10.1098/rsta.2011.0295](https://doi.org/10.1098/rsta.2011.0295)
 - E. J. Mlawer et al., "The inclusion of the MT_CKD water vapor continuum model in the HITRAN
   molecular spectroscopic database," *J. Quant. Spectrosc. Radiat. Transfer* **306**, 108645 (2023).
   [doi:10.1016/j.jqsrt.2023.108645](https://doi.org/10.1016/j.jqsrt.2023.108645)
+- F. Niro, K. Jucks and J.-M. Hartmann, "Spectra calculations in central and wing regions of CO₂ IR bands. IV:
+  software and database for the computation of atmospheric spectra," *J. Quant. Spectrosc. Radiat. Transfer*
+  **95**, 469–481 (2005).
+  [doi:10.1016/j.jqsrt.2004.11.011](https://doi.org/10.1016/j.jqsrt.2004.11.011)
+- pyLBL, a line-by-line model of NOAA's Geophysical Fluid Dynamics Laboratory, whose repository has the CO₂
+  coefficients of MT_CKD.
+  [https://github.com/GRIPS-code/pyLBL](https://github.com/GRIPS-code/pyLBL)
 - C. Richard et al., "New section of the HITRAN database: Collision-induced absorption (CIA),"
   *J. Quant. Spectrosc. Radiat. Transfer* **113**, 1276–1285 (2012).
   [doi:10.1016/j.jqsrt.2011.11.004](https://doi.org/10.1016/j.jqsrt.2011.11.004)
