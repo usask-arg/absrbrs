@@ -16,7 +16,7 @@ use rayon::ThreadPool;
 use super::tile::Call;
 use super::{Condition, LineByLine, check_len, run, validate_conditions, validate_grid};
 use crate::lines::LineField;
-use crate::profile::{self, Coefficients, LineProfile};
+use crate::profile::{self, Coefficients, LineProfile, MixedProfile};
 use crate::state::line_shape_jacobians;
 use crate::{Error, Result};
 
@@ -185,7 +185,7 @@ impl LineByLine {
         first: usize,
         out: &mut [Contribution],
     ) {
-        let (sc, ratios) = self.condition(call, condition);
+        let (sc, ratios, mc) = self.condition(call, condition);
         for (l, out) in (first..).zip(out) {
             let line = &self.lines[l];
             let window = self.window(call.grid, line.params.nu);
@@ -195,15 +195,25 @@ impl LineByLine {
             let ratio = ratios[line.species];
             let j = line_shape_jacobians(&sc, &line.params, &line.constants, ratio);
             let p = LineProfile::new(line.params.nu, j.shift, &j.q);
-            let sums = profile::adjoint_sums(
-                &call.grid[window.clone()],
-                &g[window],
-                &p,
-                self.options.tier,
-            );
+            let (grid, g, tier) = (&call.grid[window.clone()], &g[window], self.options.tier);
             let states = [j.state.temperature, j.state.pressure, j.state.vmr];
-            for (o, d) in out.iter_mut().zip(j.line.iter().chain(&states)) {
-                *o = Coefficients::for_profile(&p, d).dot(&sums);
+            let directions = j.line.iter().chain(&states);
+            let Some(m) = self.mixing(line, mc.as_ref()) else {
+                let sums = profile::adjoint_sums(grid, g, &p, tier);
+                for (o, d) in out.iter_mut().zip(directions) {
+                    *o = Coefficients::for_profile(&p, d).dot(&sums);
+                }
+                continue;
+            };
+            let sums = profile::mixed_adjoint_sums(grid, g, &p, tier);
+            let mixed = MixedProfile::new(p, &m);
+            // r and m depend on T and p only.
+            let mut d_mixing = [[0.0; 2]; LineField::COUNT + 3];
+            d_mixing[LineField::COUNT] = m.temperature;
+            d_mixing[LineField::COUNT + 1] = m.pressure;
+            for ((o, d), d_mixing) in out.iter_mut().zip(directions).zip(d_mixing) {
+                let c = Coefficients::for_profile(&p, d);
+                *o = mixed.coefficients(&c, d_mixing).dot(&sums);
             }
         }
     }

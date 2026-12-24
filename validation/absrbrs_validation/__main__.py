@@ -27,12 +27,13 @@ def _json_safe(results: list[dict]) -> list[dict]:
 
 def table(results: list[dict]) -> str:
     lines = [
-        "| Tier | Points | Max value error | Target | Max derivative error | Target |",
-        "|---|---|---|---|---|---|",
+        "| Tier | Points | Max error of K | of Im w | Target | Max derivative error | Target |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in results:
         lines.append(
-            f"| {r['tier']} | {r['points']} | {r['max_value_error']:.1e} | {r['value_target']:.0e} "
+            f"| {r['tier']} | {r['points']} | {r['max_value_error']:.1e} "
+            f"| {r['max_imaginary_error']:.1e} | {r['value_target']:.0e} "
             f"| {r['max_derivative_error']:.1e} | {r['derivative_target']:.0e} |"
         )
     return "\n".join(lines) + "\n"
@@ -54,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
     ok = all(
-        r["max_value_error"] <= r["value_target"]
+        max(r["max_value_error"], r["max_imaginary_error"]) <= r["value_target"]
         and r["max_derivative_error"] <= r["derivative_target"]
         for r in results
     )

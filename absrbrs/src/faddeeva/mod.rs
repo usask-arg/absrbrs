@@ -23,7 +23,8 @@ use fast::Fast;
 /// 1/√π.
 pub(crate) const FRAC_1_SQRT_PI: f64 = 0.564_189_583_547_756_3;
 
-/// The accuracy tier of the Faddeeva function (spec §6.3).
+/// The accuracy tier of the Faddeeva function (spec §6.3). Im w meets the value bound relative
+/// to |w|.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Tier {

@@ -232,32 +232,68 @@ def shape_at(
     return line_state.line_shape(t + dt, p + dp, vmr + dx, line, lq_t, line["mass"])
 
 
+def log_ratio(line: dict, partition: list[dict]) -> tuple[arb, arb]:
+    """ln(Q(296)/Q(T)) and d ln Q/dT of the line's isotopologue, from the partition values."""
+    key = (line["molecule"], line["isotopologue"])
+    pv = next(v for v in partition if (v["molecule"], v["isotopologue"]) == key)
+    lq = (line_state.exact(pv["q_ref"]) / line_state.exact(pv["q"])).log()
+    return lq, line_state.exact(pv["dlnq_dt"])
+
+
+def state_derivatives(
+    line: dict, condition: tuple[float, float, float], partition: list[dict]
+) -> tuple[dict, dict]:
+    """q of one line, and its derivatives with respect to each of STATES (see the module docs).
+    Call it at PRECISION_BITS."""
+    t, p, vmr = (Fraction(v) for v in condition)
+    steps = {"temperature": t * STEP, "pressure": max(p, Fraction(1000)) * STEP, "vmr": STEP}
+    lq, dlq = log_ratio(line, partition)
+    q = shape_at(t, p, vmr, line, lq, dlq, (Fraction(0),) * 3)
+    dq = {}
+    for k, s in enumerate(STATES):
+        h = steps[s]
+        delta = tuple(h if j == k else Fraction(0) for j in range(3))
+        plus = shape_at(t, p, vmr, line, lq, dlq, delta)
+        minus = shape_at(t, p, vmr, line, lq, dlq, tuple(-d for d in delta))
+        two_h = 2 * line_state.exact(h)
+        dq[s] = {name: (plus[name] - minus[name]) / two_h for name in q}
+    return q, dq
+
+
+def field_derivatives(
+    line: dict, condition: tuple[float, float, float], partition: list[dict]
+) -> tuple[dict, dict]:
+    """q of one line, and its derivatives with respect to each of its fields (see the module
+    docs). Call it at PRECISION_BITS."""
+    t, p, vmr = (Fraction(v) for v in condition)
+    lq, _ = log_ratio(line, partition)
+    mass = line["mass"]
+    q = line_state.line_shape(t, p, vmr, line, lq, mass)
+    dq = {}
+    for field in line_state.FIELDS:
+        value = line[field] if line[field] is not None else line[DEFAULTS[field]]
+        h = STEP * max(abs(Fraction(value)), FIELD_SCALES[field])
+        plus = line_state.line_shape(t, p, vmr, perturbed(line, field, h), lq, mass)
+        minus = line_state.line_shape(t, p, vmr, perturbed(line, field, -h), lq, mass)
+        two_h = 2 * line_state.exact(h)
+        dq[field] = {
+            name: (plus[name] - minus[name]) / two_h if name in ENTERS[field] else arb(0)
+            for name in q
+        }
+    return q, dq
+
+
 def evaluate(
     lines: list[dict], condition: tuple[float, float, float], partition: list[dict]
 ) -> dict[str, list[arb]]:
     """σ, ∂σ/∂θ and the derivative scales on GRID (see the module docs)."""
-    t, p, vmr = (Fraction(v) for v in condition)
     n = len(GRID)
     out = {"values": [arb(0)] * n}
     out.update({f"d_{s}": [arb(0)] * n for s in STATES})
     out.update({f"scale_{s}": [arb(0)] * n for s in STATES})
-    steps = {"temperature": t * STEP, "pressure": max(p, Fraction(1000)) * STEP, "vmr": STEP}
     with ctx.workprec(PRECISION_BITS):
         for line in lines:
-            key = (line["molecule"], line["isotopologue"])
-            pv = next(v for v in partition if (v["molecule"], v["isotopologue"]) == key)
-            lq = (line_state.exact(pv["q_ref"]) / line_state.exact(pv["q"])).log()
-            dlq = line_state.exact(pv["dlnq_dt"])
-
-            q = shape_at(t, p, vmr, line, lq, dlq, (Fraction(0),) * 3)
-            dq = {}
-            for k, s in enumerate(STATES):
-                h = steps[s]
-                delta = tuple(h if j == k else Fraction(0) for j in range(3))
-                plus = shape_at(t, p, vmr, line, lq, dlq, delta)
-                minus = shape_at(t, p, vmr, line, lq, dlq, tuple(-d for d in delta))
-                two_h = 2 * line_state.exact(h)
-                dq[s] = {name: (plus[name] - minus[name]) / two_h for name in q}
+            q, dq = state_derivatives(line, condition, partition)
             for i, nu in enumerate(GRID):
                 # The window test in double arithmetic, as the engine makes it.
                 if not (line["nu"] - CUTOFF <= nu < line["nu"] + CUTOFF):
@@ -289,27 +325,11 @@ def evaluate_lines(
 ) -> dict[str, list[arb]]:
     """∂σ/∂p and its scale for every field p of every line, on LINE_GRID (see the module
     docs)."""
-    t, p, vmr = (Fraction(v) for v in condition)
     n = len(LINE_GRID)
     out = {}
     with ctx.workprec(PRECISION_BITS):
         for k, line in enumerate(lines):
-            key = (line["molecule"], line["isotopologue"])
-            pv = next(v for v in partition if (v["molecule"], v["isotopologue"]) == key)
-            lq = (line_state.exact(pv["q_ref"]) / line_state.exact(pv["q"])).log()
-            mass = line["mass"]
-            q = line_state.line_shape(t, p, vmr, line, lq, mass)
-            dq = {}
-            for field in line_state.FIELDS:
-                value = line[field] if line[field] is not None else line[DEFAULTS[field]]
-                h = STEP * max(abs(Fraction(value)), FIELD_SCALES[field])
-                plus = line_state.line_shape(t, p, vmr, perturbed(line, field, h), lq, mass)
-                minus = line_state.line_shape(t, p, vmr, perturbed(line, field, -h), lq, mass)
-                two_h = 2 * line_state.exact(h)
-                dq[field] = {
-                    name: (plus[name] - minus[name]) / two_h if name in ENTERS[field] else arb(0)
-                    for name in q
-                }
+            q, dq = field_derivatives(line, condition, partition)
             d = {f: [arb(0)] * n for f in line_state.FIELDS}
             scale = {f: [arb(0)] * n for f in line_state.FIELDS}
             for i, nu in enumerate(LINE_GRID):

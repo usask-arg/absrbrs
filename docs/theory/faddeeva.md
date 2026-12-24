@@ -10,6 +10,9 @@ absrbrs computes the triplet (K, K_x, K_y) at two accuracy tiers, chosen per cal
 | Fast (default) | ≤ 1 × 10⁻⁶ | ≤ 1 × 10⁻⁵ |
 | Accurate | ≤ 2 × 10⁻¹⁴ | ≤ 2 × 10⁻¹⁴ |
 
+Im w, the dispersion that line mixing adds ({doc}`cross-sections`), meets the value bound of its
+tier relative to |w|: every method computes it with K.
+
 The bounds hold for y ∈ [0, 10⁶] and |x| ≤ 10⁸; points whose true K is below the smallest normal
 double are exempt. Negative x follows from w(−x + iy) = conj(w(x + iy)) and
 w′(−x + iy) = −conj(w′(x + iy)), applied exactly.

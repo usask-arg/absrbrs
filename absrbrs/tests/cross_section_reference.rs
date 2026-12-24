@@ -2,11 +2,13 @@
 //! W = 5 cm⁻¹; the values and state derivatives on a 631-point grid at eight conditions
 //! (reference/data/cross_section.jsonl), and the derivatives with respect to every field of
 //! every line on a 153-point grid at three of them (reference/data/cross_section_lines.jsonl).
+//! With first-order line mixing on four of the lines, all of these at six conditions
+//! (reference/data/cross_section_mixing.jsonl).
 
 mod common;
 
 use absrbrs::faddeeva::Tier;
-use absrbrs::lines::{LineColumns, LineField, LineList, isotopologue};
+use absrbrs::lines::{LineColumns, LineField, LineList, LineMixing, isotopologue};
 use absrbrs::partition::{PartitionFunction, PartitionValue};
 use absrbrs::{Condition, Derivatives, Error, LineByLine, LineParam, Options, State};
 use common::{Record, load};
@@ -80,6 +82,17 @@ fn setup(r: &Record) -> (LineList, RecordPartition, Vec<f64>, Condition) {
         let mass = isotopologue(m as u16, i as u16).unwrap().mass;
         assert_eq!(mass, number(&l["mass"]), "the generator's mass of {m}_{i}");
     }
+    // The coefficients of the records with mixing.
+    let mixing = r.inputs.get("mixing_temperature").map(|_| {
+        let rows = |name: &str| -> Vec<f64> {
+            lines
+                .iter()
+                .flat_map(|l| l[name].as_array().unwrap().iter().map(number))
+                .collect()
+        };
+        let nodes = r.input_f64s("mixing_temperature");
+        LineMixing::new(nodes, rows("mixing_y"), rows("mixing_g")).unwrap()
+    });
     let list = LineList::from_columns(LineColumns {
         molecule: ids("molecule"),
         isotopologue: ids("isotopologue"),
@@ -93,6 +106,7 @@ fn setup(r: &Record) -> (LineList, RecordPartition, Vec<f64>, Condition) {
         n_self: Some(optional("n_self")),
         delta_self: Some(optional("delta_self")),
         deltap_air: Some(column("deltap_air")),
+        mixing,
     })
     .unwrap();
     let temperature = r.input_f64("temperature");
@@ -388,4 +402,123 @@ fn fast_line_derivatives_meet_the_kernel_bound() {
         w.error, w.at, w.unfloored, w.unfloored_at
     );
     assert!(w.error <= 1e-5, "{:e} at {}", w.error, w.at);
+}
+
+/// The largest errors of `tier` with line mixing: of the values, relative to their scale
+/// Σ A (|r| K + |m| |w|), and of the state and line-field derivatives, by the metric of
+/// [`worst_derivative_error`]. The generator evaluates Re[∂(A (r − i m)) w + A (r − i m) w′ ∂z],
+/// not the engine's combination of K, L, K_x and K_y.
+fn worst_mixing_errors(tier: Tier) -> [Worst; 2] {
+    let records = load("cross_section_mixing.jsonl");
+    assert_eq!(records.len(), 6);
+    let mut worst = [Worst::default(), Worst::default()];
+    let mut fields_seen = 0;
+    for r in &records {
+        let (list, partition, grid, condition) = setup(r);
+        let nu = list.column(LineField::Nu).unwrap();
+        // The generator numbers the lines in its own order; the list sorts them by ν₀.
+        let index: Vec<usize> = r.inputs["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| nu.iter().position(|&v| v == number(&l["nu"])).unwrap())
+            .collect();
+        let fields: Vec<(String, LineParam)> = (0..index.len())
+            .flat_map(|k| LineField::ALL.map(|f| (k, f)))
+            .map(|(k, f)| {
+                let name = format!("{}[{k}]", f.name());
+                (name, LineParam::single(index[k], f))
+            })
+            .filter(|(name, _)| r.outputs.contains_key(&format!("d_{name}")))
+            .collect();
+        fields_seen += fields.len();
+        let params: Vec<LineParam> = fields.iter().map(|f| f.1.clone()).collect();
+        let options = Options::default()
+            .with_tier(tier)
+            .with_cutoff(r.input_f64("cutoff"));
+        let lbl = LineByLine::new(&list, partition, options).unwrap();
+        let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
+        let n = grid.len();
+        let (mut sigma, mut out, mut jac) = (vec![0.0; n], vec![0.0; n], vec![0.0; 3 * n]);
+        let mut line_jac = vec![0.0; layout.values_len(1).unwrap()];
+        lbl.cross_section(&grid, &[condition], &mut sigma, None)
+            .unwrap();
+        lbl.cross_section_jacobian(
+            &grid,
+            &[condition],
+            Derivatives::new(&STATES, &params),
+            &mut out,
+            &mut jac,
+            &mut line_jac,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out, sigma, "{}: the values of the two paths", r.case);
+        let mut rows = vec![("values".to_owned(), sigma)];
+        rows.extend(
+            NAMES
+                .iter()
+                .zip(jac.chunks(n))
+                .map(|(name, row)| (format!("d_{name}"), row.to_vec())),
+        );
+        for (j, (name, _)) in fields.iter().enumerate() {
+            let mut row = vec![0.0; n];
+            let mut values = line_jac[layout.value_range(j, 0)].iter();
+            for segment in layout.segments(j) {
+                for v in &mut row[segment.clone()] {
+                    *v = *values.next().unwrap();
+                }
+            }
+            rows.push((format!("d_{name}"), row));
+        }
+        assert_eq!(2 * rows.len(), r.outputs.len(), "{}: every output", r.case);
+        for (name, row) in &rows {
+            let reference = r.output(name);
+            let scale = r.output(&format!("scale_{}", name.trim_start_matches("d_")));
+            let largest = scale.hi.iter().fold(0.0f64, |m, &v| m.max(v));
+            let derivative = name != "values";
+            let floor = if derivative { 1e-3 * largest } else { 0.0 };
+            for i in 0..n {
+                if scale.hi[i] == 0.0 {
+                    assert_eq!(row[i], 0.0, "{}: {name}[{i}]", r.case);
+                    continue;
+                }
+                let err = ((row[i] - reference.hi[i]) - reference.lo[i]).abs();
+                let error = err / scale.hi[i].max(floor);
+                let error = if error.is_nan() { f64::INFINITY } else { error };
+                let w = &mut worst[usize::from(derivative)];
+                if error > w.error {
+                    (w.error, w.at) = (error, format!("{}, {name}, ν = {}", r.case, grid[i]));
+                }
+            }
+        }
+    }
+    assert_eq!(fields_seen, 40);
+    for (what, w) in ["values", "derivatives"].iter().zip(&worst) {
+        eprintln!(
+            "{tier:?} {what} with mixing vs Arb: worst {:e} at {}",
+            w.error, w.at
+        );
+    }
+    worst
+}
+
+/// The Accurate tier with mixing: the bounds without it (2e-13 for the values, 5e-14 for the
+/// derivatives).
+#[test]
+fn accurate_values_and_derivatives_with_mixing_match_arb() {
+    let [values, derivatives] = worst_mixing_errors(Tier::Accurate);
+    assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
+}
+
+/// The Fast tier with mixing: its kernel's bounds, 1e-6 for the values (K relative to K, Im w
+/// relative to |w|) and 1e-5 for the derivatives.
+#[test]
+fn fast_values_and_derivatives_with_mixing_meet_the_kernel_bounds() {
+    let [values, derivatives] = worst_mixing_errors(Tier::Fast);
+    assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);
 }

@@ -21,7 +21,7 @@ pub use params::{LineJacobianLayout, LineParam};
 pub use tile::TILE;
 
 use crate::faddeeva::Tier;
-use crate::lines::{self, LineField, LineList};
+use crate::lines::{self, LineField, LineList, LineMixing};
 use crate::partition::PartitionFunction;
 use crate::state::{LineConstants, LineParameters, PartitionRatio, T_REF};
 use crate::{Error, Result};
@@ -47,6 +47,9 @@ pub struct Options {
     /// `None` (no culling). sasktran2's `cull_factor` f selects the same lines with
     /// s = f · k_B · 10⁻⁷ · 296 / max p_self (k_B in J/K, p_self in Pa).
     pub cull_below: Option<f64>,
+    /// Whether the line-mixing coefficients of the list ([`LineList::mixing`]) are used.
+    /// Default `true`; it changes nothing for a list without them.
+    pub line_mixing: bool,
 }
 
 impl Default for Options {
@@ -55,6 +58,7 @@ impl Default for Options {
             tier: Tier::Fast,
             cutoff: 25.0,
             cull_below: None,
+            line_mixing: true,
         }
     }
 }
@@ -77,6 +81,12 @@ impl Options {
     /// `Some`; checked by [`LineByLine::new`]).
     pub fn with_cull_below(mut self, cull_below: Option<f64>) -> Options {
         self.cull_below = cull_below;
+        self
+    }
+
+    /// These options with (`true`) or without (`false`) the list's line mixing.
+    pub fn with_line_mixing(mut self, line_mixing: bool) -> Options {
+        self.line_mixing = line_mixing;
         self
     }
 
@@ -179,6 +189,8 @@ struct EngineLine {
     constants: LineConstants<f64>,
     /// Index into `LineByLine::species`.
     species: usize,
+    /// The line's row of `LineByLine::mixing`, if it has mixing.
+    mixing: Option<usize>,
 }
 
 /// A line-by-line cross-section calculator: a line list prepared for repeated evaluation.
@@ -193,6 +205,9 @@ pub struct LineByLine {
     /// The line centres ν₀ of `lines`, sorted (for the binary searches).
     nu: Vec<f64>,
     lines: Vec<EngineLine>,
+    /// The mixing coefficients of the lines that have any (and are used), if there are such
+    /// lines.
+    mixing: Option<LineMixing>,
     /// The index of each of `lines` in the list it came from (increasing).
     list_index: Vec<usize>,
     /// The length of that list, before culling.
@@ -284,6 +299,8 @@ impl LineByLine {
         let mut kept = Vec::new();
         let mut nu = Vec::new();
         let mut list_index = Vec::new();
+        let mixing = lines.mixing().filter(|_| options.line_mixing);
+        let mut mixed = Vec::new();
         for i in 0..lines.len() {
             if options
                 .cull_below
@@ -309,6 +326,10 @@ impl LineByLine {
                 params,
                 constants: LineConstants::new(&params, masses[s]),
                 species: s,
+                mixing: mixing.filter(|m| m.is_mixed(i)).map(|_| {
+                    mixed.push(i);
+                    mixed.len() - 1
+                }),
             });
         }
         Ok(LineByLine {
@@ -317,6 +338,7 @@ impl LineByLine {
             species,
             nu,
             lines: kept,
+            mixing: mixing.filter(|_| !mixed.is_empty()).map(|m| m.take(&mixed)),
             list_index,
             list_len: lines.len(),
             tile: None,
@@ -732,6 +754,7 @@ mod tests {
                     .collect(),
             ),
             deltap_air: Some((0..n).map(|k| pick(k, &[0.0, 1e-5])).collect()),
+            mixing: None,
         })
         .unwrap()
     }

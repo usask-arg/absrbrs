@@ -234,19 +234,21 @@ impl PyLineByLine {
     /// Prepares `lines` with the options and the user partition tables `partition` (TIPS-2021
     /// for the isotopologues without one).
     #[new]
-    #[pyo3(signature = (lines, tier, cutoff, cull_below, partition))]
+    #[pyo3(signature = (lines, tier, cutoff, cull_below, line_mixing, partition))]
     fn new(
         py: Python<'_>,
         lines: &Bound<'_, PyLineList>,
         tier: &str,
         cutoff: f64,
         cull_below: Option<f64>,
+        line_mixing: bool,
         partition: Vec<Table<'_>>,
     ) -> PyResult<PyLineByLine> {
         let options = Options::default()
             .with_tier(self::tier(py, tier)?)
             .with_cutoff(cutoff)
-            .with_cull_below(cull_below);
+            .with_cull_below(cull_below)
+            .with_line_mixing(line_mixing);
         let mut tables = TabulatedPartition::new();
         for (molecule, isotopologue, temperature, q) in &partition {
             let (temperature, q) = (borrow(temperature)?, borrow(q)?);

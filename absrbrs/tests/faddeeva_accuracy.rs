@@ -6,12 +6,14 @@ mod common;
 use absrbrs::faddeeva::{self, Complex64, Kernel, Tier};
 use common::load;
 
-/// The largest value and derivative errors of `tier` on the grid, with where they occur.
-fn worst(tier: Tier) -> ((f64, f64, f64), (f64, f64, f64)) {
-    let (mut value, mut derivative) = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0));
+/// The largest errors of `tier` on the grid, each with where it occurs: of K relative to K, of
+/// w′ relative to |w′|, and of Im w (the dispersion of line mixing) relative to |w|.
+fn worst(tier: Tier) -> [(f64, f64, f64); 3] {
+    let mut worst = [(0.0, 0.0, 0.0); 3];
     for r in load("faddeeva.jsonl") {
         let y = r.input_f64("y");
         let (w_re, dw_re, dw_im) = (r.output("w_re"), r.output("dw_re"), r.output("dw_im"));
+        let w_im = r.output("w_im");
         for (i, x) in r.input_f64s("x").into_iter().enumerate() {
             let (w, dw) = faddeeva::w(Complex64::new(x, y), tier);
             let k = w_re.hi[i];
@@ -22,16 +24,15 @@ fn worst(tier: Tier) -> ((f64, f64, f64), (f64, f64, f64)) {
             };
             let de = (dw.re - dw_re.hi[i]).abs().max((dw.im - dw_im.hi[i]).abs())
                 / dw_re.hi[i].hypot(dw_im.hi[i]);
-            let (ve, de) = (nan_is_infinite(ve), nan_is_infinite(de));
-            if ve > value.0 {
-                value = (ve, x, y);
-            }
-            if de > derivative.0 {
-                derivative = (de, x, y);
+            let ie = (w.im - w_im.hi[i]).abs() / k.hypot(w_im.hi[i]);
+            for (worst, e) in worst.iter_mut().zip([ve, de, ie].map(nan_is_infinite)) {
+                if e > worst.0 {
+                    *worst = (e, x, y);
+                }
             }
         }
     }
-    (value, derivative)
+    worst
 }
 
 fn nan_is_infinite(e: f64) -> f64 {
@@ -40,10 +41,17 @@ fn nan_is_infinite(e: f64) -> f64 {
 
 #[test]
 fn accurate_tier_meets_its_targets() {
-    let (v, d) = worst(Tier::Accurate);
+    let [v, d, im] = worst(Tier::Accurate);
     eprintln!(
-        "Accurate: value {:e} at ({}, {}), derivative {:e} at ({}, {})",
-        v.0, v.1, v.2, d.0, d.1, d.2
+        "Accurate: value {:e} at ({}, {}), derivative {:e} at ({}, {}), Im w {:e} at ({}, {})",
+        v.0, v.1, v.2, d.0, d.1, d.2, im.0, im.1, im.2
+    );
+    assert!(
+        im.0 <= 2e-14,
+        "Im w error {:e} at x = {}, y = {}",
+        im.0,
+        im.1,
+        im.2
     );
     assert!(
         v.0 <= 2e-14,
@@ -63,10 +71,17 @@ fn accurate_tier_meets_its_targets() {
 
 #[test]
 fn fast_tier_meets_its_targets() {
-    let (v, d) = worst(Tier::Fast);
+    let [v, d, im] = worst(Tier::Fast);
     eprintln!(
-        "Fast: value {:e} at ({}, {}), derivative {:e} at ({}, {})",
-        v.0, v.1, v.2, d.0, d.1, d.2
+        "Fast: value {:e} at ({}, {}), derivative {:e} at ({}, {}), Im w {:e} at ({}, {})",
+        v.0, v.1, v.2, d.0, d.1, d.2, im.0, im.1, im.2
+    );
+    assert!(
+        im.0 <= 1e-6,
+        "Im w error {:e} at x = {}, y = {}",
+        im.0,
+        im.1,
+        im.2
     );
     assert!(
         v.0 <= 1e-6,

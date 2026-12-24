@@ -604,8 +604,9 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`, after part 2's above:
   has them, so its last bits depend on the platform, as the Fast tier's do.
 - **§10.2, "Accurate tier ≤ 4 × Fast tier"** is no longer a target. It is met: 1.2 to 1.6 times.
 - **§9.3, abi3 wheels for Python 3.11 and later** becomes Python 3.12 and later (maintainer decision,
-  2026-12-22). sasktran2 supports Python 3.10 and 3.11 today, so it must raise its own minimum, or
-  make absrbrs optional, before it can depend on absrbrs (phase 6).
+  2026-12-22). sasktran2 supports Python 3.10 and 3.11 today. That does not matter if it depends on
+  the Rust crate, as planned (phase 6); to depend on the Python package, it would have to raise its
+  own minimum.
 
 ### Decisions
 
@@ -748,9 +749,10 @@ included.
 - **For sasktran2**, whether to report upstream (the maintainer's call): the last grid point
   (`Grid1DView::lower_bound`), the Gaussian branch that is never taken (spec Appendix A), and the
   self broadening missing from the VMR weighting function. All three go away when sasktran2 uses
-  absrbrs.
+  absrbrs. Closed on 2026-12-24: not reported (`phase-2-followups.md`, "Settled").
 - **The default for a missing δ_self** (δ_air, as sasktran2) differs from HAPI's (zero), by up to 7 %
   on the flanks of the O₂ lines at the surface. It is the largest difference between the codes, and
-  the maintainer may want to confirm it before 0.1.0.
+  the maintainer may want to confirm it before 0.1.0. Closed on 2026-12-24: δ_air stays
+  (`phase-2-followups.md`, "Settled").
 - **CO₂ cross sections on one thread** are the one case where the wheels' build is slower than
   sasktran2 (by 5 to 10 %), and only on the i9-7920X.

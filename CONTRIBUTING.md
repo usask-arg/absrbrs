@@ -57,6 +57,7 @@ project of its own that pins both codes; `docs/validation/comparison.md` present
 ```bash
 uv run --locked --directory benchmarks python -m pytest               # on made-up lines, as CI does
 uv run --locked --directory benchmarks python -m absrbrs_comparison   # accuracy; add --write for the page's tables
+uv run --locked --directory benchmarks python -m absrbrs_comparison --aer DIR   # line mixing, on your own AER files
 uv run --locked --directory benchmarks python sasktran2_speed.py      # speed, on an idle machine
 ```
 
@@ -118,7 +119,8 @@ makes its path 40 % slower or worse, up to three times, so `tools/check_vectoris
 the release build: it disassembles the engine benchmark and fails if a copy of one of the loops
 has no packed operation. The loops are functions in `absrbrs/src/profile/mod.rs`:
 `rational_values`, `rational_derivatives`, `rational_block`, `block_update`, `rational_terms`
-(the adjoint) and `rational_sums` (the adjoint on aarch64).
+(the adjoint) and `rational_sums` (the adjoint on aarch64); and in `absrbrs/src/profile/mixing.rs`,
+for lines with line mixing, `rational_w`, `mixed_values` and `mixed_terms`.
 
 They are inlined into their paths, and a loop can vectorise in one place and not in another. On
 Linux the check looks at each inlined copy, which it finds with `addr2line` in a build with line
@@ -171,7 +173,7 @@ pinned). Regenerate them with
 and commit the data together with the manifest. Never edit the data by hand. Tolerances in
 tests are never loosened without a written justification in the test.
 
-## Local HITRAN line data (opt-in)
+## Local line data (opt-in)
 
 HITRAN line data is never committed, shipped or uploaded, including in CI artifacts, so the
 tests use synthetic records. One opt-in test reads your own HAPI caches (for example
@@ -182,7 +184,16 @@ skipped records:
 ABSRBRS_HITRAN_LINES_DIR=/path/to/hitran_lines cargo test -p absrbrs --release --test local_hitran -- --nocapture
 ```
 
-Without the variable it is skipped; CI never sets it.
+The same holds for the AER line files (LBLRTM's line database), whose licence restricts their
+use: another opt-in test reads your own copy (for example the `line_files_By_Molecule` that
+sasktran2 downloads), checks every file against a count of its records and prints how many lines
+have mixing coefficients:
+
+```bash
+ABSRBRS_AER_LINES_DIR=/path/to/line_files_By_Molecule cargo test -p absrbrs --release --test local_aer -- --nocapture
+```
+
+Without the variables they are skipped; CI never sets them.
 
 ## Generated data (`tools/`)
 

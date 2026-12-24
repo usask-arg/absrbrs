@@ -4,16 +4,35 @@
 //! adjoint against the forward block, and the determinism of both.
 
 use absrbrs::faddeeva::Tier;
-use absrbrs::lines::{LineColumns, LineField, LineList};
+use absrbrs::lines::{LineColumns, LineField, LineList, LineMixing};
 use absrbrs::partition::tips2021;
 use absrbrs::{
     Condition, Derivatives, Error, LineByLine, LineJacobianLayout, LineParam, Options, State, TILE,
 };
 
+/// Mixing coefficients of `n` lines: those of the lines 0, 3, 6, … are zero (no mixing), and the
+/// others change σ by some per cent.
+fn mixing(n: usize) -> LineMixing {
+    let coefficients = |scale: [f64; 3]| {
+        let line = move |i: usize| {
+            let size = [0.0, 1.0, -0.6][i % 3] * (1.0 + 0.1 * (i % 7) as f64);
+            scale.map(|v| size * v)
+        };
+        (0..n).flat_map(line).collect()
+    };
+    let nodes = vec![200.0, 260.0, 320.0];
+    LineMixing::new(
+        nodes,
+        coefficients([0.4, 0.25, 0.3]),
+        coefficients([-0.05, 0.03, 0.08]),
+    )
+    .unwrap()
+}
+
 /// Six CO₂ (molecule 2) and H₂O (molecule 1) lines near 1000 cm⁻¹, given unsorted. Sorted by ν₀
 /// (the indices of a `LineParam`) they are 999.2, 1000.0, 1000.3, 1001.1, 1003.5 and 1012.0
 /// cm⁻¹. n_self is absent for lines 2 and 4, δ_self for lines 1, 3 and 4, and δ′_air for lines
-/// 2 and 4 (in sorted order).
+/// 2 and 4 (in sorted order). The lines given second, third, fifth and sixth have mixing.
 fn columns() -> LineColumns {
     LineColumns {
         molecule: vec![2, 2, 1, 2, 1, 2],
@@ -28,6 +47,7 @@ fn columns() -> LineColumns {
         n_self: Some(vec![0.7, f64::NAN, 0.6, f64::NAN, 0.55, 0.7]),
         delta_self: Some(vec![f64::NAN, -0.004, -0.02, f64::NAN, f64::NAN, -0.002]),
         deltap_air: Some(vec![1e-5, f64::NAN, 2e-5, f64::NAN, 0.0, -1e-5]),
+        mixing: Some(mixing(6)),
     }
 }
 
@@ -339,12 +359,22 @@ fn bits(v: &[f64]) -> Vec<u64> {
 /// An offset over several lines is the sum of their single parameters in line order, bitwise
 /// (each line's term is the same, and the sum runs in the same order); a scale is the sum of
 /// the singles weighted by the fields' values (n_self of the lines without it: their n_air),
-/// to rounding.
+/// to rounding. For the list without mixing the rounding is relative to the sizes of the
+/// singles at the point. With mixing, a single line's derivative with respect to ν₀ is a sum of
+/// more terms, and crosses zero on this grid: there the scale is at least 10⁻³ of the largest
+/// value of the row, as in the finite-difference tests.
 #[test]
 fn offsets_and_scales_are_sums_of_single_parameters() {
+    let mut unmixed = columns();
+    unmixed.mixing = None;
+    offsets_and_scales(&LineList::from_columns(unmixed).unwrap(), 0.0);
+    offsets_and_scales(&lines(), 1e-3);
+}
+
+fn offsets_and_scales(list: &LineList, floor: f64) {
     let grid = grid();
-    let lbl = calculator(Options::default());
-    let list = lines();
+    let options = Options::default().with_cutoff(CUTOFF);
+    let lbl = LineByLine::new(list, tips2021(), options).unwrap();
     for field in [
         LineField::Nu,
         LineField::NSelf,
@@ -359,6 +389,7 @@ fn offsets_and_scales_are_sums_of_single_parameters() {
             let singles: Vec<Vec<f64>> = (0..6).map(|l| dense(&layout, &line_jac, l, c)).collect();
             let offset = dense(&layout, &line_jac, 6, c);
             let scale = dense(&layout, &line_jac, 7, c);
+            let largest = scale.iter().fold(0.0f64, |m, v| m.max(v.abs()));
             for i in 0..grid.len() {
                 let sum = singles.iter().fold(0.0, |s, row| s + row[i]);
                 assert_eq!(
@@ -373,7 +404,7 @@ fn offsets_and_scales_are_sums_of_single_parameters() {
                     size += (w * row[i]).abs();
                 }
                 assert!(
-                    (scale[i] - weighted).abs() <= 1e-14 * size,
+                    (scale[i] - weighted).abs() <= 1e-14 * size.max(floor * largest),
                     "{field:?}, c = {c}, i = {i}: {} vs {weighted}",
                     scale[i]
                 );
@@ -793,6 +824,7 @@ fn many_lines() -> LineList {
                 1e-5 * (i % 3) as f64
             }
         })),
+        mixing: Some(mixing(40)),
     })
     .unwrap()
 }

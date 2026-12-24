@@ -91,9 +91,27 @@ class Lines:
     gamma_self: np.ndarray
     n_air: np.ndarray
     delta_air: np.ndarray
+    # First-order line mixing: Y (atm^-1) and G (atm^-2), one row per line and one column per
+    # node of the temperatures (K). None without mixing.
+    mixing_temperature: np.ndarray | None = None
+    mixing_y: np.ndarray | None = None
+    mixing_g: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.nu)
+
+    def mixing(self, t: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Y, G, dY/dT and dG/dT of every line at ``t``, linear between the nodes."""
+        if self.mixing_temperature is None:
+            return (np.zeros(len(self)),) * 4
+        nodes = self.mixing_temperature
+        k = int(np.clip(np.searchsorted(nodes, t, side="right") - 1, 0, len(nodes) - 2))
+        dy, dg = (
+            (column[:, k + 1] - column[:, k]) / (nodes[k + 1] - nodes[k])
+            for column in (self.mixing_y, self.mixing_g)
+        )
+        step = t - nodes[k]
+        return self.mixing_y[:, k] + step * dy, self.mixing_g[:, k] + step * dg, dy, dg
 
 
 def faddeeva(x: np.ndarray, y: float) -> tuple[np.ndarray, np.ndarray]:
@@ -127,7 +145,10 @@ def cross_section(
     partition: Partition,
     cutoff: float,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """σ (m^2/molecule) on ``grid`` for one condition, and ∂σ/∂T, ∂σ/∂p and ∂σ/∂VMR."""
+    """σ (m^2/molecule) on ``grid`` for one condition, and ∂σ/∂T, ∂σ/∂p and ∂σ/∂VMR.
+
+    A line is A Re(c w(z)), with c = 1 + p² G - i p Y (p in atm) for its mixing coefficients.
+    """
     t, p = temperature, pressure / ATM
     q_ratio, dlnq = {}, {}
     for key in {(int(m), int(i)) for m, i in zip(lines.molecule, lines.isotopologue, strict=True)}:
@@ -170,6 +191,13 @@ def cross_section(
         "pressure": lines.delta_air * air / ATM,
         "vmr": np.zeros(len(lines)) if model.self_shift else -lines.delta_air * p,
     }
+    mix_y, mix_g, dmix_y, dmix_g = lines.mixing(t)
+    mixing = 1.0 + p**2 * mix_g - 1j * p * mix_y
+    dmixing = {
+        "temperature": p**2 * dmix_g - 1j * p * dmix_y,
+        "pressure": (2.0 * p * mix_g - 1j * mix_y) / ATM,
+    }
+
     side = "right" if model.closed_right else "left"
     first = np.searchsorted(grid, nu - cutoff, side=side)
     last = np.searchsorted(grid, nu + cutoff, side=side)
@@ -182,12 +210,17 @@ def cross_section(
             continue
         xs = ((grid[window] - nu[k]) - shift[k]) / sigma_d[k]
         w, dw = faddeeva(xs, y[k])
-        a = amplitude[k]
-        sigma[window] += a * w.real
-        # K_x = Re w', K_y = -Im w'.
-        kx, ky = dw.real, -dw.imag
-        t_out = dln_a["temperature"][k] * w.real - dln_d["temperature"] * xs * kx
-        jacobian["temperature"][window] += a * (t_out + dy["temperature"][k] * ky)
-        for name in ("pressure", "vmr"):
-            jacobian[name][window] += a * (dy[name][k] * ky - dshift[name][k] / sigma_d[k] * kx)
+        a, c = amplitude[k], mixing[k]
+        sigma[window] += a * (c * w).real
+        # d(A Re(c w)) = A Re((d ln A c + dc) w + c w' dz), with dz = dx + i dy.
+        dz = {
+            "temperature": -dln_d["temperature"] * xs + 1j * dy["temperature"][k],
+            "pressure": -dshift["pressure"][k] / sigma_d[k] + 1j * dy["pressure"][k],
+            "vmr": -dshift["vmr"][k] / sigma_d[k] + 1j * dy["vmr"][k],
+        }
+        for name, out in jacobian.items():
+            dc = dmixing[name][k] if name in dmixing else 0.0
+            if name in dln_a:
+                dc = dc + dln_a[name][k] * c
+            out[window] += a * (dc * w + c * dw * dz[name]).real
     return sigma, jacobian

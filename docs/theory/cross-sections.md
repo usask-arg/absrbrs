@@ -170,6 +170,57 @@ bitwise identical for any thread count and any batch or chunk size, and does not
 where the tiles fall: summing per tile and combining the partial sums in tile order, as first
 designed, would make it depend on the tiles.
 
+## Line mixing
+
+Where the lines of a band overlap, collisions transfer absorption between them, and the band is not
+the sum of independent Voigt profiles. First-order (Rosenkranz) theory keeps the sum and gives each
+line two coefficients, Y(T) in atm⁻¹ and G(T) in atm⁻². A line that has them contributes
+
+A · [(1 + p² G) K(x, y) + p Y L(x, y)], L = Im w(x + iy), K = Re w(x + iy),
+
+with p the total pressure in atm, over the same window as any line. L is positive for x > 0, so a
+positive Y moves absorption to the high-wavenumber side. The coefficients come with the line
+list ({class}`absrbrs.LineList`: `from_aer`, or the `mixing_` arguments of `from_arrays`), and
+`line_mixing=False` ignores them. The convention is that of LBLRTM, AER's line-by-line model, and of
+sasktran2.
+
+- **Temperature.** Y and G are given at a few temperatures (200, 250, 296 and 340 K in AER's files)
+  and are linear between them. Outside, the first and last segments are extended, as in
+  LBLRTM. At a node, the temperature derivative is that of the segment above it.
+- **Negative values.** Far from the centre L falls as 1/x, more slowly than K (as 1/x²), and it has
+  the sign of x. In a real band the terms p Y L of the lines nearly cancel far away, but not
+  exactly, so σ can be slightly negative there. It is returned as it is: a clamp at zero would not match the derivatives.
+- **The window and the cull** are those of a line without mixing.
+
+**Derivatives.** Write r = 1 + p² G and m = p Y. The line has the kernel F = r K + m L in place of
+K. The Cauchy–Riemann equations (L_x = −K_y and L_y = K_x) give its derivatives without any new
+function,
+
+F_x = r K_x − m K_y, F_y = r K_y + m K_x,
+
+and so, with the coefficients a, b, c and d of the state derivatives above,
+
+∂σ/∂θ = α K + β L + (b̃ + c̃ x) K_x + (d̃ + ẽ x) K_y,
+
+| Coefficient | Value |
+|---|---|
+| α | r a_θ + A ∂r/∂θ |
+| β | m a_θ + A ∂m/∂θ |
+| b̃ | r b_θ + m d_θ |
+| c̃ | r c_θ |
+| d̃ | r d_θ − m b_θ |
+| ẽ | −m c_θ |
+
+∂r/∂θ and ∂m/∂θ are non-zero for temperature and pressure only. The derivatives with respect to the
+line parameters use the same formula with ∂r/∂θ = ∂m/∂θ = 0, and the adjoint sums g times K, L,
+K_x, x K_x, K_y and x K_y: six sums instead of four. Derivatives with respect to Y and G are
+not available.
+
+**Evaluation.** The points of a mixed line go through a buffer of 32. One loop per region evaluates
+w and w′ with the formulas of {doc}`faddeeva`, and a second loop combines them, so K is bitwise
+the kernel of a line without mixing. A line whose coefficients are all zero takes the path of
+a line without mixing, and gives the same bits.
+
 ## Work decomposition and determinism
 
 - **Construction** (`LineByLine::new`) drops the culled lines and stores, per line, its
@@ -223,8 +274,8 @@ points with dense bands at the kernels' hard spots):
 | Accurate | 7.5 × 10⁻¹⁴ | 5.3 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
 | Fast | 3.9 × 10⁻⁷ | 3.9 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
-Every line's contribution to σ is positive, so the kernel's value bound carries over to the
-sum. The derivatives are measured against the term scale
+Without mixing, every line's contribution to σ is positive, so the kernel's value bound carries over
+to the sum. The derivatives are measured against the term scale
 S_θ = Σ_lines (|a K| + (|b + c x| + |d|)·|w′(z)|) at the point (with a floor of 10⁻³ of the
 row's largest S_θ): the kernels bound the errors of K_x and K_y relative to |w′|, and the
 derivative terms can cancel (∂σ/∂T near 296 K) or vanish (K_y crosses zero), so neither
@@ -247,6 +298,16 @@ scale of each line and field:
 
 Richardson differences of every field of every line agree to 3.7 × 10⁻⁹ (target 10⁻⁸), each
 line perturbed alone so that the rounding of the stronger lines does not swamp its
-differences. The adjoint agrees with the forward derivatives in dot products,
+differences. With line mixing on four of the six lines
+(`reference/data/cross_section_mixing.jsonl`, at six conditions, two of them outside the
+coefficients' temperatures), where the terms of a value can cancel, the values are measured against
+Σ_lines A (|r| K + |m| |w|):
+
+| Tier | Values | State and line-field derivatives | Target |
+|---|---|---|---|
+| Accurate | 7.5 × 10⁻¹⁴ | 4.8 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
+| Fast | 2.0 × 10⁻⁷ | 3.8 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+
+The adjoint agrees with the forward derivatives in dot products,
 ⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 8.1 × 10⁻¹⁶ of Σ |g| times the term scale, for every state direction
 and line parameter, on both tiers (target 10⁻¹²).

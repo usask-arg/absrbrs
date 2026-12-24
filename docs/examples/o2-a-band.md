@@ -285,8 +285,8 @@ wavelength_axis(top)
 
 The strongest lines are saturated: no light passes vertically through the atmosphere at their
 centres. This is a monochromatic, vertical path; a real instrument sees a slant path through
-its instrument line shape. absrbrs computes Voigt lines only, without the line mixing and
-collision-induced absorption that matter in the A-band at retrieval accuracy.
+its instrument line shape. The lines used here have no line-mixing coefficients, and absrbrs has no
+collision-induced absorption; both effects matter in the A-band at retrieval accuracy.
 
 ## References
 

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use absrbrs::lines::{self, LineColumns, LineField};
+use absrbrs::lines::{self, LineColumns, LineField, LineMixing};
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -59,11 +59,19 @@ impl PyLineList {
         Self::wrap(py, result)
     }
 
-    /// A list from unsorted columns; the lines are sorted by wavenumber.
+    /// The lines of an AER line file, with their mixing coefficients.
+    #[staticmethod]
+    fn from_aer(py: Python<'_>, path: PathBuf) -> PyResult<PyLineList> {
+        let result = py.detach(|| absrbrs::io::read_aer(&path));
+        Self::wrap(py, result)
+    }
+
+    /// A list from unsorted columns; the lines are sorted by wavenumber. `mixing` is (nodes, Y,
+    /// G), with Y and G flat, `[line][node]`.
     #[staticmethod]
     #[pyo3(signature = (
         molecule, isotopologue, nu, s_ref, e_lower, gamma_air, gamma_self, n_air, delta_air,
-        n_self, delta_self, deltap_air
+        n_self, delta_self, deltap_air, mixing
     ))]
     #[allow(clippy::too_many_arguments)]
     fn from_columns(
@@ -80,9 +88,22 @@ impl PyLineList {
         n_self: Option<Bound<'_, PyArray1<f64>>>,
         delta_self: Option<Bound<'_, PyArray1<f64>>>,
         deltap_air: Option<Bound<'_, PyArray1<f64>>>,
+        mixing: Option<[Bound<'_, PyArray1<f64>>; 3]>,
     ) -> PyResult<PyLineList> {
         let optional = |array: Option<Bound<'_, PyArray1<f64>>>, what: &str| {
             array.map(|a| to_vec(&a, what)).transpose()
+        };
+        let mixing = match mixing {
+            None => None,
+            Some([nodes, y, g]) => {
+                let (nodes, y) = (
+                    to_vec(&nodes, "mixing_temperature")?,
+                    to_vec(&y, "mixing_y")?,
+                );
+                let g = to_vec(&g, "mixing_g")?;
+                let mixing = py.detach(|| LineMixing::new(nodes, y, g));
+                Some(mixing.map_err(|e| to_pyerr(py, e))?)
+            }
         };
         let columns = LineColumns {
             molecule: to_vec(&molecule, "molecule")?,
@@ -97,6 +118,7 @@ impl PyLineList {
             n_self: optional(n_self, "n_self")?,
             delta_self: optional(delta_self, "delta_self")?,
             deltap_air: optional(deltap_air, "deltap_air")?,
+            mixing,
         };
         let result = py.detach(|| lines::LineList::from_columns(columns));
         Self::wrap(py, result)
@@ -118,6 +140,30 @@ impl PyLineList {
         self.inner
             .column(field)
             .map(|c| Ok(copied(c, name)?.into_pyarray(py)))
+            .transpose()
+    }
+
+    /// Whether the list has mixing coefficients.
+    fn has_mixing(&self) -> bool {
+        self.inner.mixing().is_some()
+    }
+
+    /// A copy of the mixing coefficients' nodes (`"temperature"`), Y (`"y"`) or G (`"g"`; both
+    /// flat, `[line][node]`), or `None` if the list has none.
+    fn mixing<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+    ) -> PyResult<Option<Bound<'py, PyArray1<f64>>>> {
+        let part = match name {
+            "temperature" => LineMixing::temperatures,
+            "y" => LineMixing::y_values,
+            "g" => LineMixing::g_values,
+            _ => return Err(invalid(py, format!("unknown mixing column {name:?}"))),
+        };
+        self.inner
+            .mixing()
+            .map(|m| Ok(copied(part(m), name)?.into_pyarray(py)))
             .transpose()
     }
 

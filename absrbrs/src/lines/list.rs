@@ -1,5 +1,6 @@
 //! Line lists as sorted structure-of-arrays columns (spec §5.1).
 
+use super::LineMixing;
 use crate::{Error, Result};
 
 /// A per-line floating-point parameter of a spectral line.
@@ -157,6 +158,9 @@ pub struct LineColumns {
     pub delta_self: Option<Vec<f64>>,
     /// Temperature coefficients of the air shifts, cm⁻¹ atm⁻¹ K⁻¹ (default 0).
     pub deltap_air: Option<Vec<f64>>,
+    /// Line-mixing coefficients, one row per line in the order of the columns (default: no line
+    /// has mixing).
+    pub mixing: Option<LineMixing>,
 }
 
 impl PartialEq for LineColumns {
@@ -181,6 +185,7 @@ impl PartialEq for LineColumns {
             ]
             .into_iter()
             .all(|(a, b)| same_optional_values(a.as_deref(), b.as_deref()))
+            && self.mixing == other.mixing
     }
 }
 
@@ -217,6 +222,8 @@ pub struct LineList {
     isotopologue: Vec<u16>,
     /// Indexed by `LineField as usize`; the required fields are always `Some`.
     columns: [Option<Vec<f64>>; LineField::COUNT],
+    /// One row per line.
+    mixing: Option<LineMixing>,
 }
 
 impl PartialEq for LineList {
@@ -228,6 +235,7 @@ impl PartialEq for LineList {
                 .iter()
                 .zip(&other.columns)
                 .all(|(a, b)| same_optional_values(a.as_deref(), b.as_deref()))
+            && self.mixing == other.mixing
     }
 }
 
@@ -251,7 +259,7 @@ fn validate_column(field: LineField, values: &[f64], expected: usize) -> Result<
 }
 
 /// Gathers `values[i]` for each `i` in `indices`.
-fn gather<T: Copy>(values: &[T], indices: &[usize]) -> Vec<T> {
+pub(super) fn gather<T: Copy>(values: &[T], indices: &[usize]) -> Vec<T> {
     indices.iter().map(|&i| values[i]).collect()
 }
 
@@ -261,8 +269,9 @@ impl LineList {
     /// # Errors
     ///
     /// [`Error::InvalidInput`] if the columns differ in length, if a required value is not
-    /// finite, if ν₀ ≤ 0, if S_ref or a half-width is negative, or if an optional value is
-    /// infinite. The message names the column and the first offending index.
+    /// finite, if ν₀ ≤ 0, if S_ref or a half-width is negative, if an optional value is
+    /// infinite, or if the mixing coefficients are not those of as many lines. The message
+    /// names the column and the first offending index.
     pub fn from_columns(columns: LineColumns) -> Result<LineList> {
         let n = columns.nu.len();
         for (name, len) in [
@@ -288,7 +297,14 @@ impl LineList {
             n_self,
             delta_self,
             deltap_air,
+            mixing,
         } = columns;
+        if let Some(m) = mixing.as_ref().filter(|m| m.n_lines() != n) {
+            return Err(Error::InvalidInput(format!(
+                "line mixing: it has {} lines, expected {n}",
+                m.n_lines()
+            )));
+        }
         let mut storage: [Option<Vec<f64>>; LineField::COUNT] = std::array::from_fn(|_| None);
         let fields = [
             (LineField::Nu, Some(nu)),
@@ -312,6 +328,7 @@ impl LineList {
             molecule,
             isotopologue,
             columns: storage,
+            mixing,
         };
         list.sort_by_nu();
         Ok(list)
@@ -336,6 +353,7 @@ impl LineList {
             columns: std::array::from_fn(|i| {
                 self.columns[i].as_deref().map(|c| gather(c, indices))
             }),
+            mixing: self.mixing.as_ref().map(|m| m.take(indices)),
         }
     }
 
@@ -370,6 +388,11 @@ impl LineList {
     /// line. Individual NaN entries of an optional column mean "absent for this line".
     pub fn column(&self, field: LineField) -> Option<&[f64]> {
         self.columns[field as usize].as_deref()
+    }
+
+    /// The line-mixing coefficients, one row per line, or `None` if the list has none.
+    pub fn mixing(&self) -> Option<&LineMixing> {
+        self.mixing.as_ref()
     }
 
     /// The value of a field for line `i`, with the defaults of absent optional fields applied:
@@ -465,6 +488,7 @@ impl LineList {
                     self.columns[i].clone()
                 }
             }),
+            mixing: self.mixing.clone(),
         };
         if field == LineField::Nu {
             list.sort_by_nu();
@@ -586,6 +610,33 @@ mod tests {
         assert_eq!(r.isotopologue(), &[2, 1]);
         assert_eq!(r.column(LineField::NSelf).unwrap(), &[0.7, 0.6]);
         assert_eq!(r.column(LineField::SRef).unwrap(), &[2.0 * 1e-21, 1e-21]);
+    }
+
+    #[test]
+    fn mixing_follows_its_line() {
+        let mut c = columns(vec![3.0, 1.0, 2.0]);
+        let mixing = LineMixing::new(vec![250.0], vec![0.3, 0.1, 0.2], vec![3.0, 1.0, 2.0]);
+        c.mixing = Some(mixing.unwrap());
+        assert_eq!(c, c.clone());
+        let lines = LineList::from_columns(c.clone()).unwrap();
+        assert_eq!(lines.mixing().unwrap().y_values(), &[0.1, 0.2, 0.3]);
+        assert_eq!(lines.mixing().unwrap().g_values(), &[1.0, 2.0, 3.0]);
+        let s = lines.select(None, None, Some((1.5, 9.0)));
+        assert_eq!(s.mixing().unwrap().y_values(), &[0.2, 0.3]);
+        let s = lines
+            .with_column(LineField::GammaAir, vec![0.05; 3])
+            .unwrap();
+        assert_eq!(s.mixing(), lines.mixing());
+        let r = lines
+            .with_column(LineField::Nu, vec![6.0, 5.0, 4.0])
+            .unwrap();
+        assert_eq!(r.mixing().unwrap().y_values(), &[0.3, 0.2, 0.1]);
+        let mut unmixed = c.clone();
+        unmixed.mixing = None;
+        assert_ne!(lines, LineList::from_columns(unmixed).unwrap());
+        c.mixing = Some(LineMixing::new(vec![250.0], vec![0.0; 2], vec![0.0; 2]).unwrap());
+        let e = LineList::from_columns(c).unwrap_err().to_string();
+        assert!(e.contains("it has 2 lines, expected 3"), "{e}");
     }
 
     #[test]

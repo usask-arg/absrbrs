@@ -1,0 +1,17 @@
+# Line data
+
+absrbrs is MIT-licensed, but it comes without line data. You bring your own, and the terms of its
+source apply to it, not absrbrs's licence.
+
+| Source | Reader | Terms |
+|---|---|---|
+| [HITRAN](https://hitran.org) `.par` files | {meth}`absrbrs.LineList.from_hitran` | Free of charge; HITRAN asks its users to [cite it](https://hitran.org/citepolicy/). It states no licence, so don't assume that you may redistribute its records. |
+| HITRAN tables downloaded with HAPI | {meth}`absrbrs.LineList.from_hapi` | As above, and cite HAPI. |
+| [AER's line files](https://doi.org/10.5281/zenodo.3837549) (LBLRTM's), with line-mixing coefficients | {meth}`absrbrs.LineList.from_aer` | **For scientific and research purposes only.** Copies must keep AER's copyright notice and acknowledge AER. The files may not go into a proprietary or commercial product without AER's written consent. |
+| Your own arrays | {meth}`absrbrs.LineList.from_arrays` | Those of wherever they came from. |
+
+This is a summary, as of December 2026. Read the `LICENSE` file that comes with AER's files, and
+HITRAN's website, before you use them. The papers to cite are in {doc}`references`.
+
+The tables that absrbrs does include, the TIPS-2021 partition functions and the isotopologues' masses
+and abundances, are MIT-licensed too, and their notices are in the package.

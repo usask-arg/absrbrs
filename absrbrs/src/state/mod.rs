@@ -16,6 +16,7 @@
 #[cfg(test)]
 mod dual;
 mod jacobian;
+mod mixing;
 mod real;
 
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub(crate) use jacobian::line_shape_line_jacobian;
 pub(crate) use jacobian::{
     PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
 };
+pub(crate) use mixing::{Mixing, MixingCondition};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};
@@ -448,6 +450,7 @@ mod dual_checks {
             delta_air: vec![-0.001, -0.002],
             deltap_air: Some(vec![f64::NAN, 2e-5]),
             delta_self: None,
+            mixing: None,
         })
         .unwrap();
         let a = LineParameters::from_list(&list, 0);

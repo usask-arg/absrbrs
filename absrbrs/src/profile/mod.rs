@@ -15,6 +15,8 @@
 //! at a time, for the tests. The terms are therefore not bitwise
 //! A × `faddeeva::kernel_value` there; the kernel's accuracy bounds hold for them all the same.
 
+mod mixing;
+
 use std::marker::PhantomData;
 use std::ops::Range;
 
@@ -26,6 +28,10 @@ use crate::faddeeva::fast::Fast;
 use crate::faddeeva::rational::{Parts, Rational, scales};
 use crate::faddeeva::{FRAC_1_SQRT_PI, Kernel, Tier};
 use crate::state::LineShape;
+pub(crate) use mixing::{
+    MixedCoefficients, MixedProfile, WBlock, add_mixed_values, add_mixed_values_and_derivatives,
+    mixed_adjoint_sums,
+};
 
 /// The inputs of one line's profile at one condition.
 #[derive(Clone, Copy, Debug)]
@@ -1000,6 +1006,7 @@ fn rational_block<
     let n = grid.len().min(BLOCK);
     block.len = n;
     let grid = &grid[..n];
+    #[allow(clippy::needless_range_loop)]
     for i in 0..n {
         let x = p.x_on::<T>(grid[i]);
         let q = r.parts(x);
@@ -1020,7 +1027,7 @@ mod tests {
 
     /// A line at 1000 cm⁻¹ with σ_D = 10^`width` cm⁻¹, y = 0 or 10^`y`, a small shift, and a
     /// sorted grid of up to 400 points within ±2000 σ_D of it (every region of both tiers).
-    fn case() -> impl Strategy<Value = (LineProfile, Vec<f64>)> {
+    pub(super) fn case() -> impl Strategy<Value = (LineProfile, Vec<f64>)> {
         (
             -4.0..-1.0f64,
             prop::option::weighted(0.9, -8.0..4.0f64),

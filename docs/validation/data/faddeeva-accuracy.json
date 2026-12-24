@@ -4,6 +4,10 @@
       1750.0,
       0.0031622776601683794
     ],
+    "at_imaginary": [
+      1750.0,
+      0.0021544346900318843
+    ],
     "at_value": [
       1750.0,
       0.00031622776601683794
@@ -11,6 +15,7 @@
     "derivative_target": 1e-05,
     "exempt": 5250,
     "max_derivative_error": 4.897960786159643e-07,
+    "max_imaginary_error": 1.6326535962717324e-07,
     "max_value_error": 4.897960785604479e-07,
     "points": 351203,
     "tier": "fast",
@@ -21,6 +26,10 @@
       79.99999999999999,
       0.24999999999999997
     ],
+    "at_imaginary": [
+      299.90964560886164,
+      7.362368556873695
+    ],
     "at_value": [
       80.0,
       0.00021544346900318845
@@ -28,6 +37,7 @@
     "derivative_target": 2e-14,
     "exempt": 5250,
     "max_derivative_error": 8.607274469768615e-15,
+    "max_imaginary_error": 1.498916368889281e-15,
     "max_value_error": 8.534462601288812e-15,
     "points": 351203,
     "tier": "accurate",

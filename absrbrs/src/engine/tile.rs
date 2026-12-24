@@ -5,12 +5,15 @@
 
 use std::ops::Range;
 
-use super::{Condition, LineByLine, LineJacobianLayout, State};
+use super::{Condition, EngineLine, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
-use crate::profile::{self, Block, Coefficients, LineProfile, LineTerms, Point};
+use crate::profile::{
+    self, Block, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile, Point,
+    WBlock,
+};
 use crate::state::{
-    LineShape, PartitionRatio, StateCondition, StateJacobian, line_shape, line_shape_jacobians,
-    line_shape_state_jacobian, line_shift,
+    LineShape, Mixing, MixingCondition, PartitionRatio, StateCondition, StateJacobian, line_shape,
+    line_shape_jacobians, line_shape_state_jacobian, line_shift,
 };
 
 /// The largest number of grid points in a tile: each task of a call is one (condition, tile)
@@ -223,12 +226,17 @@ impl LineByLine {
         a..b.max(a)
     }
 
-    /// The line-state input of condition `c`, and its partition ratios by species.
+    /// The line-state input of condition `c`, its partition ratios by species, and its place
+    /// between the nodes of the mixing coefficients (if a line has any).
     pub(super) fn condition<'a>(
         &self,
         call: &'a Call<'_>,
         c: usize,
-    ) -> (StateCondition<f64>, &'a [PartitionRatio]) {
+    ) -> (
+        StateCondition<f64>,
+        &'a [PartitionRatio],
+        Option<MixingCondition>,
+    ) {
         let condition = call.conditions[c];
         let n = self.species.len();
         let sc = StateCondition {
@@ -236,7 +244,15 @@ impl LineByLine {
             pressure: condition.pressure,
             vmr: condition.vmr,
         };
-        (sc, &call.ratios[c * n..(c + 1) * n])
+        let mixing = self.mixing.as_ref();
+        let mc = mixing.map(|m| MixingCondition::new(m.temperatures(), &sc));
+        (sc, &call.ratios[c * n..(c + 1) * n], mc)
+    }
+
+    /// The mixing of `line` at the condition `mc` (from [`condition`](Self::condition)), or
+    /// `None` for a line without mixing.
+    pub(super) fn mixing(&self, line: &EngineLine, mc: Option<&MixingCondition>) -> Option<Mixing> {
+        Some(mc?.of(self.mixing.as_ref()?, line.mixing?))
     }
 
     /// The values task: σ at the task's grid points. Its slice of `out` is overwritten.
@@ -252,7 +268,7 @@ impl LineByLine {
             return;
         }
         let grid = &call.grid[start..start + out.len()];
-        let (sc, ratios) = self.condition(call, condition);
+        let (sc, ratios, mc) = self.condition(call, condition);
         for line in &self.lines[self.candidate_lines(grid)] {
             let window = self.window(grid, line.params.nu);
             if window.is_empty() {
@@ -261,13 +277,46 @@ impl LineByLine {
             let lq = ratios[line.species].log_q_ratio;
             let q = line_shape(&sc, &line.params, &line.constants, lq);
             let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
-            profile::add_values(
-                &grid[window.clone()],
-                &p,
-                self.options.tier,
-                &mut out[window],
-            );
+            let mixing = self.mixing(line, mc.as_ref());
+            self.add_values(&grid[window.clone()], p, mixing, &mut out[window]);
         }
+    }
+
+    /// Adds the σ of the line `p`, with its mixing if it has any, to `out`, on the points `grid`
+    /// of its window.
+    fn add_values(&self, grid: &[f64], p: LineProfile, mixing: Option<Mixing>, out: &mut [f64]) {
+        let tier = self.options.tier;
+        match mixing {
+            None => profile::add_values(grid, &p, tier, out),
+            Some(m) => profile::add_mixed_values(grid, &MixedProfile::new(p, &m), tier, out),
+        }
+    }
+
+    /// Adds the σ and the state rows of the mixed line `p`, and what `more` adds, to `out` and
+    /// `rows`, on the points `grid` of its window; `coefficients` are those of the directions
+    /// `states` without mixing.
+    #[allow(clippy::too_many_arguments)]
+    fn add_mixed<const N: usize>(
+        &self,
+        grid: &[f64],
+        p: &MixedProfile,
+        mixing: &Mixing,
+        states: &[State; N],
+        coefficients: &[Coefficients; N],
+        out: &mut [f64],
+        rows: &mut [&mut [f64]; N],
+        more: impl FnMut(usize, &WBlock),
+    ) {
+        let coefficients = std::array::from_fn(|k| {
+            let d_mixing = match states[k] {
+                State::Temperature => mixing.temperature,
+                State::Pressure => mixing.pressure,
+                State::Vmr => [0.0; 2],
+            };
+            p.coefficients(&coefficients[k], d_mixing)
+        });
+        let tier = self.options.tier;
+        profile::add_mixed_values_and_derivatives(grid, p, &coefficients, tier, out, rows, more);
     }
 
     /// The Jacobian task: σ and ∂σ/∂θ for the N directions `states` at the task's grid
@@ -293,7 +342,7 @@ impl LineByLine {
             return;
         }
         let grid = &call.grid[start..start + out.len()];
-        let (sc, ratios) = self.condition(call, condition);
+        let (sc, ratios, mc) = self.condition(call, condition);
         for line in &self.lines[self.candidate_lines(grid)] {
             let window = self.window(grid, line.params.nu);
             if window.is_empty() {
@@ -304,12 +353,27 @@ impl LineByLine {
             let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
+            let (grid, out) = (&grid[window.clone()], &mut out[window]);
+            if let Some(m) = self.mixing(line, mc.as_ref()) {
+                let p = MixedProfile::new(p, &m);
+                self.add_mixed(
+                    grid,
+                    &p,
+                    &m,
+                    states,
+                    &coefficients,
+                    out,
+                    &mut rows,
+                    |_, _| (),
+                );
+                continue;
+            }
             profile::add_values_and_derivatives(
-                &grid[window.clone()],
+                grid,
                 &p,
                 &coefficients,
                 self.options.tier,
-                &mut out[window],
+                out,
                 &mut rows,
                 (),
             );
@@ -346,12 +410,14 @@ impl LineByLine {
             return;
         }
         let grid = &call.grid[start..start + out.len()];
-        let (sc, ratios) = self.condition(call, condition);
+        let (sc, ratios, mc) = self.condition(call, condition);
         let candidates = self.candidate_lines(grid);
         let terms = &layout.terms;
         let mut t = terms.partition_point(|term| term.line < candidates.start);
         // (coefficients, slice of `lines`, offset of the window's first point in it).
         let mut targets: Vec<(Coefficients, usize, usize)> = Vec::new();
+        // The same for a line with mixing.
+        let mut mixed: Vec<(MixedCoefficients, usize, usize)> = Vec::new();
         for l in candidates {
             let line = &self.lines[l];
             let first = t;
@@ -363,17 +429,13 @@ impl LineByLine {
                 continue;
             }
             let ratio = ratios[line.species];
+            let mixing = self.mixing(line, mc.as_ref());
             if N == 0 && first == t {
                 // No state direction and no parameter term on this line: σ alone, as in
                 // `values_task` (bitwise the same σ, without the derivative triplet).
                 let q = line_shape(&sc, &line.params, &line.constants, ratio.log_q_ratio);
                 let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
-                profile::add_values(
-                    &grid[window.clone()],
-                    &p,
-                    self.options.tier,
-                    &mut out[window],
-                );
+                self.add_values(&grid[window.clone()], p, mixing, &mut out[window]);
                 continue;
             }
             targets.clear();
@@ -397,6 +459,30 @@ impl LineByLine {
             };
             let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
+            if let Some(m) = mixing {
+                let p = MixedProfile::new(p, &m);
+                mixed.clear();
+                mixed.extend(
+                    targets
+                        .iter()
+                        .map(|(c, slice, offset)| (p.coefficients(c, [0.0; 2]), *slice, *offset)),
+                );
+                self.add_mixed(
+                    &grid[window.clone()],
+                    &p,
+                    &m,
+                    states,
+                    &coefficients,
+                    &mut out[window],
+                    &mut rows,
+                    |start, block| {
+                        for (c, slice, offset) in &mixed {
+                            block.mixed_terms(c, &mut lines[*slice].values[offset + start..]);
+                        }
+                    },
+                );
+                continue;
+            }
             if targets.is_empty() {
                 // No parameter term on this line: the state path of `jacobian_task`.
                 profile::add_values_and_derivatives(

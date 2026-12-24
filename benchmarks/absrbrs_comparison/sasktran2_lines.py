@@ -11,20 +11,29 @@ from .bands import CUTOFF
 from .hitran import import_hapi
 
 
-def absorber(directory: Path, table: str, partition_function: Callable[[int, int, float], float]):
-    """The line absorber of one table: no culling, no line coupling, HAPI's molecular masses.
+def absorber(
+    directory: Path,
+    table: str,
+    partition_function: Callable[[int, int, float], float],
+    *,
+    database: str = "HITRAN",
+):
+    """The line absorber of one table: no culling, HAPI's molecular masses.
 
-    This is the private extension class: the public ``HITRANAbsorber`` finds its tables through
-    sasktran2's database directory, and can download HITRAN data there.
+    ``database`` names the kind of ``directory``: "HITRAN" for a HAPI table directory, or "AER"
+    for a directory of AER's line files, whose line mixing (sasktran2's "line coupling") is on.
+
+    This is the private extension class: the public absorbers find their tables through
+    sasktran2's database directory, and can download data there.
     """
     from sasktran2._core_rust import LineDatabaseType, PyLineAbsorber
 
     return PyLineAbsorber(
-        LineDatabaseType.HITRAN,
+        getattr(LineDatabaseType, database),
         table,
         str(directory),
         0.0,  # the culling factor
-        False,  # line coupling
+        database == "AER",  # line coupling
         partition_function,
         import_hapi().molecularMass,
         CUTOFF,

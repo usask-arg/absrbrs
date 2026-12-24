@@ -16,7 +16,10 @@
 //! - `jacobian_four_scales` (O₂ only): values, the three state derivatives and scales of S_ref,
 //!   γ_air, n_air and δ_air over every line, so that every line has four line-block terms.
 //!
-//! The O₂ list runs all 100 conditions. The CO₂ list runs every 25th level (4 conditions),
+//! The list `o2_mixing` is the O₂ list with line-mixing coefficients on every line (`values`,
+//! `jacobian` and `vjp` only): against `o2`, the cost of mixing.
+//!
+//! The O₂ lists run all 100 conditions. The CO₂ list runs every 25th level (4 conditions),
 //! because one 100-condition serial call took about 2.8 minutes for values and 6.6 minutes for
 //! the Jacobian after Task 6 of phase 1c-i (an estimate after Task 7: about 1.6 and 4.8
 //! minutes); the tasks are per condition, so the time per condition is what compares (but see
@@ -29,7 +32,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use absrbrs::faddeeva::Tier;
-use absrbrs::lines::{LineColumns, LineField, LineList};
+use absrbrs::lines::{LineColumns, LineField, LineList, LineMixing};
 use absrbrs::partition::tips2021;
 use absrbrs::{Condition, Derivatives, LineByLine, LineParam, Options, State};
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
@@ -53,7 +56,17 @@ impl Rng {
 
 /// `n` lines of (molecule, isotopologue 1) uniformly in [lo, hi), with intensities spread
 /// log-uniformly over four decades and air widths and shifts typical of the band.
-fn line_list(n: usize, molecule: u16, (lo, hi): (f64, f64), gamma: f64, seed: u64) -> LineList {
+fn line_list(n: usize, molecule: u16, band: (f64, f64), gamma: f64, seed: u64) -> LineList {
+    LineList::from_columns(line_columns(n, molecule, band, gamma, seed)).unwrap()
+}
+
+fn line_columns(
+    n: usize,
+    molecule: u16,
+    (lo, hi): (f64, f64),
+    gamma: f64,
+    seed: u64,
+) -> LineColumns {
     let mut rng = Rng(seed);
     let mut columns = LineColumns {
         molecule: vec![molecule; n],
@@ -69,6 +82,20 @@ fn line_list(n: usize, molecule: u16, (lo, hi): (f64, f64), gamma: f64, seed: u6
         columns.n_air.push(rng.uniform(0.6, 0.8));
         columns.delta_air.push(rng.uniform(-0.01, 0.0));
     }
+    columns
+}
+
+/// The columns of a line list with Y in ±0.3 atm⁻¹ and G in ±0.03 atm⁻² on every line, at the
+/// temperatures of the AER line files.
+fn with_mixing(mut columns: LineColumns, seed: u64) -> LineList {
+    let mut rng = Rng(seed);
+    let mut values = |size: f64| {
+        (0..4 * columns.nu.len())
+            .map(|_| rng.uniform(-size, size))
+            .collect()
+    };
+    let nodes = vec![200.0, 250.0, 296.0, 340.0];
+    columns.mixing = Some(LineMixing::new(nodes, values(0.3), values(0.03)).unwrap());
     LineList::from_columns(columns).unwrap()
 }
 
@@ -111,6 +138,12 @@ fn bench_engine(c: &mut Criterion) {
         (
             "o2",
             line_list(1_000, 7, o2_band, 0.045, 1),
+            o2_band,
+            profile(0.2095),
+        ),
+        (
+            "o2_mixing",
+            with_mixing(line_columns(1_000, 7, o2_band, 0.045, 1), 3),
             o2_band,
             profile(0.2095),
         ),

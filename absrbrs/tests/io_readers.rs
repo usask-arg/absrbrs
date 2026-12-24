@@ -1,10 +1,11 @@
-//! The line-file readers, on synthetic records written here (HITRAN data is never committed).
+//! The line-file readers, on synthetic records written here (HITRAN and AER data are never
+//! committed).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use absrbrs::Error;
-use absrbrs::io::{read_hapi, read_hitran_par};
+use absrbrs::io::{read_aer, read_hapi, read_hitran_par};
 use absrbrs::lines::{LineField, LineList};
 
 /// `v` with `prec` decimals right-aligned in `width` characters, dropping the leading zero when
@@ -451,6 +452,170 @@ proptest::proptest! {
         bytes.extend_from_slice(b",0.5\n");
         std::fs::write(dir.join("H.data"), &bytes).unwrap();
         let result = read_hapi(&dir, "H");
+        proptest::prop_assert!(acceptable(&result), "unexpected {result:?}");
+    }
+}
+
+/// The fields of [`good`] up to δ_air (those that an AER record shares with HITRAN's), at the
+/// wavenumber `nu`.
+fn aer_fields(nu: f64) -> String {
+    record(2, '1', nu, 3.5e-21, 0.0712, 0.095, 120.5, 0.71, -0.0045)[..67].to_owned()
+}
+
+/// A synthetic AER record: `fields`, blanks, and the flag in the last two of 100 bytes.
+fn aer(fields: &str, flag: &str) -> String {
+    format!("{fields:<98}{flag:>2}")
+}
+
+/// The second record of a line, with Y and G at each temperature.
+fn aer_mixing(pairs: [(f64, f64); 4]) -> String {
+    let mut r = String::from(" 2");
+    for (y, g) in pairs {
+        write!(r, "{:>13}{:>11}", format!("{y:.5E}"), format!("{g:.3E}")).unwrap();
+    }
+    aer(&r, "-1")
+}
+
+fn read_aer_text(dir: &Path, text: impl AsRef<[u8]>) -> absrbrs::Result<LineList> {
+    let path = dir.join("02_CO2");
+    std::fs::write(&path, text).unwrap();
+    read_aer(&path)
+}
+
+const AER_PAIRS: [(f64, f64); 4] = [
+    (-0.12345, 0.0123),
+    (0.0987, -0.0045),
+    (-1.5e-3, 0.0),
+    (2.0e-2, 6.5e-4),
+];
+
+#[test]
+fn aer_lines_have_their_mixing_coefficients() {
+    let dir = tmp("aer");
+    // The mixed line comes first in the file, but second in the list. The comments may hold
+    // any bytes and have any length.
+    let mut text = b"> a comment, \xc2\xa9 and \xff\n%\n\n".to_vec();
+    let records = [
+        aer(&aer_fields(700.0), "-1"),
+        aer_mixing(AER_PAIRS),
+        "> between two lines".to_owned(),
+        aer(&aer_fields(650.0), " 0"),
+        aer(&aer_fields(750.0), " 7"),
+        aer(&aer_fields(800.0), "  "),
+    ];
+    text.extend_from_slice(records.join("\n").as_bytes());
+    let lines = read_aer_text(&dir, &text).unwrap();
+    assert_eq!(
+        lines.column(LineField::Nu).unwrap(),
+        &[650.0, 700.0, 750.0, 800.0]
+    );
+    let first = |f| lines.column(f).unwrap()[0];
+    assert_eq!((lines.molecule()[0], lines.isotopologue()[0]), (2, 1));
+    assert_eq!(first(LineField::SRef), 3.5e-21);
+    assert_eq!(first(LineField::GammaAir), 0.0712);
+    assert_eq!(first(LineField::GammaSelf), 0.095);
+    assert_eq!(first(LineField::ELower), 120.5);
+    assert_eq!(first(LineField::NAir), 0.71);
+    assert_eq!(first(LineField::DeltaAir), -0.0045);
+    for f in [LineField::NSelf, LineField::DeltaSelf, LineField::DeltapAir] {
+        assert!(lines.column(f).is_none());
+    }
+    let mixing = lines.mixing().unwrap();
+    assert_eq!(mixing.temperatures(), &[200.0, 250.0, 296.0, 340.0]);
+    // The sign of the first Y is the first byte of its field.
+    assert_eq!(mixing.y(1), AER_PAIRS.map(|p| p.0));
+    assert_eq!(mixing.g(1), AER_PAIRS.map(|p| p.1));
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| mixing.is_mixed(i)),
+        [false, true, false, false]
+    );
+}
+
+#[test]
+fn aer_files_without_mixing_and_skipped_lines() {
+    let dir = tmp("aer-plain");
+    let plain = aer(&aer_fields(650.0), " 0");
+    let lines = read_aer_text(&dir, format!("{plain}\r\n{plain}\r\n")).unwrap();
+    assert_eq!((lines.len(), lines.mixing()), (2, None));
+    // A skipped line (S = 0) takes its coefficients with it.
+    let zero = record(2, '1', 700.0, 0.0, 0.07, 0.09, 1.0, 0.7, 0.0)[..67].to_owned();
+    let text = [aer(&zero, "-1"), aer_mixing(AER_PAIRS), plain.clone()].join("\n");
+    let lines = read_aer_text(&dir, text).unwrap();
+    assert_eq!(lines.column(LineField::Nu).unwrap(), &[650.0]);
+    assert!(!lines.mixing().unwrap().is_mixed(0));
+    // The second record of a line with the flag -3 is not one of mixing coefficients.
+    let text = [
+        aer(&aer_fields(700.0), "-3"),
+        aer(" 7 not numbers", "-3"),
+        plain,
+    ]
+    .join("\n");
+    let lines = read_aer_text(&dir, text).unwrap();
+    assert_eq!((lines.len(), lines.mixing()), (2, None));
+}
+
+#[test]
+fn aer_marks_estimated_lower_states_with_a_sign() {
+    let dir = tmp("aer-elower");
+    let with = |e| record(1, '1', 700.0, 1e-25, 0.07, 0.09, e, 0.7, 0.0)[..67].to_owned();
+    let text = [-1234.5, -1.0, 12.0]
+        .map(|e| aer(&with(e), " 0"))
+        .join("\n");
+    let lines = read_aer_text(&dir, text).unwrap();
+    assert_eq!(
+        lines.column(LineField::ELower).unwrap(),
+        &[1234.5, -1.0, 12.0]
+    );
+}
+
+#[test]
+fn malformed_aer_records_are_parse_errors_with_line_numbers() {
+    let dir = tmp("aer-bad");
+    let good = aer(&aer_fields(650.0), " 0");
+    let mixed = aer(&aer_fields(700.0), "-1");
+    let check = |lines: &[&str], line: usize, what: &str| {
+        let (n, message) = parse_error(read_aer_text(&dir, lines.join("\n")));
+        assert_eq!(n, line, "{message}");
+        assert!(message.contains(what), "{message}");
+    };
+    check(&[&good, &good[..99]], 2, "99 bytes; AER records are 100");
+    check(&[&good, &mixed], 2, "announces a second record");
+    check(&[&mixed, &good[..80]], 2, "80 bytes");
+    check(
+        &["> comment", &aer(&aer_fields(700.0), "-5"), &good],
+        2,
+        "unknown flag \"-5\"",
+    );
+    let coefficients = aer_mixing(AER_PAIRS);
+    let mut broken = coefficients.clone();
+    broken.replace_range(39..50, "        1.x");
+    check(&[&mixed, &broken], 2, "G at 250 K: cannot parse \"1.x\"");
+    // A missing second record makes the next line's first record the coefficients.
+    check(&[&good, &mixed, &good], 3, "Y at 200 K");
+    // Fortran's exponents.
+    broken.replace_range(39..50, "  1.500D-03");
+    broken.replace_range(74..87, "    2.948-111");
+    let lines = read_aer_text(&dir, [mixed, broken].join("\n")).unwrap();
+    let mixing = lines.mixing().unwrap();
+    assert_eq!((mixing.g(0)[1], mixing.y(0)[3]), (1.5e-3, 2.948e-111));
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+    /// Two records of a mixed line with bytes overwritten, then truncated.
+    #[test]
+    fn mutated_aer_records_never_panic(
+        edits in proptest::collection::vec((0usize..201, 0u8..0x80), 0..8),
+        len in 0usize..202,
+    ) {
+        let dir = tmp("aer-mutated");
+        let text = [aer(&aer_fields(700.0), "-1"), aer_mixing(AER_PAIRS)].join("\n");
+        let mut bytes = text.into_bytes();
+        for (at, byte) in edits {
+            bytes[at] = byte;
+        }
+        bytes.truncate(len);
+        let result = read_aer_text(&dir, &bytes);
         proptest::prop_assert!(acceptable(&result), "unexpected {result:?}");
     }
 }

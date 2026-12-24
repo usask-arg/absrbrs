@@ -1,11 +1,14 @@
-//! Line-file readers: HITRAN `.par` records and HAPI `.data`/`.header` caches (spec §5.6).
+//! Line-file readers: HITRAN `.par` records, HAPI `.data`/`.header` caches (spec §5.6) and AER
+//! line files.
 //!
-//! Both readers skip records with S_ref = 0 (as sasktran2 does) and records with ν₀ ≤ 0, which
+//! The readers skip records with S_ref = 0 (as sasktran2 does) and records with ν₀ ≤ 0, which
 //! a [`LineList`] cannot hold.
 
+mod aer;
 mod hapi;
 mod hitran;
 
+pub use aer::read_aer;
 pub use hapi::read_hapi;
 pub use hitran::read_hitran_par;
 
@@ -26,12 +29,14 @@ fn io_error(path: &str, e: &std::io::Error) -> Error {
     }
 }
 
-/// Reads the non-blank lines of a text file one at a time into a reused buffer.
+/// Reads the non-blank lines of a text file one at a time into a reused buffer, without its
+/// comments (if [`with_comments`](Self::with_comments) says what starts one).
 struct Lines {
     reader: BufReader<File>,
     buffer: Vec<u8>,
     line_number: usize,
     path: String,
+    comments: &'static [u8],
 }
 
 impl Lines {
@@ -43,11 +48,19 @@ impl Lines {
             buffer: Vec::with_capacity(512),
             line_number: 0,
             path: shown,
+            comments: b"",
         })
     }
 
-    /// The next non-blank line without its line ending (`\n` or `\r\n`), and its one-based
-    /// line number.
+    /// Also skips the lines that start with one of the bytes `comments`, whatever else they
+    /// hold.
+    fn with_comments(mut self, comments: &'static [u8]) -> Lines {
+        self.comments = comments;
+        self
+    }
+
+    /// The next line that is not blank and not a comment, without its line ending (`\n` or
+    /// `\r\n`), and its one-based line number.
     ///
     /// # Errors
     ///
@@ -69,7 +82,8 @@ impl Lines {
                 line = l.strip_suffix(b"\r").unwrap_or(l);
             }
             // Lines that are blank (or a lone `\r` at the end of the file) are skipped.
-            if !line.trim_ascii_end().is_empty() {
+            let comment = line.first().is_some_and(|c| self.comments.contains(c));
+            if !comment && !line.trim_ascii_end().is_empty() {
                 break line.len();
             }
         };
