@@ -1,6 +1,7 @@
-//! Pedestal subtraction through the public API: what it takes from σ, the agreement of the
-//! paths, tiles and threads, the adjoint against the forward derivatives, and its error with line
-//! mixing. (`cross_section_reference.rs` checks σ and the derivatives against Arb.)
+//! The two treatments of the line wings, pedestal subtraction and the taper, through the public
+//! API: what they do to σ, the agreement of the paths, tiles and threads, the adjoint against the
+//! forward derivatives, and their errors. (`cross_section_reference.rs` checks σ and the
+//! derivatives against Arb.)
 
 use absrbrs::faddeeva::Tier;
 use absrbrs::lines::{LineColumns, LineField, LineList, LineMixing};
@@ -34,6 +35,17 @@ fn list() -> LineList {
     LineList::from_columns(columns()).unwrap()
 }
 
+/// The same lines, two of three of them with mixing coefficients.
+fn mixed_list() -> LineList {
+    let mut columns = columns();
+    let each = |f: &dyn Fn(usize) -> f64| (0..48).map(f).collect::<Vec<f64>>();
+    let on = |i: usize| if (i / 2) % 3 == 1 { 0.0 } else { 1.0 };
+    let y = each(&|i| on(i) * (0.3 - 0.05 * (i % 11) as f64));
+    let g = each(&|i| on(i) * (-0.06 + 0.02 * (i % 7) as f64));
+    columns.mixing = Some(LineMixing::new(vec![230.0, 300.0], y, g).unwrap());
+    LineList::from_columns(columns).unwrap()
+}
+
 fn grid() -> Vec<f64> {
     (0..4001).map(|i| 1000.0 + 0.005 * f64::from(i)).collect()
 }
@@ -45,11 +57,26 @@ const CONDITIONS: [Condition; 4] = [
     Condition::new(320.0, 0.0, 0.2),
 ];
 
+fn plain(tier: Tier) -> Options {
+    Options::default().with_tier(tier).with_cutoff(10.0)
+}
+
 fn options(tier: Tier) -> Options {
-    Options::default()
-        .with_tier(tier)
-        .with_cutoff(10.0)
-        .with_subtract_pedestal(true)
+    plain(tier).with_subtract_pedestal(true)
+}
+
+/// Both treatments, and the taper with line mixing, in both tiers.
+fn cases() -> Vec<(LineList, Options)> {
+    TIERS
+        .into_iter()
+        .flat_map(|tier| {
+            [
+                (list(), options(tier)),
+                (list(), plain(tier).with_taper(true)),
+                (mixed_list(), plain(tier).with_taper(true)),
+            ]
+        })
+        .collect()
 }
 
 /// Every line in one parameter (several terms per line with the others), and single fields.
@@ -92,7 +119,11 @@ fn combined(
 }
 
 fn values(options: Options, grid: &[f64]) -> Vec<f64> {
-    let lbl = LineByLine::new(&list(), tips2021(), options).unwrap();
+    values_of(&list(), options, grid)
+}
+
+fn values_of(list: &LineList, options: Options, grid: &[f64]) -> Vec<f64> {
+    let lbl = LineByLine::new(list, tips2021(), options).unwrap();
     let mut out = vec![f64::NAN; grid.len() * CONDITIONS.len()];
     lbl.cross_section(grid, &CONDITIONS, &mut out, None)
         .unwrap();
@@ -118,7 +149,7 @@ fn the_pedestals_are_constant_between_the_window_edges() {
         .collect();
     let n = grid.len();
     for tier in TIERS {
-        let with = values(options(tier).with_subtract_pedestal(false), &grid);
+        let with = values(plain(tier), &grid);
         let less = values(options(tier), &grid);
         for (j, condition) in CONDITIONS.iter().enumerate() {
             let row = |v: &[f64]| v[j * n..(j + 1) * n].to_vec();
@@ -146,6 +177,38 @@ fn the_pedestals_are_constant_between_the_window_edges() {
     }
 }
 
+/// A tapered line is the line times (1 − u²)², with u = (ν − ν₀′)/W: with and without mixing, for
+/// any window.
+#[test]
+fn the_taper_multiplies_the_whole_profile() {
+    assert!(!Options::default().taper);
+    let grid = grid();
+    let n = grid.len();
+    for list in [list(), mixed_list()] {
+        let column = |f| list.column(f).unwrap()[11];
+        let (nu0, delta) = (column(LineField::Nu), column(LineField::DeltaAir));
+        let own = list.column(LineField::DeltaSelf).unwrap()[11];
+        for tier in TIERS {
+            let one = list.select(None, None, Some((nu0, nu0)));
+            assert_eq!(one.len(), 1);
+            let with = values_of(&one, plain(tier), &grid);
+            let tapered = values_of(&one, plain(tier).with_taper(true), &grid);
+            let unmixed = values_of(&one, plain(tier).with_line_mixing(false), &grid);
+            for (j, c) in CONDITIONS.iter().enumerate() {
+                let shift = (delta * (1.0 - c.vmr) + own * c.vmr) * c.pressure / 101_325.0;
+                for i in 0..n {
+                    let u = (grid[i] - nu0 - shift) / 10.0;
+                    let (value, alone) = (with[j * n + i], unmixed[j * n + i]);
+                    let error = (tapered[j * n + i] - value * (1.0 - u * u).powi(2)).abs();
+                    // Relative to the parts of the line, which can cancel.
+                    let size = alone + (value - alone).abs();
+                    assert!(error <= 1e-13 * size, "{tier:?}, {c:?}, ν = {}", grid[i]);
+                }
+            }
+        }
+    }
+}
+
 /// σ and the state rows are bitwise the same on every path, for any tile size and thread count
 /// and any part of the grid; so is the line block for any tile size and thread count.
 #[test]
@@ -156,10 +219,10 @@ fn paths_tiles_and_threads_agree_bitwise() {
         .num_threads(3)
         .build()
         .unwrap();
-    for tier in TIERS {
-        let lbl = LineByLine::new(&list(), tips2021(), options(tier)).unwrap();
+    for (list, options) in cases() {
+        let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
         let reference = combined(&lbl, &grid, &STATES, &params, None);
-        assert_eq!(values(options(tier), &grid), reference.0);
+        assert_eq!(values_of(&list, options, &grid), reference.0);
         for (k, &state) in STATES.iter().enumerate() {
             let (mut out, mut jac) = (vec![f64::NAN; n], vec![f64::NAN; n]);
             lbl.cross_section_state_jacobian(
@@ -189,7 +252,7 @@ fn paths_tiles_and_threads_agree_bitwise() {
                 reference
             );
         }
-        let part = values(options(tier), &grid[1234..3000]);
+        let part = values_of(&list, options, &grid[1234..3000]);
         for j in 0..CONDITIONS.len() {
             let row = &reference.0[j * grid.len()..];
             assert_eq!(part[j * 1766..(j + 1) * 1766], row[1234..3000]);
@@ -210,8 +273,8 @@ fn the_adjoint_matches_the_forward_derivatives() {
         .num_threads(3)
         .build()
         .unwrap();
-    for tier in TIERS {
-        let lbl = LineByLine::new(&list(), tips2021(), options(tier)).unwrap();
+    for (list, options) in cases() {
+        let lbl = LineByLine::new(&list, tips2021(), options).unwrap();
         let gradient = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, None).unwrap();
         let parallel = lbl.cross_section_vjp(&grid, &CONDITIONS, &g, Some(&pool));
         assert_eq!(gradient, parallel.unwrap());
@@ -229,11 +292,11 @@ fn the_adjoint_matches_the_forward_derivatives() {
                 let adjoint = gradient.state()[3 * j + k];
                 assert!(
                     (forward - adjoint).abs() <= 1e-12 * size,
-                    "{tier:?}, {state:?}, condition {j}: {forward:e} vs {adjoint:e}"
+                    "{options:?}, {state:?}, condition {j}: {forward:e} vs {adjoint:e}"
                 );
             }
         }
-        let gamma = list().column(LineField::GammaAir).unwrap().to_vec();
+        let gamma = list.column(LineField::GammaAir).unwrap().to_vec();
         let expected = [
             gradient
                 .field(LineField::GammaAir)
@@ -257,16 +320,25 @@ fn the_adjoint_matches_the_forward_derivatives() {
             }
             assert!(
                 (forward - adjoint).abs() <= 1e-12 * size,
-                "{tier:?}, parameter {k}: {forward:e} vs {adjoint:e}"
+                "{options:?}, parameter {k}: {forward:e} vs {adjoint:e}"
             );
         }
     }
 }
 
-/// With line mixing in use the option is an error; not if the mixing is off, or if the lines
-/// with coefficients are culled.
 #[test]
-fn it_is_an_error_with_line_mixing() {
+fn the_two_treatments_exclude_each_other() {
+    let both = options(Tier::Fast).with_taper(true);
+    match LineByLine::new(&list(), tips2021(), both) {
+        Err(Error::InvalidInput(message)) => assert!(message.contains("choose one"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// With line mixing in use pedestal subtraction is an error; not if the mixing is off, or if the
+/// lines with coefficients are culled.
+#[test]
+fn pedestal_subtraction_is_an_error_with_line_mixing() {
     let mut columns = columns();
     let y: Vec<f64> = (0..24).map(|i| if i == 5 { 0.2 } else { 0.0 }).collect();
     let strength = columns.s_ref[5];

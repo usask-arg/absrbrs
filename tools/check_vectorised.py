@@ -49,8 +49,9 @@ LOOPS = {
     "block_update": (ARM64 | X86_64, "multiplication"),
     "rational_sums": (ARM64, "division"),
     "rational_terms": (X86_64, "division"),
-    # The lines with mixing (absrbrs/src/profile/mixing.rs).
+    # The lines with mixing, and the taper (absrbrs/src/profile/mixing.rs).
     "rational_w": (ARM64 | X86_64, "division"),
+    "apply_taper": (ARM64 | X86_64, "multiplication"),
     "mixed_values": (ARM64 | X86_64, "multiplication"),
     "mixed_terms": (ARM64 | X86_64, "multiplication"),
 }

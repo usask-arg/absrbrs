@@ -16,7 +16,7 @@ use rayon::ThreadPool;
 use super::tile::Call;
 use super::{Condition, LineByLine, check_len, run, validate_conditions, validate_grid};
 use crate::lines::LineField;
-use crate::profile::{self, Coefficients, LineProfile, MixedProfile};
+use crate::profile::{self, Coefficients, LineProfile};
 use crate::state::line_shape_jacobians;
 use crate::{Error, Result};
 
@@ -208,8 +208,8 @@ impl LineByLine {
                 }
                 continue;
             };
-            let sums = profile::mixed_adjoint_sums(grid, g, &p, tier);
-            let mixed = MixedProfile::new(p, &m);
+            let mixed = self.mixed(p, &m);
+            let sums = profile::mixed_adjoint_sums(grid, g, &mixed, tier);
             // r and m depend on T and p only.
             let mut d_mixing = [[0.0; 2]; LineField::COUNT + 3];
             d_mixing[LineField::COUNT] = m.temperature;
