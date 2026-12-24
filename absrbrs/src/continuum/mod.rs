@@ -1,14 +1,18 @@
 //! Absorption that varies slowly with the wavenumber and does not come from a line list: the
-//! water-vapour continuum ([`WaterContinuum`]) and the collision-induced absorption by pairs of
-//! molecules ([`CollisionInducedAbsorption`]).
+//! continua of water vapour ([`WaterContinuum`]) and of carbon dioxide
+//! ([`CarbonDioxideContinuum`]), and the collision-induced absorption by pairs of molecules
+//! ([`CollisionInducedAbsorption`]).
 //!
-//! Both give cross sections per molecule of the absorber with the signatures of
-//! [`LineByLine`](crate::LineByLine), so that they can be added to those of its lines. Their data are not
-//! part of this crate; [`crate::io`] has the readers.
+//! All give cross sections per molecule of the absorber with the signatures of
+//! [`LineByLine`](crate::LineByLine), so that they can be added to those of its lines. Their data
+//! are not part of this crate; [`crate::io`] has readers.
 
+mod carbon_dioxide;
 mod collision;
+mod nodes;
 mod water;
 
+pub use carbon_dioxide::{CarbonDioxideCoefficients, CarbonDioxideContinuum};
 pub use collision::{CiaDataSet, CollisionInducedAbsorption};
 pub use water::{WaterCoefficients, WaterContinuum};
 
