@@ -1,6 +1,6 @@
-"""The water-vapour continuum and collision-induced absorption.
+"""The continua of water vapour and of carbon dioxide, and collision-induced absorption.
 
-Both vary slowly with the wavenumber, come from tables instead of a line list, and are added to
+They vary slowly with the wavenumber, come from tables instead of a line list, and are added to
 the cross sections of the lines.
 
 The sum over the lines of H2O, each cut off 25 cm^-1 from its centre, leaves out part of the
@@ -14,6 +14,14 @@ the lines go with it in this way::
     total = lines.values + continuum.cross_section(**where).values
 
 With the lines' pedestals left in, they would be counted twice.
+
+MT_CKD's continuum of CO2 goes with lines that are tapered to zero at the cutoff instead, and that
+have the line mixing of AER's line file::
+
+    co2 = absrbrs.LineList.from_aer("02_CO2")
+    lines = absrbrs.cross_section(co2, taper=True, cutoff=25.0, **where)
+    continuum = absrbrs.CarbonDioxideContinuum.from_mt_ckd("mt-ckd.nc")
+    total = lines.values + continuum.cross_section(**where).values
 
 Collision-induced absorption is that of a pair of colliding molecules, A and B, that neither
 absorbs alone. For O2 and N2, whose own lines are weak, it is nearly all of the absorption near
@@ -39,7 +47,7 @@ from typing import Protocol
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from absrbrs import _absrbrs
+from absrbrs import _absrbrs, _mt_ckd
 from absrbrs._convert import invalid_input, read_only, real, reals
 from absrbrs.engine import (
     CrossSection,
@@ -51,7 +59,7 @@ from absrbrs.engine import (
     _threads,
 )
 
-__all__ = ["CollisionInducedAbsorption", "WaterContinuum"]
+__all__ = ["CarbonDioxideContinuum", "CollisionInducedAbsorption", "WaterContinuum"]
 
 
 class _Table(Protocol):
@@ -263,6 +271,194 @@ class WaterContinuum:
         ----------
         wavenumber, temperature, pressure, vmr, derivatives, num_threads
             As for :meth:`absrbrs.LineByLine.cross_section`; ``vmr`` is that of H2O.
+
+        Returns
+        -------
+        CrossSection
+            In the shape of :meth:`absrbrs.LineByLine.cross_section`'s for the same arguments, so
+            that the values, and the derivatives, can be added.
+
+        Raises
+        ------
+        TypeError
+            If an argument has the wrong type.
+        InvalidInputError
+            As :meth:`absrbrs.LineByLine.cross_section`.
+        MemoryError
+            If the outputs cannot be allocated.
+        RuntimeError
+            If a thread pool for ``num_threads`` cannot be built.
+        """
+        conditions = _conditions(temperature, pressure, vmr)
+        return _cross_section(self._inner, wavenumber, conditions, derivatives, num_threads)
+
+
+class CarbonDioxideContinuum:
+    """The continuum of CO2 in air of a set of coefficients, in MT_CKD's form.
+
+    The cross section per CO2 molecule at the wavenumber nu is, with t = T_ref/T,
+
+    R(nu, T) C(nu) t^n(nu) t p/p_ref,
+
+    where R = nu tanh(c2 nu/(2 T)) is the radiation term, C is the coefficient at T_ref and p_ref,
+    and n is its exponent. It is proportional to the density of the air and does not depend on the
+    VMR of CO2. It is evaluated at the nodes, whose wavenumbers are uniformly spaced, and
+    interpolated between them with a cubic, as MT_CKD does; outside the nodes it is zero.
+
+    MT_CKD's is defined for lines that are tapered (``taper=True``) with ``cutoff=25.0``, the
+    default, and that have first-order line mixing, as those of AER's line file do
+    (:meth:`absrbrs.LineList.from_aer`). Added to lines that are not tapered it counts their wings
+    twice.
+
+    Build one with :meth:`from_mt_ckd` or :meth:`from_arrays`; the constructor is not public. A
+    continuum is immutable, and every array property returns a fresh read-only copy.
+    """
+
+    __slots__ = ("_inner",)
+    _inner: _absrbrs.CarbonDioxideContinuum
+
+    def __init__(self) -> None:
+        raise TypeError(
+            "use CarbonDioxideContinuum.from_mt_ckd or CarbonDioxideContinuum.from_arrays"
+        )
+
+    @classmethod
+    def _wrap(cls, inner: _absrbrs.CarbonDioxideContinuum) -> CarbonDioxideContinuum:
+        self = cls.__new__(cls)
+        self._inner = inner
+        return self
+
+    @classmethod
+    def from_mt_ckd(cls, path: str | os.PathLike[str]) -> CarbonDioxideContinuum:
+        """The CO2 continuum of MT_CKD 2.5 to 4.3, from the file ``mt-ckd.nc`` of pyLBL.
+
+        AER does not publish the coefficients of CO2 as a data file, only within the source code of
+        its models. The file is that of another project, GFDL's pyLBL
+        (``pyLBL/mt_ckd/mt-ckd.nc`` in https://github.com/GRIPS-code/pyLBL), which has them for
+        several gases; its CO2 continuum is that of AER's LBLRTM 12.17 (MT_CKD 4.3) to 1e-4.
+        absrbrs does not contain it, and absrbrs's licence does not cover it: pyLBL's is LGPL-2.1,
+        and the coefficients are AER's, which licenses its model for scientific and research
+        purposes only, and not for use in a commercial product without its written consent.
+
+        Needs netCDF4 (``pip install 'absrbrs[netcdf]'``).
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The file.
+
+        Raises
+        ------
+        ImportError
+            If netCDF4 is not installed.
+        ParseError
+            If the file is not a netCDF file, or does not have the coefficients, or they are
+            invalid.
+        OSError
+            If the file cannot be read.
+        """
+        wavenumber, coefficient, exponent = _mt_ckd.read_carbon_dioxide(path)
+        return cls.from_arrays(
+            wavenumber=wavenumber,
+            coefficient=coefficient,
+            exponent=exponent,
+            reference_temperature=_mt_ckd.REFERENCE_TEMPERATURE,
+            reference_pressure=_mt_ckd.REFERENCE_PRESSURE,
+        )
+
+    @classmethod
+    def from_arrays(
+        cls,
+        *,
+        wavenumber: ArrayLike,
+        coefficient: ArrayLike,
+        exponent: ArrayLike,
+        reference_temperature: float,
+        reference_pressure: float,
+    ) -> CarbonDioxideContinuum:
+        """A continuum with the given coefficients.
+
+        Parameters
+        ----------
+        wavenumber : array_like
+            The nodes, cm^-1: at least two, increasing in equal steps.
+        coefficient : array_like
+            C at the nodes, cm^2/(molecule cm^-1); non-negative.
+        exponent : array_like
+            n at the nodes; positive where C falls with the temperature.
+        reference_temperature, reference_pressure : float
+            T_ref (K) and p_ref (Pa) of the coefficients.
+
+        Raises
+        ------
+        TypeError
+            If an argument has the wrong type.
+        InvalidInputError
+            If a value is invalid or the columns differ in length.
+        """
+        columns = [
+            reals(name, name, values)
+            for name, values in (
+                ("wavenumber", wavenumber),
+                ("coefficient", coefficient),
+                ("exponent", exponent),
+            )
+        ]
+        return cls._wrap(
+            _absrbrs.CarbonDioxideContinuum.from_columns(
+                *columns,
+                real("reference_temperature", reference_temperature),
+                real("reference_pressure", reference_pressure),
+            )
+        )
+
+    @property
+    def wavenumber(self) -> NDArray[np.float64]:
+        """The nodes, cm^-1."""
+        return read_only(self._inner.column("wavenumber"))
+
+    @property
+    def coefficient(self) -> NDArray[np.float64]:
+        """C at the nodes, cm^2/(molecule cm^-1)."""
+        return read_only(self._inner.column("coefficient"))
+
+    @property
+    def exponent(self) -> NDArray[np.float64]:
+        """n at the nodes."""
+        return read_only(self._inner.column("exponent"))
+
+    @property
+    def reference_temperature(self) -> float:
+        """T_ref, K."""
+        return self._inner.reference()[0]
+
+    @property
+    def reference_pressure(self) -> float:
+        """p_ref, Pa."""
+        return self._inner.reference()[1]
+
+    def __repr__(self) -> str:
+        nu = self.wavenumber
+        return f"CarbonDioxideContinuum({nu.size} nodes, {nu[0]:g} to {nu[-1]:g} cm^-1)"
+
+    def cross_section(
+        self,
+        *,
+        wavenumber: ArrayLike,
+        temperature: ArrayLike,
+        pressure: ArrayLike,
+        vmr: ArrayLike,
+        derivatives: str | Sequence[str] = (),
+        num_threads: int = 1,
+    ) -> CrossSection:
+        """The continuum's cross sections, m^2 per CO2 molecule, and optionally their derivatives.
+
+        Parameters
+        ----------
+        wavenumber, temperature, pressure, vmr, derivatives, num_threads
+            As for :meth:`absrbrs.LineByLine.cross_section`. ``vmr`` is that of CO2: it takes part
+            in the shape of the result, but the values do not depend on it, and its derivative is
+            zero.
 
         Returns
         -------

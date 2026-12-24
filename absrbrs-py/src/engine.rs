@@ -226,7 +226,7 @@ impl PyLineByLine {
     /// for the isotopologues without one).
     #[new]
     #[pyo3(signature = (
-        lines, tier, cutoff, cull_below, line_mixing, subtract_pedestal, partition
+        lines, tier, cutoff, cull_below, line_mixing, subtract_pedestal, taper, partition
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -237,6 +237,7 @@ impl PyLineByLine {
         cull_below: Option<f64>,
         line_mixing: bool,
         subtract_pedestal: bool,
+        taper: bool,
         partition: Vec<Table<'_>>,
     ) -> PyResult<PyLineByLine> {
         let options = Options::default()
@@ -244,7 +245,8 @@ impl PyLineByLine {
             .with_cutoff(cutoff)
             .with_cull_below(cull_below)
             .with_line_mixing(line_mixing)
-            .with_subtract_pedestal(subtract_pedestal);
+            .with_subtract_pedestal(subtract_pedestal)
+            .with_taper(taper);
         let mut tables = TabulatedPartition::new();
         for (molecule, isotopologue, temperature, q) in &partition {
             let (temperature, q) = (borrow(temperature)?, borrow(q)?);

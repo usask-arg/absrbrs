@@ -28,6 +28,8 @@ classifiers = [
 [project.optional-dependencies]
 xarray = ["xarray>=2024.7"]
 scipy = ["scipy>=1.11"]
+# CarbonDioxideContinuum.from_mt_ckd: its file is netCDF-4 (HDF5).
+netcdf = ["netCDF4>=1.7"]
 test = ["pytest>=8", "packaging>=24"]
 docs = [
     "sphinx>=9",
@@ -56,6 +58,7 @@ dev = [
     "pre-commit>=4",
     "xarray>=2024.7",
     "scipy>=1.11",
+    "netCDF4>=1.7",
 ]
 
 [tool.uv]

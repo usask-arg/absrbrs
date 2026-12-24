@@ -25,6 +25,7 @@ fn _absrbrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(partition::tips2021, m)?)?;
     m.add_class::<engine::PyLineByLine>()?;
     m.add_class::<continuum::PyWaterContinuum>()?;
+    m.add_class::<continuum::PyCarbonDioxideContinuum>()?;
     m.add_class::<continuum::PyCollisionInducedAbsorption>()?;
     m.add("MAX_CROSS_SECTION_VALUES", engine::MAX_CROSS_SECTION_VALUES)?;
     m.add(
