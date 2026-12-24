@@ -20,8 +20,9 @@ with ν₀ the catalogue (unshifted) centre and W the cutoff (25 cm⁻¹ by defa
 the one sasktran2 and HAPI use. It does not depend on the state, so σ is a smooth function of
 T, p and VMR at every grid point, and the analytic derivatives are the limits of finite
 differences. The profile is still centred on the shifted centre ν₀′, so a shifted line sits
-slightly off-centre in its window (δ·p is about 0.01 cm⁻¹ against W = 25 cm⁻¹). There is no
-pedestal subtraction (the spec's MT-CKD option is deferred).
+slightly off-centre in its window (δ·p is about 0.01 cm⁻¹ against W = 25 cm⁻¹). A line's
+profile is not zero at the edge of its window; the option `subtract_pedestal` takes that value off
+(see "Pedestal subtraction").
 
 σ is in m²/molecule, per molecule of the species with every isotopologue at its natural
 abundance, because HITRAN intensities include the abundance.
@@ -221,6 +222,34 @@ w and w′ with the formulas of {doc}`faddeeva`, and a second loop combines them
 the kernel of a line without mixing. A line whose coefficients are all zero takes the path of
 a line without mixing, and gives the same bits.
 
+## Pedestal subtraction
+
+With `subtract_pedestal=True` a line contributes its profile less its pedestal, the value at the
+cutoff:
+
+A · [K(x, y) − K_W], K_W = K(x_W, y), x_W = W/σ_D,
+
+over the same window. It is for use with a continuum that contains the pedestals, as MT_CKD's does
+({doc}`continuum`), and is off by default. The pedestal sits at the distance W from the *shifted*
+centre, so the profile falls to zero there, and a shifted line can contribute slightly less than
+zero over the last |ν₀′ − ν₀| of its window.
+
+**Derivatives.** With the coefficients a, b, c and d of the state derivatives above, the pedestal
+adds one constant per line to ∂σ/∂θ,
+
+−(a K_W + c x_W K_x(x_W, y) + d K_y(x_W, y)).
+
+There is no term in b: a shift moves the pedestal with the line. The line-parameter
+derivatives have the same constant with their own coefficients. In the adjoint, with G₄ = Σ g over the
+window, G₀ − K_W G₄, G₂ − x_W K_x(x_W, y) G₄ and G₃ − K_y(x_W, y) G₄ replace G₀, G₂ and G₃.
+
+**Evaluation.** The constants are subtracted after a line's own loop, so without the option the results
+are bitwise what they are in a version without it. K_W comes from the tier in use.
+
+**Line mixing.** The option is an error for a list whose mixing coefficients are used: this formula does
+not say what the pedestal of L is. AER's H₂O lines have none, so the MT_CKD water continuum does not
+need it; `line_mixing=False` allows it for other lists.
+
 ## Work decomposition and determinism
 
 - **Construction** (`LineByLine::new`) drops the culled lines and stores, per line, its
@@ -307,6 +336,15 @@ coefficients' temperatures), where the terms of a value can cancel, the values a
 |---|---|---|---|
 | Accurate | 7.5 × 10⁻¹⁴ | 4.8 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
 | Fast | 2.0 × 10⁻⁷ | 3.8 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+
+With the pedestals subtracted (`reference/data/cross_section_pedestal.jsonl`, at six conditions,
+p = 0 among them), a value is measured against Σ_lines A (K + K_W), and a derivative against the
+term scale with the pedestals' terms added, the sizes before the two parts cancel:
+
+| Tier | Values | State and line-field derivatives | Target |
+|---|---|---|---|
+| Accurate | 7.5 × 10⁻¹⁴ | 4.7 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
+| Fast | 3.4 × 10⁻⁷ | 4.4 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 The adjoint agrees with the forward derivatives in dot products,
 ⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 8.1 × 10⁻¹⁶ of Σ |g| times the term scale, for every state direction

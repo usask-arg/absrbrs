@@ -45,7 +45,7 @@ impl Pedestal {
     /// ([`super::adjoint_sums`]) and the weights `g` of its window: G₀ − K_W Σ gᵢ,
     /// G₁, G₂ − x_W K_x Σ gᵢ and G₃ − K_y Σ gᵢ.
     pub(crate) fn adjoint_sums(&self, sums: [f64; 4], g: &[f64]) -> [f64; 4] {
-        let total: f64 = g.iter().sum();
+        let total = sum(g);
         let [k, x_k_x, k_y] = self.factors;
         [
             sums[0] - k * total,
@@ -54,6 +54,20 @@ impl Pedestal {
             sums[3] - k_y * total,
         ]
     }
+}
+
+/// Σ gᵢ, in eight interleaved partial sums, so that the loop vectorises: an in-order sum does not on
+/// x86-64.
+fn sum(g: &[f64]) -> f64 {
+    let blocks = g.chunks_exact(8);
+    let rest = blocks.remainder();
+    let mut lanes = [0.0; 8];
+    for block in blocks {
+        for (lane, g) in lanes.iter_mut().zip(block) {
+            *lane += g;
+        }
+    }
+    lanes.iter().chain(rest).sum()
 }
 
 /// Subtracts `constant` from every value.
@@ -122,6 +136,14 @@ mod tests {
                 }).sum();
                 prop_assert!((c.dot(&sums) - forward).abs() <= 1e-12 * (size + scale), "{:?}", tier);
             }
+        }
+    }
+
+    #[test]
+    fn sum_adds_every_value() {
+        for n in 0..=40 {
+            let g: Vec<f64> = (1..=n).map(f64::from).collect();
+            assert_eq!(sum(&g), f64::from(n * (n + 1) / 2));
         }
     }
 

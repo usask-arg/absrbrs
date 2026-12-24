@@ -193,7 +193,16 @@ have mixing coefficients:
 ABSRBRS_AER_LINES_DIR=/path/to/line_files_By_Molecule cargo test -p absrbrs --release --test local_aer -- --nocapture
 ```
 
-Without the variables they are skipped; CI never sets them.
+The coefficients of AER's MT_CKD continuum are under the same terms. Its opt-in test compares with the
+sample output in your own checkout of <https://github.com/AER-RC/MT_CKD_H2O>:
+
+```bash
+ABSRBRS_MT_CKD_DIR=/path/to/MT_CKD_H2O cargo test -p absrbrs --lib sample_output -- --nocapture
+```
+
+Without the variables they are skipped; CI never sets them. The continuum code is written from AER's user
+guide, the attributes of the data file and the papers. AER's licence covers its source code too, so
+don't port from it, nor from code that was ported from it.
 
 ## Generated data (`tools/`)
 

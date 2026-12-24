@@ -17,7 +17,8 @@
 //!   γ_air, n_air and δ_air over every line, so that every line has four line-block terms.
 //!
 //! The list `o2_mixing` is the O₂ list with line-mixing coefficients on every line (`values`,
-//! `jacobian` and `vjp` only): against `o2`, the cost of mixing.
+//! `jacobian` and `vjp` only): against `o2`, the cost of mixing. `o2_pedestal` is the O₂ list with
+//! the pedestals subtracted (the same rows).
 //!
 //! The O₂ lists run all 100 conditions. The CO₂ list runs every 25th level (4 conditions),
 //! because one 100-condition serial call took about 2.8 minutes for values and 6.6 minutes for
@@ -148,6 +149,12 @@ fn bench_engine(c: &mut Criterion) {
             profile(0.2095),
         ),
         (
+            "o2_pedestal",
+            line_list(1_000, 7, o2_band, 0.045, 1),
+            o2_band,
+            profile(0.2095),
+        ),
+        (
             "co2",
             line_list(30_000, 2, co2_band, 0.07, 2),
             co2_band,
@@ -164,8 +171,10 @@ fn bench_engine(c: &mut Criterion) {
         .measurement_time(Duration::from_secs(10));
     for (name, lines, band, conditions) in &cases {
         let grid = grid(*band);
-        let lbl =
-            LineByLine::new(lines, tips2021(), Options::default().with_tier(Tier::Fast)).unwrap();
+        let options = Options::default()
+            .with_tier(Tier::Fast)
+            .with_subtract_pedestal(*name == "o2_pedestal");
+        let lbl = LineByLine::new(lines, tips2021(), options).unwrap();
         let n = grid.len() * conditions.len();
         let (mut out, mut jac) = (vec![0.0; n], vec![0.0; 3 * n]);
         group.throughput(Throughput::Elements(n as u64));

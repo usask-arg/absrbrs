@@ -19,7 +19,7 @@ once the crate is published. Both follow the {doc}`conventions`.
 The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineByLine`,
 {class}`absrbrs.CrossSection`, {data}`absrbrs.MAX_CROSS_SECTION_VALUES`,
 {data}`absrbrs.MAX_LINE_PARAMETER_ENTRIES`, {data}`absrbrs.MAX_THREADS`,
-{class}`absrbrs.LineList`, the line-parameter constructors and
+{class}`absrbrs.LineList`, {class}`absrbrs.WaterContinuum`, the line-parameter constructors and
 classes of {mod}`absrbrs.line_derivatives` and the exceptions of {mod}`absrbrs.errors`, and
 provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
 
@@ -100,6 +100,16 @@ provides {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
    :no-members:
 
 .. autoclass:: absrbrs.LineList
+   :members:
+```
+
+## `absrbrs.WaterContinuum`
+
+```{eval-rst}
+.. automodule:: absrbrs.continuum
+   :no-members:
+
+.. autoclass:: absrbrs.WaterContinuum
    :members:
 ```
 
