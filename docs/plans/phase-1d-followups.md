@@ -749,9 +749,10 @@ included.
 - **For sasktran2**, whether to report upstream (the maintainer's call): the last grid point
   (`Grid1DView::lower_bound`), the Gaussian branch that is never taken (spec Appendix A), and the
   self broadening missing from the VMR weighting function. All three go away when sasktran2 uses
-  absrbrs.
+  absrbrs. Closed on 2026-12-24: not reported (`phase-2-followups.md`, "Settled").
 - **The default for a missing δ_self** (δ_air, as sasktran2) differs from HAPI's (zero), by up to 7 %
   on the flanks of the O₂ lines at the surface. It is the largest difference between the codes, and
-  the maintainer may want to confirm it before 0.1.0.
+  the maintainer may want to confirm it before 0.1.0. Closed on 2026-12-24: δ_air stays
+  (`phase-2-followups.md`, "Settled").
 - **CO₂ cross sections on one thread** are the one case where the wheels' build is slower than
   sasktran2 (by 5 to 10 %), and only on the i9-7920X.

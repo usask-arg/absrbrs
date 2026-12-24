@@ -60,9 +60,21 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 - **Accuracy**: `docs/theory/cross-sections.md` (Arb) and `docs/validation/comparison.md` (sasktran2 and the
   independent sum).
 
+### Settled (2026-12-24)
+
+- **The default for a missing δ_self stays δ_air** (the maintainer left the choice to the
+  implementation). HITRAN's definition of the shifted position is ν + δ p with the total pressure, and
+  it splits only the width between air and self. HAPI's zero shifts a line by δ (1 − VMR) p instead;
+  `with_column("delta_self", zeros)` still gives that. An absent δ_self takes δ_air at 296 K: δ′_air
+  stays with the air part, as before.
+- **sasktran2's problems are not reported** (maintainer decision): sasktran2 will use absrbrs, which
+  removes them. They are the three in `phase-1d-followups.md` and the AER sign below.
+- **AER's data** (maintainer decision): absrbrs stays MIT-licensed and tells its users that AER's files
+  are for research use only (`docs/line-data.md`, `README.md`, the documentation of the reader).
+
 ### Later phases
 
-- **For sasktran2**, one more finding for the maintainer to report or fix: its AER readers
+- **For sasktran2**, one more finding, which goes away when it uses absrbrs: its AER readers
   (`rust/sasktran2-rs/src/optical/line/aer_loader.rs`, `next_line[3..15]`, and
   `src/sasktran2/database/aer_line.py`) take the first field of the second record from byte 3, but it
   starts at byte 2, which holds the minus sign. Y at 200 K then has the wrong sign for every line

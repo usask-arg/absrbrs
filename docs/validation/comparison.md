@@ -59,7 +59,8 @@ Largest relative differences:
 
 - **Self shifts.** HITRAN's standard tables have no pressure shift for collisions between the
   absorbing molecules (δ_self). HAPI then uses zero, while absrbrs and sasktran2 use the shift
-  in air for the whole pressure. This is the largest difference by far where the absorber is a
+  in air for the whole pressure, as HITRAN's
+  [definition](https://hitran.org/docs/definitions-and-units/) of the shifted position does. This is the largest difference by far where the absorber is a
   large part of the air, as O₂ is: up to 7 % on the flanks of the lines. In absrbrs,
   `lines.with_column("delta_self", zeros)` gives HAPI's convention, and the "Same self shifts"
   column uses it.

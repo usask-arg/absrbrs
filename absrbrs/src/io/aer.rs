@@ -89,6 +89,10 @@ fn parse_coefficients(record: &str) -> std::result::Result<([f64; 4], [f64; 4]),
 /// - The coefficients of a line with the flag −3 scale its width instead of mixing it (one O₂
 ///   line at 10⁻⁵ cm⁻¹, for the microwave). They are ignored, and the line is an ordinary one.
 ///
+/// AER licenses these files for scientific and research purposes only, and not for use in a
+/// commercial product without its written consent: see the `LICENSE` file that comes with them.
+/// This crate's licence does not cover them.
+///
 /// # Errors
 ///
 /// - [`Error::Io`](crate::Error::Io) if the file cannot be read;

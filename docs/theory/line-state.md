@@ -100,6 +100,12 @@ Three line fields are optional: n_self, δ_self and δ′_air. A NaN in an optio
 "absent for this line". An absent n_self defaults to n_air, an absent δ_self to δ_air, and an
 absent δ′_air to 0.
 
+HITRAN's 160-character records have neither n_self nor δ_self, so these defaults matter. Both are
+HITRAN's own [definitions](https://hitran.org/docs/definitions-and-units/): it assumes n_air for a
+missing n_self, and it shifts a line by δ p with the *total* pressure p, which is what
+δ_self = δ_air gives. HAPI instead uses δ_self = 0 where a table has none
+({doc}`/validation/comparison`).
+
 **The tie rule for derivatives** (refining spec §5.3):
 
 - the derivative with respect to an absent field itself is the partial derivative taken at its

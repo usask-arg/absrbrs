@@ -25,6 +25,7 @@ validated against arbitrary-precision references.
 :caption: User guide
 
 installation
+line-data
 conventions
 ```
 

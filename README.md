@@ -19,4 +19,9 @@ Release 0.1.0 is still to come. See the
 [design specification](https://github.com/usask-arg/absrbrs/blob/main/docs/specs/2026-10-14-absrbrs-design.md)
 and [CONTRIBUTING.md](https://github.com/usask-arg/absrbrs/blob/main/CONTRIBUTING.md).
 
-License: MIT.
+## Licence and line data
+
+absrbrs is MIT-licensed. It comes without line data, and the terms of the data you use with it are its
+source's. In particular, AER's line files (read by `LineList.from_aer`) are licensed for scientific and
+research purposes only. See
+[Line data](https://usask-arg.github.io/absrbrs/line-data.html).

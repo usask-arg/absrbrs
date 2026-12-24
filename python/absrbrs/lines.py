@@ -168,6 +168,10 @@ class LineList:
         without the sign (as in LBLRTM); -1 means unknown and stays. The coefficients of a line
         with the flag -3, which scale its width, are not used.
 
+        AER licenses these files for scientific and research purposes only, and not for use in a
+        commercial product without its written consent: see the ``LICENSE`` file that comes with
+        them. absrbrs's own licence does not cover them.
+
         Parameters
         ----------
         path : str or os.PathLike
@@ -230,7 +234,8 @@ class LineList:
             Temperature exponent of the self-broadened half-width, self pressure shift
             (cm^-1 atm^-1) and temperature coefficient of the air shift (cm^-1 atm^-1 K^-1).
             ``None`` means the column is not supplied (absent for every line), and a NaN entry
-            absent for that line.
+            absent for that line. An absent n_self is n_air, an absent delta_self is delta_air
+            and an absent deltap_air is 0.
         mixing_temperature : array_like, optional
             The temperatures of the line-mixing coefficients, K: 1-D, positive and strictly
             increasing. Y and G are linear in T between them, and their first and last segments
