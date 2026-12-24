@@ -262,20 +262,20 @@ def _tables(
 
 
 def _conditions(
-    temperature: ArrayLike, pressure: ArrayLike, vmr: ArrayLike
+    temperature: ArrayLike, pressure: ArrayLike, vmr: ArrayLike, vmr_name: str = "vmr"
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The conditions broadcast together, as float64 views (nothing is copied at the
-    broadcast shape)."""
+    broadcast shape); ``vmr_name`` is what the caller calls the VMR."""
     arrays = [
         np.asarray(numeric(name, value, "iuf", "real numbers"), dtype=np.float64)
-        for name, value in (("temperature", temperature), ("pressure", pressure), ("vmr", vmr))
+        for name, value in (("temperature", temperature), ("pressure", pressure), (vmr_name, vmr))
     ]
     try:
         t, p, x = np.broadcast_arrays(*arrays)
     except ValueError:
         shapes = ", ".join(str(a.shape) for a in arrays)
         raise invalid_input(
-            f"temperature, pressure and vmr do not broadcast together (shapes {shapes})"
+            f"temperature, pressure and {vmr_name} do not broadcast together (shapes {shapes})"
         ) from None
     return t, p, x
 

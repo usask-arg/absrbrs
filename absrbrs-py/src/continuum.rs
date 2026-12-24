@@ -1,16 +1,80 @@
-//! Bindings of `absrbrs::continuum`, for `absrbrs.WaterContinuum`. As in the other modules, the
-//! arrays are 1-D and contiguous, the values are validated by the core, and every column returned
-//! is a fresh copy.
+//! Bindings of `absrbrs::continuum`, for `absrbrs.WaterContinuum` and
+//! `absrbrs.CollisionInducedAbsorption`. As in the other modules, the arrays are 1-D and contiguous,
+//! the values are validated by the core, and every column returned is a fresh copy.
 
 use std::path::PathBuf;
 
-use absrbrs::continuum::{WaterCoefficients, WaterContinuum};
-use absrbrs::io::{ForeignContinuum, read_mt_ckd_water};
+use absrbrs::continuum::{
+    CiaDataSet, CollisionInducedAbsorption, WaterCoefficients, WaterContinuum,
+};
+use absrbrs::io::{ForeignContinuum, read_hitran_cia, read_mt_ckd_water};
+use absrbrs::{Condition, State};
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::prelude::*;
+use rayon::ThreadPool;
 
 use crate::engine::{conditions, pool, state, zeros};
 use crate::errors::{Fail, borrow, copied, invalid, to_pyerr};
+
+/// σ, `[condition][point]`, and its state derivatives, `[direction][condition][point]` (both
+/// flattened).
+type Outputs<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
+/// The arguments of a `cross_section` from Python: the sorted grid, the conditions (temperature,
+/// pressure and VMR, of equal lengths), the names of the state derivatives and the number of
+/// threads. The Python layer limits the size of the outputs.
+struct Arguments<'a, 'py> {
+    wavenumber: &'a Bound<'py, PyArray1<f64>>,
+    conditions: [&'a Bound<'py, PyArray1<f64>>; 3],
+    derivatives: Vec<String>,
+    num_threads: usize,
+}
+
+impl Arguments<'_, '_> {
+    /// Runs `compute`, a `cross_section_state_jacobian` of the core, without the GIL.
+    fn run<'py>(
+        self,
+        py: Python<'py>,
+        compute: impl Fn(
+            &[f64],
+            &[Condition],
+            &[State],
+            &mut [f64],
+            &mut [f64],
+            Option<&ThreadPool>,
+        ) -> absrbrs::Result<()>
+        + Sync,
+    ) -> PyResult<Outputs<'py>> {
+        let states = self
+            .derivatives
+            .iter()
+            .map(|name| state(py, name))
+            .collect::<PyResult<Vec<_>>>()?;
+        let grid = borrow(self.wavenumber)?;
+        let [t, p, x] = self.conditions;
+        let (t, p, x) = (borrow(t)?, borrow(p)?, borrow(x)?);
+        let grid = grid.as_slice()?;
+        let conditions = conditions(py, t.as_slice()?, p.as_slice()?, x.as_slice()?)?;
+        let n = conditions.len().saturating_mul(grid.len());
+        let pool = pool(py, self.num_threads)?;
+        let result = py.detach(|| {
+            let mut out = zeros(n, "the cross sections")?;
+            let mut jac = zeros(n.saturating_mul(states.len()), "the derivatives")?;
+            compute(
+                grid,
+                &conditions,
+                &states,
+                &mut out,
+                &mut jac,
+                pool.as_deref(),
+            )
+            .map_err(Fail::Core)?;
+            Ok((out, jac))
+        });
+        let (out, jac) = result.map_err(|f: Fail| f.into_pyerr(py))?;
+        Ok((out.into_pyarray(py), jac.into_pyarray(py)))
+    }
+}
 
 /// The water-vapour continuum of a set of coefficients.
 #[pyclass(frozen, module = "absrbrs._absrbrs", name = "WaterContinuum")]
@@ -95,11 +159,9 @@ impl PyWaterContinuum {
         Ok(copied(column, name)?.into_pyarray(py))
     }
 
-    /// σ, `[condition][point]`, and its state derivatives, `[direction][condition][point]` (both
-    /// flattened), at the sorted grid `wavenumber` for the conditions. The Python layer limits
-    /// the size of the outputs.
+    /// The cross sections and derivatives at `wavenumber` for the conditions; see [`Arguments`].
     #[pyo3(signature = (wavenumber, temperature, pressure, vmr, derivatives, num_threads))]
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments)]
     fn cross_section<'py>(
         &self,
         py: Python<'py>,
@@ -109,33 +171,108 @@ impl PyWaterContinuum {
         vmr: Bound<'py, PyArray1<f64>>,
         derivatives: Vec<String>,
         num_threads: usize,
-    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
-        let states = derivatives
-            .iter()
-            .map(|name| state(py, name))
-            .collect::<PyResult<Vec<_>>>()?;
-        let grid = borrow(&wavenumber)?;
-        let (t, p, x) = (borrow(&temperature)?, borrow(&pressure)?, borrow(&vmr)?);
-        let grid = grid.as_slice()?;
-        let conditions = conditions(py, t.as_slice()?, p.as_slice()?, x.as_slice()?)?;
-        let n = conditions.len().saturating_mul(grid.len());
-        let pool = pool(py, num_threads)?;
-        let result = py.detach(|| {
-            let mut out = zeros(n, "the cross sections")?;
-            let mut jac = zeros(n.saturating_mul(states.len()), "the derivatives")?;
+    ) -> PyResult<Outputs<'py>> {
+        Arguments {
+            wavenumber: &wavenumber,
+            conditions: [&temperature, &pressure, &vmr],
+            derivatives,
+            num_threads,
+        }
+        .run(py, |grid, conditions, states, out, jac, pool| {
             self.inner
-                .cross_section_state_jacobian(
-                    grid,
-                    &conditions,
-                    &states,
-                    &mut out,
-                    &mut jac,
-                    pool.as_deref(),
-                )
-                .map_err(Fail::Core)?;
-            Ok((out, jac))
-        });
-        let (out, jac) = result.map_err(|f: Fail| f.into_pyerr(py))?;
-        Ok((out.into_pyarray(py), jac.into_pyarray(py)))
+                .cross_section_state_jacobian(grid, conditions, states, out, jac, pool)
+        })
+    }
+}
+
+/// A data set: the temperature (K), the wavenumbers and the coefficients.
+type DataSet<'py> = (f64, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+
+/// The collision-induced absorption by a pair of molecules.
+#[pyclass(
+    frozen,
+    module = "absrbrs._absrbrs",
+    name = "CollisionInducedAbsorption"
+)]
+pub struct PyCollisionInducedAbsorption {
+    inner: CollisionInducedAbsorption,
+}
+
+#[pymethods]
+impl PyCollisionInducedAbsorption {
+    /// The absorption of a HITRAN `.cia` file.
+    #[staticmethod]
+    fn from_hitran(py: Python<'_>, path: PathBuf) -> PyResult<PyCollisionInducedAbsorption> {
+        let inner = py
+            .detach(|| read_hitran_cia(&path))
+            .map_err(|e| to_pyerr(py, e))?;
+        Ok(PyCollisionInducedAbsorption { inner })
+    }
+
+    /// The absorption in the given bands.
+    #[staticmethod]
+    fn from_bands(
+        py: Python<'_>,
+        bands: Vec<Vec<DataSet<'_>>>,
+    ) -> PyResult<PyCollisionInducedAbsorption> {
+        let set = |(temperature, wavenumber, coefficient): &DataSet<'_>| {
+            Ok(CiaDataSet {
+                temperature: *temperature,
+                wavenumber: copied(borrow(wavenumber)?.as_slice()?, "wavenumber")?,
+                coefficient: copied(borrow(coefficient)?.as_slice()?, "coefficient")?,
+            })
+        };
+        let bands = bands
+            .iter()
+            .map(|band| band.iter().map(set).collect())
+            .collect::<PyResult<Vec<Vec<CiaDataSet>>>>()?;
+        let inner = py
+            .detach(|| CollisionInducedAbsorption::new(bands))
+            .map_err(|e| to_pyerr(py, e))?;
+        Ok(PyCollisionInducedAbsorption { inner })
+    }
+
+    /// The pair that the file names, or the empty string.
+    fn pair(&self) -> &str {
+        self.inner.pair()
+    }
+
+    /// Copies of the data sets of each band, by temperature.
+    fn bands<'py>(&self, py: Python<'py>) -> PyResult<Vec<Vec<DataSet<'py>>>> {
+        let set = |s: &CiaDataSet| {
+            Ok((
+                s.temperature,
+                copied(&s.wavenumber, "wavenumber")?.into_pyarray(py),
+                copied(&s.coefficient, "coefficient")?.into_pyarray(py),
+            ))
+        };
+        let band = |band: &Vec<CiaDataSet>| band.iter().map(set).collect();
+        self.inner.bands().iter().map(band).collect()
+    }
+
+    /// The cross sections and derivatives at `wavenumber` for the conditions, whose VMR is that of
+    /// the partner; see [`Arguments`].
+    #[pyo3(signature = (wavenumber, temperature, pressure, vmr, derivatives, num_threads))]
+    #[allow(clippy::too_many_arguments)]
+    fn cross_section<'py>(
+        &self,
+        py: Python<'py>,
+        wavenumber: Bound<'py, PyArray1<f64>>,
+        temperature: Bound<'py, PyArray1<f64>>,
+        pressure: Bound<'py, PyArray1<f64>>,
+        vmr: Bound<'py, PyArray1<f64>>,
+        derivatives: Vec<String>,
+        num_threads: usize,
+    ) -> PyResult<Outputs<'py>> {
+        Arguments {
+            wavenumber: &wavenumber,
+            conditions: [&temperature, &pressure, &vmr],
+            derivatives,
+            num_threads,
+        }
+        .run(py, |grid, conditions, states, out, jac, pool| {
+            self.inner
+                .cross_section_state_jacobian(grid, conditions, states, out, jac, pool)
+        })
     }
 }
