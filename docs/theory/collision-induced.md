@@ -91,7 +91,8 @@ This needs netCDF4 (`pip install 'absrbrs[netcdf]'`), and **AER's terms allow re
 
 The pairs are N₂ and O₂, each with N₂, O₂, H₂O and `air`. MT_CKD counts argon as N₂, so its dry air is 79 % N₂ and 21 % O₂,
 and the partner's VMR is that of the dry air. `N2-air` is the sum of `N2-N2` and `N2-O2` in these proportions, so
-add it to `N2-H2O` only.
+add it to `N2-H2O` only. LBLRTM counts argon as N₂ in the absorber's column too, so it multiplies these cross sections of N₂ by the number of all molecules
+but H₂O and O₂. {doc}`lblrtm` has a complete example.
 
 | Absorber | Band, cm⁻¹ | Partners | Dependence of k on T |
 |---|---|---|---|
