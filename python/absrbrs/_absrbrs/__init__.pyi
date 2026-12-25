@@ -98,6 +98,8 @@ class LineByLine:
         line_mixing: bool,
         subtract_pedestal: bool,
         taper: bool,
+        van_vleck_huber: bool,
+        self_in_air: bool,
         partition: list[tuple[int, int, NDArray[np.float64], NDArray[np.float64]]],
     ) -> LineByLine: ...
     def __len__(self) -> int: ...

@@ -23,7 +23,9 @@ differences. The profile is still centred on the shifted centre ν₀′, so a s
 slightly off-centre in its window (δ·p is about 0.01 cm⁻¹ against W = 25 cm⁻¹). A line's
 profile is not zero at the edge of its window; the option `subtract_pedestal` takes that value off
 (see "Pedestal subtraction"), and the option `taper` brings the profile to zero smoothly (see
-"Tapered lines").
+"Tapered lines"). Two more options change the shape at low wavenumbers ("The Van Vleck–Huber shape") and the
+widths of O₂ and N₂ ("The absorber's share of air"). All four are off by default, and {doc}`lblrtm` says which
+of them give the lines of LBLRTM.
 
 σ is in m²/molecule, per molecule of the species with every isotopologue at its natural
 abundance, because HITRAN intensities include the abundance.
@@ -247,9 +249,15 @@ window, G₀ − K_W G₄, G₂ − x_W K_x(x_W, y) G₄ and G₃ − K_y(x_W, y
 **Evaluation.** The constants are subtracted after a line's own loop, so without the option the results
 are bitwise what they are in a version without it. K_W comes from the tier in use.
 
-**Line mixing.** The option is an error for a list whose mixing coefficients are used: this formula does
-not say what the pedestal of L is. AER's H₂O lines have none, so the MT_CKD water continuum does not
-need it; `line_mixing=False` allows it for other lists.
+**Line mixing.** L changes its sign at the centre, so it has no pedestal in this sense: its values at the two edges are
+opposite. A mixed line contributes
+
+A · {r [K(x, y) − K_W] + m (1 − u²) L(x, y)}, u = (ν − ν₀′)/W,
+
+with r = 1 + p² G and m = p Y (above). Both parts are then zero at the cutoff. This is what LBLRTM does, found from its results
+for made-up lines and checked on AER's lines of CH₄ and O₂ ({doc}`lblrtm`). The derivatives of the first part are those above, with r A
+in place of A, and the second part's are those of a mixed line with r = 0, tapered as below but with 1 − u² for T, whose
+slope is ∂(1 − u²)/∂ν₀′ = 2u/W. The two parts are two passes over the line.
 
 ## Tapered lines
 
@@ -271,6 +279,50 @@ of the line enters by. The adjoint has one more sum, Σ g F ∂T/∂x, and T in 
 
 **Evaluation.** The loops of the lines with mixing evaluate w and w′ in blocks of 32 points; the taper is applied to
 each block before its outputs are added. A line without mixing takes the same path when it is tapered, with Y = G = 0.
+
+## The Van Vleck–Huber shape
+
+With `van_vleck_huber=True` the sum over the lines becomes
+
+σ(ν) = R(ν) Σ_lines [P(ν) + P(−ν)]/R(ν₀),  R(ν) = ν tanh(c₂ν/2T),
+
+where P is a line's profile as above, with its amplitude, mixing, pedestal or taper, and zero outside its window. R is the radiation term:
+the squared dipole moments of the transitions times R give the absorption, stimulated emission included.
+
+- **R(ν)/R(ν₀).** A line's intensity holds R at its centre, and the default, like HITRAN's definition of the cross section, keeps
+  that value over the whole line. The ratio is 1 at the catalogue ν₀. For c₂ν ≫ 2T it is ν/ν₀, and for c₂ν ≪ 2T (ν/ν₀)²:
+  25 cm⁻¹ from a line at 1000 cm⁻¹ it is 2 to 3 % from 1, and at 100 cm⁻¹ up to 60 %.
+- **P(−ν), the mirror image**, is the response at negative frequencies, which a line has too: the profile of a line at −ν₀ with the
+  shift reversed. K is even about its centre and L odd, so L is reversed. It reaches ν ≥ 0 where ν₀ + ν < W, so only lines below W have one, and at
+  ν = 0 it is as large as the line.
+
+σ is then zero at ν = 0 and grows as ν². The option needs ν ≥ 0. LBLRTM has this shape, and the continua of MT_CKD
+were fitted with it. It matters in the far infrared and the microwave, and little elsewhere: with it the total of H₂O from 10 to
+200 cm⁻¹ agrees with LBLRTM's to a median of 3 × 10⁻⁴, and without it to 7 × 10⁻³ ({doc}`continuum`).
+
+**Derivatives.** 1/R(ν₀) is a factor of A, so ∂A/∂T gets the term −A ∂ln R(ν₀)/∂T, and ∂A/∂ν₀ the term −A ∂ln R(ν₀)/∂ν₀. With h = u/sinh u and
+u = c₂ν/T, ∂ln R/∂T = −h/T and ∂ln R/∂ν = (1 + h)/ν. The image has the derivatives of a line at −ν₀ with ∂ν₀′/∂θ reversed. R(ν) multiplies
+every sum at the end, and ∂σ/∂T gets σ ∂ln R(ν)/∂T.
+
+**Evaluation.** The images are a second pass over the lines below W, after the lines themselves. The adjoint gives R(ν) g to the lines in place of g, and
+adds Σ g σ ∂ln R(ν)/∂T to the gradient with respect to T, for which it computes σ once more.
+
+## The absorber's share of air
+
+HITRAN's γ_air is the width in air, of which the absorber can be a large part: 21 % for O₂ and 79 % for N₂. The usual
+formula, γ_air (1 − VMR) p + γ_self VMR p ({doc}`line-state`), takes γ_air for collisions with everything else, so in air it
+counts the collisions of O₂ with O₂ (or N₂ with N₂) twice in part. With `self_in_air=True`, γ_air = s γ_self + (1 − s) γ_rest with the share s,
+and the width is
+
+(1 − VMR) p γ_rest + VMR p γ_self,
+
+which is γ_air p in air (VMR = s) and γ_self p in the pure gas, each with its own temperature exponent. The shift is treated in the same way. It
+is the usual formula with p_air = (1 − VMR) p/(1 − s) and p_self = p − p_air, which is negative for VMR < s. In air, the widths of O₂'s
+lines change by 0.21 (γ_self − γ_air) p. That is small, 0.4 to 0.8 % of the width on average (weighted by intensity, in AER's
+file), but shows at the lines' centres. The other molecules are not affected.
+
+**The ultraviolet lines of O₂** (above 44 000 cm⁻¹) are not for this option: their γ_air (0 in AER's file and 0.04 in HITRAN's) is
+less than 0.21 γ_self, which leaves a negative γ_rest. A call whose grid reaches a line with a negative width is an error.
 
 ## Work decomposition and determinism
 
@@ -376,6 +428,15 @@ cutoff:
 |---|---|---|---|
 | Accurate | 7.5 × 10⁻¹⁴ | 4.8 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
 | Fast | 2.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+
+In the Van Vleck–Huber shape and with the absorber's share of air (`reference/data/cross_section_van_vleck_huber.jsonl`: five lines of
+O₂, N₂ and H₂O from 0.6 to 8.5 cm⁻¹, three of them with mixing, on a grid from 0; six conditions, with the pedestals subtracted,
+with the taper and with neither). The scales are those of each form, times R(ν):
+
+| Tier | Values | State and line-field derivatives | Target |
+|---|---|---|---|
+| Accurate | 8.3 × 10⁻¹⁵ | 3.0 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
+| Fast | 3.3 × 10⁻⁷ | 1.8 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 The adjoint agrees with the forward derivatives in dot products,
 ⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 8.1 × 10⁻¹⁶ of Σ |g| times the term scale, for every state direction

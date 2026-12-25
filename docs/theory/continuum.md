@@ -22,7 +22,9 @@ where = dict(
     vmr=0.01,
     derivatives=["temperature", "vmr"],
 )
-lines = absrbrs.cross_section(h2o, subtract_pedestal=True, cutoff=25.0, **where)
+lines = absrbrs.cross_section(
+    h2o, subtract_pedestal=True, van_vleck_huber=True, cutoff=25.0, **where
+)
 continuum = absrbrs.WaterContinuum.from_mt_ckd("absco-ref_wv-mt-ckd.nc").cross_section(**where)
 
 sigma = lines.values + continuum.values
@@ -32,6 +34,9 @@ d_temperature = lines.d("temperature") + continuum.d("temperature")
 Both are in m² per molecule of H₂O. The gradient of a scalar L of σ adds in the same way: that of the
 lines comes from `LineByLine.vjp`, and the continuum's state derivatives, times ∂L/∂σ and summed over the
 grid, are its share.
+
+`van_vleck_huber=True` gives the lines the shape that they had when AER fitted the continuum ({doc}`cross-sections`, "The Van
+Vleck–Huber shape"). It matters below about 600 cm⁻¹ (see "Checks").
 
 **What it costs to forget the subtraction.** With AER's H₂O lines (v3.8.1) and MT_CKD 4.3, at 296 K and
 1 atm, leaving the pedestals in counts too much, as a share of the total σ (on a grid of 0.01 cm⁻¹):
@@ -82,30 +87,31 @@ into agreement with surface radiance measurements, presumably because it include
   part both agree to 5.2 × 10⁻⁷ for versions 4.1 to 4.3. That is the difference between c₂ = 1.4387752 cm K, which
   AER's code uses, and the exact SI value here; with AER's value the agreement is at rounding error. The check
   needs your own copy of AER's files, so it is not part of CI (`CONTRIBUTING.md`).
-- **LBLRTM's total.** Lines without their pedestals plus the continuum, against AER's LBLRTM 12.17 with MT_CKD 4.3
-  and the same lines (v3.8.1), for a VMR of 0.01, as relative differences of σ:
+- **LBLRTM's total.** Lines without their pedestals and in the Van Vleck–Huber shape plus the continuum, against AER's
+  LBLRTM 12.17 with MT_CKD 4.3 and the same lines (v3.8.1), for a VMR of 0.01, as relative differences of σ. The last column is the
+  median without `van_vleck_huber`:
 
-  | Range, cm⁻¹ | T, p | Median | 95 % | Largest | Largest, of the peak |
-  |---|---|---|---|---|---|
-  | 400–600 | 296 K, 1 atm | 1.4 × 10⁻³ | 7.2 × 10⁻³ | 6.5 × 10⁻² | 2.3 × 10⁻³ |
-  | | 250 K, 400 hPa | 1.6 × 10⁻³ | 9.3 × 10⁻³ | 1.4 × 10⁻¹ | 1.1 × 10⁻² |
-  | 800–1200 | 296 K, 1 atm | 1.3 × 10⁻⁴ | 1.1 × 10⁻³ | 1.4 × 10⁻¹ | 5.9 × 10⁻⁴ |
-  | | 250 K, 400 hPa | 5.4 × 10⁻⁵ | 4.4 × 10⁻³ | 4.9 × 10⁻² | 1.3 × 10⁻² |
-  | 1400–1700 | 296 K, 1 atm | 3.7 × 10⁻⁴ | 1.3 × 10⁻³ | 1.6 × 10⁻² | 6.3 × 10⁻⁴ |
-  | | 250 K, 400 hPa | 7.8 × 10⁻⁴ | 5.1 × 10⁻³ | 3.5 × 10⁻² | 6.9 × 10⁻³ |
-  | 2000–2600 | 296 K, 1 atm | 2.2 × 10⁻⁴ | 2.4 × 10⁻³ | 7.4 × 10⁻² | 8.0 × 10⁻⁴ |
-  | | 250 K, 400 hPa | 2.3 × 10⁻⁴ | 6.2 × 10⁻³ | 1.1 × 10⁻¹ | 2.1 × 10⁻² |
+  | Range, cm⁻¹ | T, p | Median | 95 % | Largest | Largest, of the peak | Median without |
+  |---|---|---|---|---|---|---|
+  | 10–200 | 296 K, 1 atm | 3.4 × 10⁻⁴ | 1.5 × 10⁻³ | 1.1 × 10⁻² | 5.3 × 10⁻⁴ | 7.4 × 10⁻³ |
+  | | 250 K, 400 hPa | 6.5 × 10⁻⁴ | 5.2 × 10⁻³ | 4.8 × 10⁻² | 5.1 × 10⁻³ | 8.5 × 10⁻³ |
+  | 400–600 | 296 K, 1 atm | 3.4 × 10⁻⁴ | 3.9 × 10⁻³ | 6.6 × 10⁻² | 2.4 × 10⁻³ | 1.4 × 10⁻³ |
+  | | 250 K, 400 hPa | 4.2 × 10⁻⁴ | 9.1 × 10⁻³ | 1.4 × 10⁻¹ | 1.1 × 10⁻² | 1.6 × 10⁻³ |
+  | 800–1200 | 296 K, 1 atm | 7.6 × 10⁻⁵ | 8.7 × 10⁻⁴ | 1.4 × 10⁻¹ | 5.8 × 10⁻⁴ | 1.3 × 10⁻⁴ |
+  | | 250 K, 400 hPa | 3.8 × 10⁻⁵ | 4.4 × 10⁻³ | 4.9 × 10⁻² | 1.3 × 10⁻² | 5.4 × 10⁻⁵ |
+  | 1400–1700 | 296 K, 1 atm | 3.5 × 10⁻⁴ | 1.3 × 10⁻³ | 1.6 × 10⁻² | 6.5 × 10⁻⁴ | 3.7 × 10⁻⁴ |
+  | | 250 K, 400 hPa | 5.4 × 10⁻⁴ | 5.1 × 10⁻³ | 3.5 × 10⁻² | 6.9 × 10⁻³ | 7.8 × 10⁻⁴ |
+  | 2000–2600 | 296 K, 1 atm | 2.0 × 10⁻⁴ | 2.3 × 10⁻³ | 7.4 × 10⁻² | 8.0 × 10⁻⁴ | 2.2 × 10⁻⁴ |
+  | | 250 K, 400 hPa | 2.0 × 10⁻⁴ | 6.3 × 10⁻³ | 1.1 × 10⁻¹ | 2.1 × 10⁻² | 2.3 × 10⁻⁴ |
 
-  The integrals over each range agree to 6 × 10⁻⁵.
+  The integrals over each range agree to 6 × 10⁻⁵. From 10 to 200 cm⁻¹, the largest difference without the option is 51 %.
 - With made-up coefficients: an independent evaluation of the formula at and between the nodes, finite
   differences for the derivatives, and bitwise identical results for any thread count.
 
 ## What it does not cover
 
-- **Other line treatments.** AER fits MT_CKD with its own line-by-line model, LBLRTM. LBLRTM also multiplies each
-  line by R(ν, T)/R(ν₀, T), which absrbrs, like HITRAN's definition of the line intensity, does not. The two agree
-  near a line's centre and differ in its wings, most at low wavenumbers, where ν changes most over 25 cm⁻¹. The
-  comparison with LBLRTM above includes this difference.
+- **Other line treatments.** AER fits MT_CKD with its own line-by-line model, LBLRTM, so the continuum is for lines computed as LBLRTM
+  does: with the options above. {doc}`lblrtm` has those for the other molecules.
 - **Other molecules.** The continuum of CO₂ is a separate one ({doc}`carbon-dioxide`). MT_CKD has continua of O₃, O₂ and
   N₂ too, which absrbrs does not. For O₂ and N₂ it has HITRAN's {doc}`collision-induced`. Absorption by N₂ in
   collisions with H₂O belongs there, not to this continuum.

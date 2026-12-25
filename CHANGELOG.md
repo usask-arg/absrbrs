@@ -121,6 +121,17 @@ All notable changes to absrbrs are recorded here. The format follows
   (1 − u²)², u = (ν − ν₀′)/W, in the cross sections, every derivative and the adjoint, as MT_CKD's continuum of
   CO₂ needs. Off by default; the results without it are bitwise unchanged. Arb reference values in
   `reference/data/cross_section_taper.jsonl`.
+- The lines of LBLRTM (phase 2, part 5), as options, off by default; the results without them are bitwise unchanged. The
+  documentation says which to use for each molecule and how close the results are (a median of 1 to 20 × 10⁻⁴ at 1 atm):
+  - `Options::van_vleck_huber` (`van_vleck_huber=` in Python): the Van Vleck–Huber shape, each line times R(ν)/R(ν₀) with the
+    radiation term R, and its mirror image at −ν₀.
+  - `Options::self_in_air` (`self_in_air=`): the widths and shifts of O₂ and N₂ in air count the collisions of the absorber with itself
+    once, not twice.
+  - `subtract_pedestal` for lines with mixing, which was an error: the part of a line that comes from its mixing is multiplied by 1 − u²,
+    u = (ν − ν₀′)/W.
+
+  All of them are in the cross sections, every derivative and the adjoint. Arb reference values in
+  `reference/data/cross_section_van_vleck_huber.jsonl`.
 - `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
   `line_number` `None`).
 

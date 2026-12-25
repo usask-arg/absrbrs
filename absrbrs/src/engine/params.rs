@@ -11,7 +11,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use super::{LineByLine, validate_grid};
+use super::LineByLine;
 use crate::lines::LineField;
 use crate::state::LineParameters;
 use crate::{Error, Result};
@@ -244,7 +244,7 @@ impl LineByLine {
         grid: &[f64],
         params: &[LineParam],
     ) -> Result<LineJacobianLayout> {
-        validate_grid(grid)?;
+        self.check_grid(grid)?;
         let resolved = params
             .iter()
             .enumerate()

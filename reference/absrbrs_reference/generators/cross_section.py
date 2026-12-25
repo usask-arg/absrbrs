@@ -173,11 +173,11 @@ ENTERS = {
 }
 
 
-def partition_values(temperature: float) -> list[dict]:
+def partition_values(temperature: float, isotopologues: dict = ISOTOPOLOGUES) -> list[dict]:
     """Q(296 K), Q(T) and d ln Q/dT of every isotopologue, as doubles (the records' inputs)."""
     out = []
     with ctx.workprec(PRECISION_BITS):
-        for (m, i), iso in sorted(ISOTOPOLOGUES.items()):
+        for (m, i), iso in sorted(isotopologues.items()):
             ratio = line_state.exact(temperature) / 296
             q = line_state.exact(iso["q_ref"]) * ratio ** line_state.exact(iso["n"])
             out.append(

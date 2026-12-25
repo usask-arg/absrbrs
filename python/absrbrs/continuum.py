@@ -9,17 +9,19 @@ continuum supplies it, as smooth coefficients fitted to measurements. MT_CKD, th
 is defined so that it contains the lines' pedestals (each line's value at its cutoff) too, so
 the lines go with it in this way::
 
-    lines = absrbrs.cross_section(h2o, subtract_pedestal=True, cutoff=25.0, **where)
+    mt_ckd = dict(cutoff=25.0, van_vleck_huber=True)
+    lines = absrbrs.cross_section(h2o, subtract_pedestal=True, **mt_ckd, **where)
     continuum = absrbrs.WaterContinuum.from_mt_ckd("absco-ref_wv-mt-ckd.nc")
     total = lines.values + continuum.cross_section(**where).values
 
-With the lines' pedestals left in, they would be counted twice.
+With the lines' pedestals left in, they would be counted twice. The Van Vleck-Huber shape is that of
+the lines that MT_CKD was fitted with; it matters at low wavenumbers.
 
 MT_CKD's continuum of CO2 goes with lines that are tapered to zero at the cutoff instead, and that
 have the line mixing of AER's line file::
 
     co2 = absrbrs.LineList.from_aer("02_CO2")
-    lines = absrbrs.cross_section(co2, taper=True, cutoff=25.0, **where)
+    lines = absrbrs.cross_section(co2, taper=True, **mt_ckd, **where)
     continuum = absrbrs.CarbonDioxideContinuum.from_mt_ckd("mt-ckd.nc")
     total = lines.values + continuum.cross_section(**where).values
 

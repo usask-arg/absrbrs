@@ -75,6 +75,9 @@ lines), where 1 − exp(−c₂ν₀/T) would cancel.
 
 ν₀′ = ν₀ + (δ_air + δ′_air (T − T_ref)) · p_air + δ_self · p_self.
 
+For O₂ and N₂, which are parts of air themselves, the engine's option `self_in_air` passes other values of p_air and p_self
+({doc}`cross-sections`, "The absorber's share of air"), with p_self < 0 where VMR is less than their share.
+
 **Shape quantities:**
 
 A = 10⁻⁴ S_ref f/(√π σ_D) and y = γ_L/σ_D.
@@ -83,7 +86,7 @@ The factor 10⁻⁴ converts cm² to m², and 1/(√π σ_D) normalises the Voig
 
 ### Preconditions
 
-T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1. The layer does not check them. ν₀ > 0 is enforced
+T > 0, ν₀ > 0, mass > 0 and 0 ≤ VMR ≤ 1 (but for that option). The layer does not check them. ν₀ > 0 is enforced
 by `LineList`, and the engine relies on that; the engine checks the others (the mass in
 `LineByLine::new`, T and VMR on every call). The engine computes the per-line constants
 (ν₀/c)√(2k_B/m) and expm1(−c₂ν₀/T_ref) once per line, and the shift ν₀′ − ν₀ separately, so

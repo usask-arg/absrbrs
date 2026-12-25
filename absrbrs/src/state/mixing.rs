@@ -39,6 +39,28 @@ impl Mixing {
         temperature: [0.0; 2],
         pressure: [0.0; 2],
     };
+
+    /// The part m L alone (r = 0).
+    pub(crate) fn dispersion(&self) -> Mixing {
+        Mixing {
+            r: 0.0,
+            m: self.m,
+            temperature: [0.0, self.temperature[1]],
+            pressure: [0.0, self.pressure[1]],
+        }
+    }
+
+    /// The mixing about −ν₀ of the mirror image of the line: L is odd in x, so that m changes its
+    /// sign.
+    pub(crate) fn mirrored(&self) -> Mixing {
+        let flip = |[r, m]: [f64; 2]| [r, -m];
+        Mixing {
+            r: self.r,
+            m: -self.m,
+            temperature: flip(self.temperature),
+            pressure: flip(self.pressure),
+        }
+    }
 }
 
 impl MixingCondition {

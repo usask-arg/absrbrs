@@ -17,14 +17,16 @@
 mod dual;
 mod jacobian;
 mod mixing;
+mod radiation;
 mod real;
 
 #[cfg(test)]
 pub(crate) use jacobian::line_shape_line_jacobian;
 pub(crate) use jacobian::{
-    PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
+    LineJacobians, PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
 };
 pub(crate) use mixing::{Mixing, MixingCondition};
+pub(crate) use radiation::{radiation, radiation_log_slopes};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};
