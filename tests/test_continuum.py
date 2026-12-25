@@ -248,10 +248,31 @@ def test_pedestals_line_derivatives_and_the_adjoint():
     assert abs(gradient.gamma_air[1] - terms.sum()) <= 1e-12 * np.abs(terms).sum()
 
 
-def test_the_option_is_off_by_default_and_not_for_mixed_lines():
+def test_the_part_from_the_mixing_is_tapered_and_the_rest_loses_its_pedestal():
+    """A mixed line: r (K - K_W) + m L (1 - u^2), from calls without the option."""
+    nu0, kw = 110.0, dict(tier="accurate", temperature=262.3, pressure=8e4, vmr=0.0)
+    nu = np.linspace(85.5, 134.5, 981)
+
+    def line(y, g):
+        return water_lines(
+            mixing_temperature=[296.0], mixing_y=[[0.0], [y]], mixing_g=[[0.0], [g]]
+        ).select(wavenumber=(105.0, 115.0))
+
+    def without(*mixing):
+        return cross_section(line(*mixing), wavenumber=nu, subtract_pedestal=True, **kw).values
+
+    # Y alone adds p Y L, and G alone multiplies K, in the lines with their pedestals in.
+    mixed, plain = (cross_section(line(y, 0.0), wavenumber=nu, **kw).values for y in (0.3, 0.0))
+    u = (nu - nu0) / 25.0
+    scale = np.abs(mixed - plain) + plain
+    difference = without(0.3, 0.0) - without(0.0, 0.0) - (mixed - plain) * (1 - u**2)
+    assert np.all(np.abs(difference) <= 1e-13 * scale)
+    r = 1 + 0.2 * (8e4 / 101325) ** 2
+    np.testing.assert_allclose(without(0.0, 0.2), r * without(0.0, 0.0), rtol=1e-10)
+
+
+def test_the_option_is_off_by_default():
     mixed = water_lines(mixing_temperature=[296.0], mixing_y=[[0.1], [0.0]])
-    with pytest.raises(absrbrs.InvalidInputError, match="turn line_mixing off"):
-        LineByLine(mixed, subtract_pedestal=True)
     nu = np.linspace(80.0, 130.0, 501)
     kw = dict(wavenumber=nu, line_mixing=False, **STATE)
     off, default, on = (

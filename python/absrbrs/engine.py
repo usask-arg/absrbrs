@@ -395,13 +395,28 @@ class LineByLine:
         Whether each line contributes its profile less its pedestal, the profile's value at the
         distance ``cutoff`` from the line's centre (default False). For use with a continuum that
         contains the pedestals (:class:`absrbrs.WaterContinuum`), with the cutoff that it is
-        defined for. Not available for lines with mixing coefficients that are used.
+        defined for. The part of a line that comes from its mixing is multiplied by
+        1 - (nu - nu0')^2/W^2 instead, where nu0' is the shifted centre and W is ``cutoff``. LBLRTM
+        does both for every molecule but CO2.
     taper : bool, optional
         Whether each line's profile, with its mixing, is multiplied by
         (1 - (nu - nu0')^2/W^2)^2, where nu0' is the shifted centre and W is ``cutoff``, which
         takes it smoothly to zero at the cutoff (default False). For CO2 with MT_CKD's continuum
         (:class:`absrbrs.CarbonDioxideContinuum`), which is defined for lines tapered in this
         way. Not together with ``subtract_pedestal``.
+    van_vleck_huber : bool, optional
+        Whether the lines have the shape of Van Vleck and Huber: each profile F(nu) becomes
+        (F(nu) + F(-nu)) R(nu)/R(nu0), where R(nu) = nu tanh(c2 nu/(2 T)) is the radiation term
+        (default False, HITRAN's definition of the cross section, which has neither). It matters
+        below some 100 cm^-1, where nu changes by much of itself within a line's wings. LBLRTM uses
+        this shape. The grid must then not have negative wavenumbers.
+    self_in_air : bool, optional
+        Whether ``gamma_air`` and ``delta_air`` of O2 and N2 count the collisions in air with the
+        absorber itself, 21 % of them for O2 and 79 % for N2 (default False, HITRAN's formula, in
+        which gamma_self adds to gamma_air (1 - vmr) for every molecule, so that those collisions
+        count twice). With it a line of O2 has the width gamma_air where ``vmr`` is 0.21, in air.
+        LBLRTM does this. It changes nothing for the other molecules. It is not for the lines of
+        O2 above 44 000 cm^-1, whose widths do not have this meaning.
     partition : dict, optional
         User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
         temperatures (K) of a table, for the isotopologues it covers; the others use
@@ -415,10 +430,9 @@ class LineByLine:
     TypeError
         If an argument has the wrong type.
     InvalidInputError
-        If an option or a table is invalid, ``subtract_pedestal`` is set for lines with mixing
-        coefficients that are used or together with ``taper``, two partition keys name the same
-        isotopologue, an isotopologue of the lines has no known mass, or a partition function does
-        not cover 296 K.
+        If an option or a table is invalid, ``subtract_pedestal`` is set together with ``taper``,
+        two partition keys name the same isotopologue, an isotopologue of the lines has no known
+        mass, or a partition function does not cover 296 K.
     MissingPartitionFunctionError
         If an isotopologue has no partition function.
     """
@@ -435,6 +449,8 @@ class LineByLine:
         line_mixing: bool = True,
         subtract_pedestal: bool = False,
         taper: bool = False,
+        van_vleck_huber: bool = False,
+        self_in_air: bool = False,
         partition: PartitionTables | None = None,
     ) -> None:
         if not isinstance(lines, LineList):
@@ -450,6 +466,8 @@ class LineByLine:
             flag("line_mixing", line_mixing),
             flag("subtract_pedestal", subtract_pedestal),
             flag("taper", taper),
+            flag("van_vleck_huber", van_vleck_huber),
+            flag("self_in_air", self_in_air),
             _tables(partition),
         )
 
@@ -504,15 +522,16 @@ class LineByLine:
         TypeError
             If an argument has the wrong type.
         InvalidInputError
-            If the grid has duplicates or non-finite values, a condition is invalid, a
-            derivative is unknown or repeated, a line parameter is invalid (a line index out
-            of range, a mask of the wrong length, a weight that is not finite, a (line, field)
-            given twice, no entry; these errors name the parameter by its position in
+            If the grid has duplicates or non-finite values, or negative ones with
+            ``van_vleck_huber``, a condition is invalid, the width of a line that reaches the grid
+            would be negative with ``self_in_air`` (its ``gamma_air`` is less than the absorber's
+            own part of it), a derivative is unknown or repeated, a line parameter is invalid (a
+            line index out of range, a mask of the wrong length, a weight that is not finite, a
+            (line, field) given twice, no entry; these errors name the parameter by its position in
             ``line_derivatives``, as ``line parameter 0``) or its name is repeated or a state
-            direction, the line parameters have more than
-            :data:`absrbrs.MAX_LINE_PARAMETER_ENTRIES` entries, ``num_threads`` is not 1 to
-            :data:`absrbrs.MAX_THREADS`, or the outputs would exceed
-            :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (the line derivatives counting
+            direction, the line parameters have more than :data:`absrbrs.MAX_LINE_PARAMETER_ENTRIES`
+            entries, ``num_threads`` is not 1 to :data:`absrbrs.MAX_THREADS`, or the outputs would
+            exceed :data:`absrbrs.MAX_CROSS_SECTION_VALUES` values (the line derivatives counting
             their stored values; checked before anything is allocated).
         OutsideTableError
             If a temperature is outside an isotopologue's partition-function table.
@@ -660,6 +679,8 @@ def cross_section(
     line_mixing: bool = True,
     subtract_pedestal: bool = False,
     taper: bool = False,
+    van_vleck_huber: bool = False,
+    self_in_air: bool = False,
     derivatives: str | Sequence[str] = (),
     line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
@@ -667,9 +688,9 @@ def cross_section(
 ) -> CrossSection:
     """Cross sections of ``lines``, and optionally their derivatives.
 
-    A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=..., line_mixing=...,
-    subtract_pedestal=..., taper=..., partition=...).cross_section(wavenumber=..., ...)``. Build
-    a :class:`LineByLine` once to evaluate the same lines repeatedly. See :class:`LineByLine` and
+    A thin wrapper: ``LineByLine(lines, tier=..., ...).cross_section(wavenumber=..., ...)``, with
+    the options ``tier`` to ``self_in_air`` and ``partition`` for :class:`LineByLine`. Build a
+    :class:`LineByLine` once to evaluate the same lines repeatedly. See it and
     :meth:`LineByLine.cross_section` for the parameters, the return value and the exceptions.
     """
     lbl = LineByLine(
@@ -680,6 +701,8 @@ def cross_section(
         line_mixing=line_mixing,
         subtract_pedestal=subtract_pedestal,
         taper=taper,
+        van_vleck_huber=van_vleck_huber,
+        self_in_air=self_in_air,
         partition=partition,
     )
     return lbl.cross_section(
