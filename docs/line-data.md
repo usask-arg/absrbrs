@@ -1,6 +1,6 @@
 # Line and continuum data
 
-absrbrs is MIT-licensed, but it comes without line data or continuum coefficients. You bring your own, and the terms of its
+absrbrs is MIT-licensed, but it comes without line data, continuum coefficients or collision-induced absorption tables. You bring your own, and the terms of its
 source apply to it, not absrbrs's licence.
 
 | Source | Reader | Terms |
@@ -9,7 +9,8 @@ source apply to it, not absrbrs's licence.
 | HITRAN tables downloaded with HAPI | {meth}`absrbrs.LineList.from_hapi` | As above, and cite HAPI. |
 | [AER's line files](https://doi.org/10.5281/zenodo.3837549) (LBLRTM's), with line-mixing coefficients | {meth}`absrbrs.LineList.from_aer` | **For scientific and research purposes only.** Copies must keep AER's copyright notice and acknowledge AER. The files may not go into a proprietary or commercial product without AER's written consent. |
 | [AER's MT_CKD water-vapour continuum](https://github.com/AER-RC/MT_CKD_H2O), `data/absco-ref_wv-mt-ckd.nc` | {meth}`absrbrs.WaterContinuum.from_mt_ckd` | **For scientific and research purposes only**, on the same terms as AER's line files. |
-| Your own arrays | {meth}`absrbrs.LineList.from_arrays`, {meth}`absrbrs.WaterContinuum.from_arrays` | Those of wherever they came from. |
+| [HITRAN's collision-induced absorption](https://hitran.org/cia/) `.cia` files | {meth}`absrbrs.CollisionInducedAbsorption.from_hitran` | As HITRAN's `.par` files. HITRAN also encourages you to cite the original source of each data set you use, which its website lists. |
+| Your own arrays | {meth}`absrbrs.LineList.from_arrays`, {meth}`absrbrs.WaterContinuum.from_arrays`, {meth}`absrbrs.CollisionInducedAbsorption.from_arrays` | Those of wherever they came from. |
 
 This is a summary, as of December 2026. Read the licence file that comes with AER's files, and
 HITRAN's website, before you use them. The papers to cite are in {doc}`references`.

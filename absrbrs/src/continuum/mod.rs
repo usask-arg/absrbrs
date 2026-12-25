@@ -1,0 +1,92 @@
+//! Absorption that varies slowly with the wavenumber and does not come from a line list: the
+//! water-vapour continuum ([`WaterContinuum`]) and the collision-induced absorption by pairs of
+//! molecules ([`CollisionInducedAbsorption`]).
+//!
+//! Both give cross sections per molecule of the absorber with the signatures of
+//! [`LineByLine`](crate::LineByLine), so that they can be added to those of its lines. Their data are not
+//! part of this crate; [`crate::io`] has the readers.
+
+mod collision;
+mod water;
+
+pub use collision::{CiaDataSet, CollisionInducedAbsorption};
+pub use water::{WaterCoefficients, WaterContinuum};
+
+use rayon::ThreadPool;
+
+use crate::engine::tile::split;
+use crate::engine::{check_len, check_states, run, validate_conditions, validate_grid};
+use crate::{Condition, Error, Result, State, TILE};
+
+/// σ and its derivatives with respect to T, p and VMR at one point, m²/molecule.
+type Sigma = [f64; 4];
+
+/// Checks the arguments of a `cross_section_state_jacobian` and fills `out` and `jac` from
+/// `evaluate`, which gives σ and its derivatives at the points of a tile for one condition, into
+/// zeros. Every output of a point must depend on that point and the condition only.
+fn cross_sections(
+    grid: &[f64],
+    conditions: &[Condition],
+    states: &[State],
+    (out, jac): (&mut [f64], &mut [f64]),
+    pool: Option<&ThreadPool>,
+    evaluate: impl Fn(&[f64], &Condition, &mut [Sigma]) + Send + Sync,
+) -> Result<()> {
+    check_states(states)?;
+    let n = [states.len(), conditions.len(), grid.len()];
+    check_len("jac", jac.len(), &n)?;
+    validate_grid(grid)?;
+    validate_conditions(conditions)?;
+    check_len("out", out.len(), &n[1..])?;
+    if grid.is_empty() || conditions.is_empty() {
+        return Ok(());
+    }
+    // The columns of a `Sigma`.
+    let columns: Vec<usize> = states
+        .iter()
+        .map(|s| match s {
+            State::Temperature => 1,
+            State::Pressure => 2,
+            State::Vmr => 3,
+        })
+        .collect();
+    let call = (grid, conditions);
+    match columns[..] {
+        [] => tasks(call, [], out, jac, pool, evaluate),
+        [a] => tasks(call, [a], out, jac, pool, evaluate),
+        [a, b] => tasks(call, [a, b], out, jac, pool, evaluate),
+        [a, b, c] => tasks(call, [a, b, c], out, jac, pool, evaluate),
+        // Unreachable: there are three directions, and `check_states` rejects a repeat.
+        _ => {
+            return Err(Error::InvalidInput(format!(
+                "at most 3 state directions, not {}",
+                states.len()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Every (condition, tile) task of a call, for the N derivatives in the columns `columns` of a
+/// [`Sigma`].
+fn tasks<const N: usize>(
+    (grid, conditions): (&[f64], &[Condition]),
+    columns: [usize; N],
+    out: &mut [f64],
+    jac: &mut [f64],
+    pool: Option<&ThreadPool>,
+    evaluate: impl Fn(&[f64], &Condition, &mut [Sigma]) + Send + Sync,
+) {
+    let tasks = split::<N>(out, jac, grid.len(), TILE);
+    run(pool, tasks, |mut task| {
+        let mut sigma = vec![Sigma::default(); task.out.len()];
+        let points = &grid[task.start..task.start + sigma.len()];
+        evaluate(points, &conditions[task.condition], &mut sigma);
+        for (i, point) in sigma.iter().enumerate() {
+            task.out[i] = point[0];
+            for (row, &column) in task.jac.iter_mut().zip(&columns) {
+                row[i] = point[column];
+            }
+        }
+    });
+}

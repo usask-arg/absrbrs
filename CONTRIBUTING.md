@@ -200,6 +200,13 @@ sample output in your own checkout of <https://github.com/AER-RC/MT_CKD_H2O>:
 ABSRBRS_MT_CKD_DIR=/path/to/MT_CKD_H2O cargo test -p absrbrs --lib sample_output -- --nocapture
 ```
 
+HITRAN states no licence for its collision-induced absorption files either. Their opt-in test reads the
+`.cia` files in a directory of yours, checks that no data set is lost and prints the bands:
+
+```bash
+ABSRBRS_HITRAN_CIA_DIR=/path/to/cia cargo test -p absrbrs --test local_cia -- --nocapture
+```
+
 Without the variables they are skipped; CI never sets them. The continuum code is written from AER's user
 guide, the attributes of the data file and the papers. AER's licence covers its source code too, so
 don't port from it, nor from code that was ported from it.

@@ -9,13 +9,14 @@ derivatives (phase 1c-i) and their line-parameter derivatives and adjoint (phase
 `line_derivatives=` and `LineByLine.vjp`) are complete, and phase 1d is under way: a faster
 Fast tier, a faster, more accurate Accurate tier and the comparison with HAPI and sasktran2
 ({doc}`validation/comparison`) are done, and so is first-order line mixing with AER's line files
-(phase 2, part 1) and the water-vapour continuum (part 2). It is not published on PyPI
+(phase 2, part 1), the water-vapour continuum (part 2) and collision-induced absorption (part 3).
+It is not published on PyPI
 or crates.io; see {doc}`installation` to build it.
 ```
 
 absrbrs computes line-by-line absorption cross sections from spectroscopic line lists, with
-first-order line mixing where a list has its coefficients, and the MT_CKD water-vapour continuum from
-AER's coefficients.
+first-order line mixing where a list has its coefficients, the MT_CKD water-vapour continuum from
+AER's coefficients, and collision-induced absorption (O₂, N₂ and others) from HITRAN's tables.
 Every cross section comes with its Jacobian: with respect to temperature, pressure and volume
 mixing ratio and, on request, with respect to the line parameters, or with the gradient of a
 scalar of the cross sections by the adjoint. The line-shape kernels have bounded accuracy,
@@ -47,6 +48,7 @@ theory/partition-functions
 theory/line-state
 theory/cross-sections
 theory/continuum
+theory/collision-induced
 ```
 
 ```{toctree}

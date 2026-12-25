@@ -12,10 +12,9 @@
 
 use rayon::ThreadPool;
 
-use crate::engine::tile::{Task, split};
-use crate::engine::{check_len, check_states, run, validate_conditions, validate_grid};
+use super::{Sigma, cross_sections};
 use crate::state::C2;
-use crate::{Condition, Error, Result, State, TILE};
+use crate::{Condition, Error, Result, State};
 
 /// The coefficients of a water-vapour continuum, for [`WaterContinuum::new`]. The columns have
 /// one value per node.
@@ -49,9 +48,6 @@ pub struct WaterContinuum {
     step: f64,
     title: String,
 }
-
-/// σ and its derivatives with respect to T, p and VMR at one node, m²/molecule.
-type Node = [f64; 4];
 
 impl WaterContinuum {
     /// A continuum with the coefficients `coefficients`.
@@ -174,67 +170,14 @@ impl WaterContinuum {
         jac: &mut [f64],
         pool: Option<&ThreadPool>,
     ) -> Result<()> {
-        check_states(states)?;
-        let n = [states.len(), conditions.len(), grid.len()];
-        check_len("jac", jac.len(), &n)?;
-        validate_grid(grid)?;
-        validate_conditions(conditions)?;
-        check_len("out", out.len(), &n[1..])?;
-        if grid.is_empty() || conditions.is_empty() {
-            return Ok(());
-        }
-        // The columns of a `Node`.
-        let columns: Vec<usize> = states
-            .iter()
-            .map(|s| match s {
-                State::Temperature => 1,
-                State::Pressure => 2,
-                State::Vmr => 3,
-            })
-            .collect();
-        let call = (grid, conditions);
-        match columns[..] {
-            [] => self.tasks(call, [], out, jac, pool),
-            [a] => self.tasks(call, [a], out, jac, pool),
-            [a, b] => self.tasks(call, [a, b], out, jac, pool),
-            [a, b, c] => self.tasks(call, [a, b, c], out, jac, pool),
-            // Unreachable: there are three directions, and `check_states` rejects a repeat.
-            _ => {
-                return Err(Error::InvalidInput(format!(
-                    "at most 3 state directions, not {}",
-                    states.len()
-                )));
-            }
-        }
-        Ok(())
+        let evaluate = |grid: &[f64], condition: &Condition, sigma: &mut [Sigma]| {
+            self.evaluate(grid, condition, sigma);
+        };
+        cross_sections(grid, conditions, states, (out, jac), pool, evaluate)
     }
 
-    /// Every (condition, tile) task of a call, for the N derivatives in the columns `columns` of
-    /// a [`Node`].
-    fn tasks<const N: usize>(
-        &self,
-        (grid, conditions): (&[f64], &[Condition]),
-        columns: [usize; N],
-        out: &mut [f64],
-        jac: &mut [f64],
-        pool: Option<&ThreadPool>,
-    ) {
-        let tasks = split::<N>(out, jac, grid.len(), TILE);
-        run(pool, tasks, |task| {
-            let grid = &grid[task.start..task.start + task.out.len()];
-            self.task(grid, conditions[task.condition], columns, task);
-        });
-    }
-
-    /// One task: σ and the derivatives at the points `grid` for the condition `condition`.
-    fn task<const N: usize>(
-        &self,
-        grid: &[f64],
-        condition: Condition,
-        columns: [usize; N],
-        task: Task<'_, N>,
-    ) {
-        let (out, mut jac) = (task.out, task.jac);
+    /// σ and its derivatives at the points `grid` for `condition`, into `sigma` (zeros).
+    fn evaluate(&self, grid: &[f64], condition: &Condition, sigma: &mut [Sigma]) {
         let nodes = &self.coefficients.wavenumber;
         let last = nodes.len() - 1;
         // The interval of nodes that holds ν, for ν between the first node and the last.
@@ -245,19 +188,19 @@ impl WaterContinuum {
         // The nodes that the points read: those of their intervals, and one more on either side.
         let first = covered.clone().next().map_or(0, |i| interval(grid[i]));
         let end = covered.clone().next_back().map(|i| interval(grid[i]) + 1);
-        let values: Vec<Node> = end.map_or(Vec::new(), |end| {
-            let inner: Vec<Node> = (first..=end).map(|j| self.node(j, &condition)).collect();
+        let values: Vec<Sigma> = end.map_or(Vec::new(), |end| {
+            let inner: Vec<Sigma> = (first..=end).map(|j| self.node(j, condition)).collect();
             // Beyond the ends, on the straight line through the last two nodes.
-            let beyond = |a: Node, b: Node| std::array::from_fn(|k| 2.0 * a[k] - b[k]);
+            let beyond = |a: Sigma, b: Sigma| std::array::from_fn(|k| 2.0 * a[k] - b[k]);
             let n = inner.len();
             let below = match first {
                 0 => beyond(inner[0], inner[1]),
-                j => self.node(j - 1, &condition),
+                j => self.node(j - 1, condition),
             };
             let above = if end == last {
                 beyond(inner[n - 1], inner[n - 2])
             } else {
-                self.node(end + 1, &condition)
+                self.node(end + 1, condition)
             };
             let mut all = Vec::with_capacity(n + 2);
             all.push(below);
@@ -265,8 +208,7 @@ impl WaterContinuum {
             all.push(above);
             all
         });
-        for (i, &nu) in grid.iter().enumerate() {
-            let mut point = [0.0; 4];
+        for (&nu, point) in grid.iter().zip(sigma) {
             if inside(nu) {
                 let j = interval(nu);
                 let weights = catmull_rom((nu - nodes[j]) / self.step);
@@ -277,15 +219,11 @@ impl WaterContinuum {
                     }
                 }
             }
-            out[i] = point[0];
-            for (row, &column) in jac.iter_mut().zip(&columns) {
-                row[i] = point[column];
-            }
         }
     }
 
     /// σ and its derivatives at the node `j`.
-    fn node(&self, j: usize, condition: &Condition) -> Node {
+    fn node(&self, j: usize, condition: &Condition) -> Sigma {
         let c = &self.coefficients;
         let (nu, temperature, p, vmr) = (
             c.wavenumber[j],

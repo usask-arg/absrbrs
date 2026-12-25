@@ -11,6 +11,7 @@ __all__ = [
     "MAX_CROSS_SECTION_VALUES",
     "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
+    "CollisionInducedAbsorption",
     "LineByLine",
     "LineList",
     "WaterContinuum",
@@ -124,6 +125,26 @@ class LineByLine:
         vmr: NDArray[np.float64],
         num_threads: int,
     ) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]: ...
+
+@final
+class CollisionInducedAbsorption:
+    @staticmethod
+    def from_hitran(path: str | os.PathLike[str]) -> CollisionInducedAbsorption: ...
+    @staticmethod
+    def from_bands(
+        bands: list[list[tuple[float, NDArray[np.float64], NDArray[np.float64]]]],
+    ) -> CollisionInducedAbsorption: ...
+    def pair(self) -> str: ...
+    def bands(self) -> list[list[tuple[float, NDArray[np.float64], NDArray[np.float64]]]]: ...
+    def cross_section(
+        self,
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        derivatives: list[str],
+        num_threads: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 @final
 class WaterContinuum:
