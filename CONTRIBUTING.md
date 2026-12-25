@@ -200,9 +200,24 @@ sample output in your own checkout of <https://github.com/AER-RC/MT_CKD_H2O>:
 ABSRBRS_MT_CKD_DIR=/path/to/MT_CKD_H2O cargo test -p absrbrs --lib sample_output -- --nocapture
 ```
 
+The same terms apply to the coefficients of its CO₂ continuum. The opt-in test reads your own copy of the file
+that has them, `pyLBL/mt_ckd/mt-ckd.nc` of <https://github.com/GRIPS-code/pyLBL>:
+
+```bash
+ABSRBRS_MT_CKD_CO2_FILE=/path/to/mt-ckd.nc uv run pytest tests/test_carbon_dioxide.py
+```
+
+HITRAN states no licence for its collision-induced absorption files either. Their opt-in test reads the
+`.cia` files in a directory of yours, checks that no data set is lost and prints the bands:
+
+```bash
+ABSRBRS_HITRAN_CIA_DIR=/path/to/cia cargo test -p absrbrs --test local_cia -- --nocapture
+```
+
 Without the variables they are skipped; CI never sets them. The continuum code is written from AER's user
-guide, the attributes of the data file and the papers. AER's licence covers its source code too, so
-don't port from it, nor from code that was ported from it.
+guides and release notes, the attributes of the data files, the papers, and the results of AER's programs. AER's
+licence covers its source code too, so don't port from it, nor from code that was ported from it (as pyLBL's and
+sasktran2's continua were). Running LBLRTM to compare with is fine; its output stays out of the repository.
 
 ## Generated data (`tools/`)
 

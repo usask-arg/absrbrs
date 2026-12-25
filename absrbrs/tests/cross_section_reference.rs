@@ -3,7 +3,8 @@
 //! (reference/data/cross_section.jsonl), and the derivatives with respect to every field of
 //! every line on a 153-point grid at three of them (reference/data/cross_section_lines.jsonl).
 //! With first-order line mixing on four of the lines, all of these at six conditions
-//! (reference/data/cross_section_mixing.jsonl), and the same with each line's pedestal
+//! (reference/data/cross_section_mixing.jsonl), the same with each of these lines tapered
+//! (reference/data/cross_section_taper.jsonl), and the lines without mixing with their pedestals
 //! subtracted (reference/data/cross_section_pedestal.jsonl).
 
 mod common;
@@ -411,7 +412,8 @@ fn fast_line_derivatives_meet_the_kernel_bound() {
 ///
 /// With line mixing the scale of the values is Σ A (|r| K + |m| |w|), and the generator
 /// evaluates Re[∂(A (r − i m)) w + A (r − i m) w′ ∂z], not the engine's combination of K, L, K_x
-/// and K_y. With the pedestals subtracted the scale is Σ A (K + K_W).
+/// and K_y. With the pedestals subtracted the scale is Σ A (K + K_W), and with the taper (1 − u²)²
+/// that of the mixing times |1 − u²|.
 fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
     let records = load(file);
     assert_eq!(records.len(), 6);
@@ -440,7 +442,8 @@ fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
         let options = Options::default()
             .with_tier(tier)
             .with_cutoff(r.input_f64("cutoff"))
-            .with_subtract_pedestal(r.inputs.contains_key("subtract_pedestal"));
+            .with_subtract_pedestal(r.inputs.contains_key("subtract_pedestal"))
+            .with_taper(r.inputs.contains_key("taper"));
         let lbl = LineByLine::new(&list, partition, options).unwrap();
         let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
         let n = grid.len();
@@ -542,6 +545,24 @@ fn accurate_values_and_derivatives_without_pedestals_match_arb() {
 #[test]
 fn fast_values_and_derivatives_without_pedestals_meet_the_kernel_bounds() {
     let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_pedestal.jsonl");
+    assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);
+}
+
+/// The Accurate tier with mixing and the lines tapered: the bounds without the taper.
+#[test]
+fn accurate_tapered_values_and_derivatives_match_arb() {
+    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_taper.jsonl");
+    assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
+}
+
+/// The Fast tier with mixing and the lines tapered: its kernel's bounds.
+#[test]
+fn fast_tapered_values_and_derivatives_meet_the_kernel_bounds() {
+    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_taper.jsonl");
     assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);

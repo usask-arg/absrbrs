@@ -108,6 +108,19 @@ All notable changes to absrbrs are recorded here. The format follows
   one in the form of MT_CKD, with its temperature, pressure and VMR derivatives, from arrays or from
   AER's coefficient file (`absrbrs::io::read_mt_ckd_water`, `WaterContinuum.from_mt_ckd`). absrbrs does not
   include the file, which AER licenses for research use only.
+- Collision-induced absorption (phase 2, part 3): `absrbrs::continuum::CollisionInducedAbsorption` and
+  `absrbrs.CollisionInducedAbsorption` evaluate the absorption by a pair of molecules, such as O₂–O₂, O₂–N₂ or
+  N₂–N₂, with its derivatives with respect to temperature, pressure and the partner's VMR, from arrays
+  or from HITRAN's `.cia` files (`absrbrs::io::read_hitran_cia`, `CollisionInducedAbsorption.from_hitran`).
+- The continuum of CO₂ (phase 2, part 4): `absrbrs::continuum::CarbonDioxideContinuum` and
+  `absrbrs.CarbonDioxideContinuum` evaluate one in the form of MT_CKD, with its derivatives, from arrays or, in
+  Python, from the file `mt-ckd.nc` of GFDL's pyLBL, which has AER's coefficients
+  (`CarbonDioxideContinuum.from_mt_ckd`; it needs netCDF4, the new extra `netcdf`). absrbrs does not include
+  them; AER's terms allow research use only.
+- Tapered lines: with `Options::taper` (`taper=` in Python) each line's profile, mixing included, is multiplied by
+  (1 − u²)², u = (ν − ν₀′)/W, in the cross sections, every derivative and the adjoint, as MT_CKD's continuum of
+  CO₂ needs. Off by default; the results without it are bitwise unchanged. Arb reference values in
+  `reference/data/cross_section_taper.jsonl`.
 - `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
   `line_number` `None`).
 

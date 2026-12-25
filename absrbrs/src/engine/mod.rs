@@ -57,6 +57,12 @@ pub struct Options {
     /// of its window a shifted line can then contribute slightly less than zero. Not available
     /// with line mixing ([`LineByLine::new`]).
     pub subtract_pedestal: bool,
+    /// Whether each line's profile, mixing included, is multiplied by (1 − (ν − ν₀′)²/W²)², which
+    /// takes it to zero at the cutoff. Default `false`. For CO₂ with the MT_CKD continuum
+    /// ([`CarbonDioxideContinuum`](crate::continuum::CarbonDioxideContinuum)), which is defined for
+    /// lines tapered in this way with W = 25 cm⁻¹ and with their line mixing. Not together with
+    /// [`subtract_pedestal`](Self::subtract_pedestal).
+    pub taper: bool,
 }
 
 impl Default for Options {
@@ -67,6 +73,7 @@ impl Default for Options {
             cull_below: None,
             line_mixing: true,
             subtract_pedestal: false,
+            taper: false,
         }
     }
 }
@@ -105,6 +112,12 @@ impl Options {
         self
     }
 
+    /// These options with (`true`) or without (`false`) the taper of each line's profile.
+    pub fn with_taper(mut self, taper: bool) -> Options {
+        self.taper = taper;
+        self
+    }
+
     fn validate(&self) -> Result<()> {
         if !(self.cutoff.is_finite() && self.cutoff > 0.0) {
             return Err(Error::InvalidInput(format!(
@@ -118,6 +131,12 @@ impl Options {
                     "cull_below must be finite and non-negative, not {s}"
                 )));
             }
+        }
+        if self.taper && self.subtract_pedestal {
+            return Err(Error::InvalidInput(
+                "taper and subtract_pedestal are two treatments of the line wings: choose one"
+                    .into(),
+            ));
         }
         Ok(())
     }
@@ -296,7 +315,8 @@ impl LineByLine {
     /// # Errors
     ///
     /// - [`Error::InvalidInput`] if the options are invalid (a cutoff that is not finite and
-    ///   positive, a `cull_below` that is not finite and non-negative), if a line has
+    ///   positive, a `cull_below` that is not finite and non-negative, both `taper` and
+    ///   `subtract_pedestal`), if a line has
     ///   line-mixing coefficients that are used and the pedestals are to be subtracted (the
     ///   pedestal of such a line is not defined here), if an isotopologue has
     ///   no known mass (some TIPS-2021 isotopologues are not in the isotopologue table), or if

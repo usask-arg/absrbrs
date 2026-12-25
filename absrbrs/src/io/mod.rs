@@ -1,16 +1,19 @@
 //! Readers for line files (HITRAN `.par` records, HAPI `.data`/`.header` caches, spec §5.6, and AER
-//! line files) and for the coefficients of the MT_CKD water-vapour continuum.
+//! line files), for the coefficients of the MT_CKD water-vapour continuum and for HITRAN's
+//! collision-induced absorption.
 //!
 //! The readers of line files skip records with S_ref = 0 (as sasktran2 does) and records with ν₀ ≤ 0, which
 //! a [`LineList`] cannot hold.
 
 mod aer;
+mod cia;
 mod hapi;
 mod hitran;
 mod mt_ckd;
 mod netcdf;
 
 pub use aer::read_aer;
+pub use cia::read_hitran_cia;
 pub use hapi::read_hapi;
 pub use hitran::read_hitran_par;
 pub use mt_ckd::{ForeignContinuum, read_mt_ckd_water};

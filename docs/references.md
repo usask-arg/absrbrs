@@ -15,22 +15,42 @@
 - I. E. Gordon et al., "The HITRAN2020 molecular spectroscopic database,"
   *J. Quant. Spectrosc. Radiat. Transfer* **277**, 107949 (2022).
   [doi:10.1016/j.jqsrt.2021.107949](https://doi.org/10.1016/j.jqsrt.2021.107949)
+- I. E. Gordon et al., "The HITRAN2024 molecular spectroscopic database,"
+  *J. Quant. Spectrosc. Radiat. Transfer* **353**, 109807 (2026): the current edition.
+  [doi:10.1016/j.jqsrt.2026.109807](https://doi.org/10.1016/j.jqsrt.2026.109807)
 - J. Humlíček, "Optimized computation of the Voigt and complex probability functions,"
   *J. Quant. Spectrosc. Radiat. Transfer* **27**, 437–444 (1982).
   [doi:10.1016/0022-4073(82)90078-4](https://doi.org/10.1016/0022-4073(82)90078-4)
 - F. Johansson, "Arb: efficient arbitrary-precision midpoint-radius interval arithmetic,"
   *IEEE Trans. Comput.* **66**, 1281–1292 (2017).
   [doi:10.1109/TC.2017.2690633](https://doi.org/10.1109/TC.2017.2690633)
+- T. Karman et al., "Update of the HITRAN collision-induced absorption section,"
+  *Icarus* **328**, 160–175 (2019).
+  [doi:10.1016/j.icarus.2019.02.034](https://doi.org/10.1016/j.icarus.2019.02.034)
 - R. V. Kochanov et al., "HITRAN Application Programming Interface (HAPI): a comprehensive
   approach to working with spectroscopic data,"
   *J. Quant. Spectrosc. Radiat. Transfer* **177**, 15–30 (2016).
   [doi:10.1016/j.jqsrt.2016.03.005](https://doi.org/10.1016/j.jqsrt.2016.03.005)
+- J. Lamouroux et al., "Updated database plus software for line-mixing in CO₂ infrared spectra and their test
+  using laboratory spectra in the 1.5–2.3 μm region," *J. Quant. Spectrosc. Radiat. Transfer* **111**,
+  2321–2331 (2010).
+  [doi:10.1016/j.jqsrt.2010.03.006](https://doi.org/10.1016/j.jqsrt.2010.03.006)
 - E. J. Mlawer et al., "Development and recent evaluation of the MT_CKD model of continuum
   absorption," *Phil. Trans. R. Soc. A* **370**, 2520–2556 (2012).
   [doi:10.1098/rsta.2011.0295](https://doi.org/10.1098/rsta.2011.0295)
 - E. J. Mlawer et al., "The inclusion of the MT_CKD water vapor continuum model in the HITRAN
   molecular spectroscopic database," *J. Quant. Spectrosc. Radiat. Transfer* **306**, 108645 (2023).
   [doi:10.1016/j.jqsrt.2023.108645](https://doi.org/10.1016/j.jqsrt.2023.108645)
+- F. Niro, K. Jucks and J.-M. Hartmann, "Spectra calculations in central and wing regions of CO₂ IR bands. IV:
+  software and database for the computation of atmospheric spectra," *J. Quant. Spectrosc. Radiat. Transfer*
+  **95**, 469–481 (2005).
+  [doi:10.1016/j.jqsrt.2004.11.011](https://doi.org/10.1016/j.jqsrt.2004.11.011)
+- pyLBL, a line-by-line model of NOAA's Geophysical Fluid Dynamics Laboratory, whose repository has the CO₂
+  coefficients of MT_CKD.
+  [https://github.com/GRIPS-code/pyLBL](https://github.com/GRIPS-code/pyLBL)
+- C. Richard et al., "New section of the HITRAN database: Collision-induced absorption (CIA),"
+  *J. Quant. Spectrosc. Radiat. Transfer* **113**, 1276–1285 (2012).
+  [doi:10.1016/j.jqsrt.2011.11.004](https://doi.org/10.1016/j.jqsrt.2011.11.004)
 - P. W. Rosenkranz, "Shape of the 5 mm oxygen band in the atmosphere,"
   *IEEE Trans. Antennas Propag.* **23**, 498–506 (1975).
   [doi:10.1109/TAP.1975.1141119](https://doi.org/10.1109/TAP.1975.1141119)
@@ -42,6 +62,9 @@
 - F. Schreier, "The Voigt and complex error function: Humlíček's rational approximation
   generalized," *Mon. Not. R. Astron. Soc.* **479**, 3068–3075 (2018).
   [doi:10.1093/mnras/sty1680](https://doi.org/10.1093/mnras/sty1680)
+- J. Terragni et al., "Collision induced absorption in HITRAN2024: Enhanced and improved data for
+  atmospheric and planetary studies," *J. Quant. Spectrosc. Radiat. Transfer* **347**, 109631 (2025).
+  [doi:10.1016/j.jqsrt.2025.109631](https://doi.org/10.1016/j.jqsrt.2025.109631)
 - J. A. C. Weideman, "Computation of the complex error function,"
   *SIAM J. Numer. Anal.* **31**, 1497–1518 (1994).
   [doi:10.1137/0731077](https://doi.org/10.1137/0731077)

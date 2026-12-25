@@ -141,11 +141,112 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 
 ### Later
 
-- **The other continua.** O₂ and N₂ from HITRAN's collision-induced absorption files. CO₂ needs more than a table:
-  LBLRTM uses it with sub-Lorentzian line wings (a χ factor) and another form of the pedestal, so its lines
-  would need both.
+- **The other continua.** O₂ and N₂ are done, from HITRAN's files (part 3), and CO₂ is part 4. (This note said that
+  CO₂'s lines need a χ factor and another form of the pedestal. Only the second is true: LBLRTM has not had
+  a χ factor since version 11.1.)
 - **LBLRTM's line factor R(ν, T)/R(ν₀, T)** is not in absrbrs (HITRAN's definition has no such factor). The
   continuum was fitted with it, so lines plus continuum differ from LBLRTM in the lines' wings, most at low
-  wavenumbers. Not quantified. An option would be small if it is needed.
+  wavenumbers. Quantified in part 4: for H₂O the totals differ by a median of 1.4 × 10⁻³ from 400 to 600 cm⁻¹ and
+  1 to 8 × 10⁻⁴ above 800 cm⁻¹, everything included (`docs/theory/continuum.md`, "Checks"). No option for it.
 - **sasktran2's open pull request for MT_CKD** adds the continuum to lines whose pedestals are left in, because its
   `subtract_pedestal` flag has no effect. Using absrbrs settles it.
+
+## Part 3: collision-induced absorption
+
+Follows `docs/plans/2026-12-24-phase-2-part3-collision-induced.md`. The formula, the rules of the reader and which
+files to add are in `docs/theory/collision-induced.md`.
+
+### Spec changes
+
+- **New** in `docs/specs/2026-10-14-absrbrs-design.md`'s terms: `absrbrs::continuum::CollisionInducedAbsorption` and
+  `CiaDataSet`, `absrbrs::io::read_hitran_cia` and `absrbrs.CollisionInducedAbsorption`. The spec had no
+  collision-induced absorption.
+
+### Decisions
+
+1. **Per molecule of A, with the partner's VMR.** The results have the units of the lines' and are added to
+   them. In Python the argument is `partner_vmr`: with `vmr`, the VMR of O₂ given to the lines would be accepted for
+   `O2-N2` and the result would be too small by a factor of 3.7. In Rust it is `Condition::vmr`, and the documentation says whose it is.
+2. **The reader groups the data sets**, since the file does not. The rules reproduce HITRAN's table of bands
+   for the 29 files tried. They are not HITRAN's, so a future file could need another; `bands` shows the
+   outcome, and `from_arrays` takes any other choice.
+3. **A later source replaces an earlier one** of the same band and temperatures; they are not averaged.
+4. **Data sets less than 1 K apart are averaged**, for the sake of the temperature derivative.
+5. **Linear in T, constant beyond the data**, and negative coefficients kept. An extrapolation is not safe with
+   measured data, and an error outside the range (as for the partition functions) would make the bands
+   measured at one temperature useless.
+6. **The files for air are read like the others**, with a warning in the documentation. absrbrs does not check
+   that a user does not add a mixture to its pairs.
+7. **No derivatives with respect to the coefficients**, as for the water continuum.
+
+### Measured
+
+- **Speed**: 16 ns per value and 35 ns with the three state derivatives, on one thread (Python, default build,
+  an Intel i9-7920X), for the nine bands of `O2-O2_2024.cia` on 3.3 million points from 1000 to 34 000 cm⁻¹ at ten
+  conditions. Reading the file takes 20 to 40 ms.
+- **Agreement** with a separate implementation in NumPy (reader and evaluation) on the 29 files, at eight
+  temperatures: 4 × 10⁻¹³ relative for O₂ and N₂. The largest difference for any file is 9 × 10⁻¹¹, in `CO2-CO2`, where
+  noisy coefficients of opposite signs nearly cancel.
+
+### Later
+
+- **Other models.** MT_CKD has its own continua of O₂ and N₂, which differ from HITRAN's tables; not compared.
+- **N₂–O₂ below 650 cm⁻¹** is missing in HITRAN, so N₂'s absorption in air comes out too small there.
+- **HITRAN's alternate files** (theoretical O₂ bands, the A band for a given line list) can be read; which one is
+  better for a purpose is for the user to decide.
+
+## Part 4: the CO₂ continuum and tapered lines
+
+Follows `docs/plans/2026-12-24-phase-2-part4-carbon-dioxide.md`. The formulas, what each part is worth and the comparison
+with LBLRTM are in `docs/theory/carbon-dioxide.md`; the taper is in `docs/theory/cross-sections.md`, "Tapered lines".
+
+### Spec changes
+
+- **§5.2, §6.4 and §7.1** of `docs/specs/2026-10-14-absrbrs-design.md`: a new option `Options::taper`, `taper=` in Python.
+- **§8.1**: the Arb cross sections cover the taper with line mixing.
+- **New**: `absrbrs::continuum::CarbonDioxideContinuum`, `CarbonDioxideCoefficients` and
+  `absrbrs.CarbonDioxideContinuum`; the optional dependency netCDF4.
+
+### Decisions
+
+1. **The taper is an option of its own**, not something that a CO₂ list switches on, and `CarbonDioxideContinuum` does not
+   check for it, as `WaterContinuum` does not for the pedestals: the two objects do not know of each other. The documentation
+   says so in each place, with what an omission costs.
+2. **Tapered lines take the path of the mixed ones**, also those without mixing: T is applied to the blocks of w and w′
+   there. A first version added each line into a scratch array and multiplied that; it was slower for CO₂'s lines
+   and needed a second evaluation of the kernel in the adjoint.
+3. **The coefficients come from pyLBL's file**, read in Python only. A reader of HDF5 in the crate would need the C library or a
+   large dependency for one file; Rust users give the arrays.
+4. **The conversion is the reader's**: the class has C and n at 296 K, in the form of the water-vapour continuum.
+5. **`vmr` stays an argument** of `cross_section`, although nothing depends on it, so that the arguments of the lines
+   can be passed on.
+6. **LBLRTM's weaker mixing at low pressure is not copied**: it is an approximation of its Voigt profile, not part of
+   the model.
+
+### Measured
+
+- **The time.** CPU time of one thread, Fast tier, default build, from Python: HITRAN's O₂ lines of 12 950 to 13 170 cm⁻¹ on
+  10⁵ points, and AER's CO₂ lines of 640 to 700 cm⁻¹, most of them mixed, on 6000 points from 655 to 685 cm⁻¹, at four
+  conditions; the lowest of twelve calls in four runs, part 3 (`77fc808`) and this branch alternating, on an Intel i9-7920X
+  (2026-12-24) that was **busy with other work**, so these are less certain than the tables of parts 1 and 2:
+
+  | | O₂: part 3 | this branch | tapered | CO₂: part 3 | this branch | tapered |
+  |---|---|---|---|---|---|---|
+  | values | 0.054 s | 0.053 s | 0.114 s | 1.00 s | 1.02 s | 1.33 s |
+  | with three derivatives | 0.206 s | 0.215 s | 0.405 s | 3.73 s | 3.78 s | 5.64 s |
+  | adjoint | 0.177 s | 0.178 s | 0.263 s | 2.35 s | 2.31 s | 3.29 s |
+
+  Without the option nothing is slower beyond the scatter. The taper costs 30 to 50 % on mixed lines, which is what it is for, and
+  a factor of 1.5 to 2.1 on lines without mixing, which then take the mixed lines' path. `cargo bench` has the rows
+  `o2_taper` for a quiet machine.
+- **The continuum**: 20 ns per value and 35 ns with the three state derivatives, on one thread.
+- **Results without the option are bitwise those of part 3**: values, state and line-field derivatives and the adjoint, both tiers,
+  with mixing, with the pedestals subtracted and without either, on HITRAN's O₂, CO₂ and H₂O lines and AER's CO₂ lines; and
+  so is the water-vapour continuum.
+
+### Later
+
+- **A warning for a CO₂ continuum added to lines that are not tapered** would need an object that holds both.
+- **The Python reader** takes one file, of one project. If AER publishes CO₂'s coefficients as it does those of water vapour, read
+  that instead.
+- **MT_CKD's O₃, O₂ and N₂ continua** are in the same file. O₂ and N₂ are covered by HITRAN's tables (part 3); not compared.

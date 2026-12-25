@@ -11,6 +11,8 @@ __all__ = [
     "MAX_CROSS_SECTION_VALUES",
     "MAX_LINE_PARAMETER_ENTRIES",
     "MAX_THREADS",
+    "CarbonDioxideContinuum",
+    "CollisionInducedAbsorption",
     "LineByLine",
     "LineList",
     "WaterContinuum",
@@ -95,6 +97,7 @@ class LineByLine:
         cull_below: float | None,
         line_mixing: bool,
         subtract_pedestal: bool,
+        taper: bool,
         partition: list[tuple[int, int, NDArray[np.float64], NDArray[np.float64]]],
     ) -> LineByLine: ...
     def __len__(self) -> int: ...
@@ -124,6 +127,48 @@ class LineByLine:
         vmr: NDArray[np.float64],
         num_threads: int,
     ) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]: ...
+
+@final
+class CarbonDioxideContinuum:
+    @staticmethod
+    def from_columns(
+        wavenumber: NDArray[np.float64],
+        coefficient: NDArray[np.float64],
+        exponent: NDArray[np.float64],
+        reference_temperature: float,
+        reference_pressure: float,
+    ) -> CarbonDioxideContinuum: ...
+    def reference(self) -> tuple[float, float]: ...
+    def column(self, name: str) -> NDArray[np.float64]: ...
+    def cross_section(
+        self,
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        derivatives: list[str],
+        num_threads: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+@final
+class CollisionInducedAbsorption:
+    @staticmethod
+    def from_hitran(path: str | os.PathLike[str]) -> CollisionInducedAbsorption: ...
+    @staticmethod
+    def from_bands(
+        bands: list[list[tuple[float, NDArray[np.float64], NDArray[np.float64]]]],
+    ) -> CollisionInducedAbsorption: ...
+    def pair(self) -> str: ...
+    def bands(self) -> list[list[tuple[float, NDArray[np.float64], NDArray[np.float64]]]]: ...
+    def cross_section(
+        self,
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        derivatives: list[str],
+        num_threads: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
 @final
 class WaterContinuum:

@@ -262,20 +262,20 @@ def _tables(
 
 
 def _conditions(
-    temperature: ArrayLike, pressure: ArrayLike, vmr: ArrayLike
+    temperature: ArrayLike, pressure: ArrayLike, vmr: ArrayLike, vmr_name: str = "vmr"
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """The conditions broadcast together, as float64 views (nothing is copied at the
-    broadcast shape)."""
+    broadcast shape); ``vmr_name`` is what the caller calls the VMR."""
     arrays = [
         np.asarray(numeric(name, value, "iuf", "real numbers"), dtype=np.float64)
-        for name, value in (("temperature", temperature), ("pressure", pressure), ("vmr", vmr))
+        for name, value in (("temperature", temperature), ("pressure", pressure), (vmr_name, vmr))
     ]
     try:
         t, p, x = np.broadcast_arrays(*arrays)
     except ValueError:
         shapes = ", ".join(str(a.shape) for a in arrays)
         raise invalid_input(
-            f"temperature, pressure and vmr do not broadcast together (shapes {shapes})"
+            f"temperature, pressure and {vmr_name} do not broadcast together (shapes {shapes})"
         ) from None
     return t, p, x
 
@@ -396,6 +396,12 @@ class LineByLine:
         distance ``cutoff`` from the line's centre (default False). For use with a continuum that
         contains the pedestals (:class:`absrbrs.WaterContinuum`), with the cutoff that it is
         defined for. Not available for lines with mixing coefficients that are used.
+    taper : bool, optional
+        Whether each line's profile, with its mixing, is multiplied by
+        (1 - (nu - nu0')^2/W^2)^2, where nu0' is the shifted centre and W is ``cutoff``, which
+        takes it smoothly to zero at the cutoff (default False). For CO2 with MT_CKD's continuum
+        (:class:`absrbrs.CarbonDioxideContinuum`), which is defined for lines tapered in this
+        way. Not together with ``subtract_pedestal``.
     partition : dict, optional
         User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
         temperatures (K) of a table, for the isotopologues it covers; the others use
@@ -410,9 +416,9 @@ class LineByLine:
         If an argument has the wrong type.
     InvalidInputError
         If an option or a table is invalid, ``subtract_pedestal`` is set for lines with mixing
-        coefficients that are used, two partition keys name the same isotopologue,
-        an isotopologue of the lines has no known mass, or a partition function does not
-        cover 296 K.
+        coefficients that are used or together with ``taper``, two partition keys name the same
+        isotopologue, an isotopologue of the lines has no known mass, or a partition function does
+        not cover 296 K.
     MissingPartitionFunctionError
         If an isotopologue has no partition function.
     """
@@ -428,6 +434,7 @@ class LineByLine:
         cull_below: float | None = None,
         line_mixing: bool = True,
         subtract_pedestal: bool = False,
+        taper: bool = False,
         partition: PartitionTables | None = None,
     ) -> None:
         if not isinstance(lines, LineList):
@@ -442,6 +449,7 @@ class LineByLine:
             cull,
             flag("line_mixing", line_mixing),
             flag("subtract_pedestal", subtract_pedestal),
+            flag("taper", taper),
             _tables(partition),
         )
 
@@ -651,6 +659,7 @@ def cross_section(
     cull_below: float | None = None,
     line_mixing: bool = True,
     subtract_pedestal: bool = False,
+    taper: bool = False,
     derivatives: str | Sequence[str] = (),
     line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
@@ -659,8 +668,8 @@ def cross_section(
     """Cross sections of ``lines``, and optionally their derivatives.
 
     A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=..., line_mixing=...,
-    subtract_pedestal=..., partition=...).cross_section(wavenumber=..., ...)``. Build a
-    :class:`LineByLine` once to evaluate the same lines repeatedly. See :class:`LineByLine` and
+    subtract_pedestal=..., taper=..., partition=...).cross_section(wavenumber=..., ...)``. Build
+    a :class:`LineByLine` once to evaluate the same lines repeatedly. See :class:`LineByLine` and
     :meth:`LineByLine.cross_section` for the parameters, the return value and the exceptions.
     """
     lbl = LineByLine(
@@ -670,6 +679,7 @@ def cross_section(
         cull_below=cull_below,
         line_mixing=line_mixing,
         subtract_pedestal=subtract_pedestal,
+        taper=taper,
         partition=partition,
     )
     return lbl.cross_section(

@@ -250,9 +250,17 @@ impl LineByLine {
     }
 
     /// The mixing of `line` at the condition `mc` (from [`condition`](Self::condition)), or
-    /// `None` for a line without mixing.
+    /// `None` for a line without mixing. If the lines are tapered, one without mixing gets a mixing of
+    /// nothing: the paths of the mixed lines are the ones that taper.
     pub(super) fn mixing(&self, line: &EngineLine, mc: Option<&MixingCondition>) -> Option<Mixing> {
-        Some(mc?.of(self.mixing.as_ref()?, line.mixing?))
+        let own = || Some(mc?.of(self.mixing.as_ref()?, line.mixing?));
+        own().or(self.options.taper.then_some(Mixing::NONE))
+    }
+
+    /// The profile of the line `p` with the mixing `mixing`, tapered if the lines are.
+    pub(super) fn mixed(&self, p: LineProfile, mixing: &Mixing) -> MixedProfile {
+        let taper = self.options.taper.then_some(self.options.cutoff);
+        MixedProfile::new(p, mixing, taper)
     }
 
     /// The pedestal of the line `p`, if the pedestals are subtracted.
@@ -316,7 +324,7 @@ impl LineByLine {
                 profile::add_values(grid, &p, tier, out);
                 self.subtract_pedestal(&p, &[], out, &mut []);
             }
-            Some(m) => profile::add_mixed_values(grid, &MixedProfile::new(p, &m), tier, out),
+            Some(m) => profile::add_mixed_values(grid, &self.mixed(p, &m), tier, out),
         }
     }
 
@@ -383,7 +391,7 @@ impl LineByLine {
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
             let (grid, out) = (&grid[window.clone()], &mut out[window]);
             if let Some(m) = self.mixing(line, mc.as_ref()) {
-                let p = MixedProfile::new(p, &m);
+                let p = self.mixed(p, &m);
                 self.add_mixed(
                     grid,
                     &p,
@@ -489,7 +497,7 @@ impl LineByLine {
             let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
             if let Some(m) = mixing {
-                let p = MixedProfile::new(p, &m);
+                let p = self.mixed(p, &m);
                 mixed.clear();
                 mixed.extend(
                     targets
@@ -506,7 +514,7 @@ impl LineByLine {
                     &mut rows,
                     |start, block| {
                         for (c, slice, offset) in &mixed {
-                            block.mixed_terms(c, &mut lines[*slice].values[offset + start..]);
+                            block.add_terms(c, &mut lines[*slice].values[offset + start..]);
                         }
                     },
                 );
