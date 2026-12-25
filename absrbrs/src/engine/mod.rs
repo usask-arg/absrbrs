@@ -7,6 +7,7 @@
 //! ν₀′. The window does not depend on the state, so σ is smooth in T, p and VMR.
 
 mod adjoint;
+mod line;
 mod params;
 pub(crate) mod tile;
 
@@ -23,7 +24,9 @@ pub use tile::TILE;
 use crate::faddeeva::Tier;
 use crate::lines::{self, LineField, LineList, LineMixing};
 use crate::partition::PartitionFunction;
-use crate::state::{LineConstants, LineParameters, PartitionRatio, T_REF};
+use crate::state::{
+    LineConstants, LineParameters, PartitionRatio, StateCondition, T_REF, line_shape,
+};
 use crate::{Error, Result};
 
 /// The options of a [`LineByLine`] calculator.
@@ -53,9 +56,10 @@ pub struct Options {
     /// Whether each line contributes its profile less its pedestal, the profile's value at the
     /// cutoff: A·(K(x, y) − K(W/σ_D, y)). Default `false`. For H₂O with the MT_CKD continuum
     /// ([`WaterContinuum`](crate::continuum::WaterContinuum)), which holds the pedestals of the
-    /// lines for W = 25 cm⁻¹: without the subtraction they are counted twice. Near the edges
-    /// of its window a shifted line can then contribute slightly less than zero. Not available
-    /// with line mixing ([`LineByLine::new`]).
+    /// lines for W = 25 cm⁻¹: without the subtraction they are counted twice. The part of a line
+    /// that comes from its mixing, which changes its sign at the centre, is multiplied by
+    /// 1 − (ν − ν₀′)²/W² instead. LBLRTM does both for every molecule but CO₂. Near the edges of its
+    /// window a shifted line can then contribute slightly less than zero.
     pub subtract_pedestal: bool,
     /// Whether each line's profile, mixing included, is multiplied by (1 − (ν − ν₀′)²/W²)², which
     /// takes it to zero at the cutoff. Default `false`. For CO₂ with the MT_CKD continuum
@@ -63,6 +67,21 @@ pub struct Options {
     /// lines tapered in this way with W = 25 cm⁻¹ and with their line mixing. Not together with
     /// [`subtract_pedestal`](Self::subtract_pedestal).
     pub taper: bool,
+    /// Whether the lines have the shape of Van Vleck and Huber: each profile F(ν) becomes
+    /// (F(ν) + F(−ν))·R(ν)/R(ν₀), where R(ν) = ν tanh(c₂ν/2T) is the radiation term. Default
+    /// `false`, HITRAN's definition of the cross section, which has neither. It matters below some
+    /// 100 cm⁻¹, where ν changes by much of itself within a line's wings. LBLRTM uses this shape, and
+    /// MT_CKD's continua are made for it. The mirror image F(−ν) contributes where ν₀ + ν < W. The
+    /// grid must then not have negative wavenumbers.
+    pub van_vleck_huber: bool,
+    /// Whether γ_air and δ_air of O₂ and N₂ count the collisions in air with the absorber itself,
+    /// 21 % of them for O₂ and 79 % for N₂. Default `false`, HITRAN's formula, which adds γ_self p_self
+    /// to γ_air p_air with p_air = (1 − VMR) p for every molecule, and so counts those twice. With
+    /// `true`, p_air = (1 − VMR) p/(1 − s) and p_self = p − p_air with the share s, so that a line has
+    /// the width γ_air p where VMR = s, in air. LBLRTM does this. It changes nothing for the other
+    /// molecules. It is not for the lines of O₂ above 44 000 cm⁻¹, whose γ_air is less than their
+    /// 0.21 γ_self: a call that reaches one of them is an error where its width is negative.
+    pub self_in_air: bool,
 }
 
 impl Default for Options {
@@ -74,6 +93,8 @@ impl Default for Options {
             line_mixing: true,
             subtract_pedestal: false,
             taper: false,
+            van_vleck_huber: false,
+            self_in_air: false,
         }
     }
 }
@@ -115,6 +136,19 @@ impl Options {
     /// These options with (`true`) or without (`false`) the taper of each line's profile.
     pub fn with_taper(mut self, taper: bool) -> Options {
         self.taper = taper;
+        self
+    }
+
+    /// These options with (`true`) or without (`false`) the Van Vleck–Huber shape.
+    pub fn with_van_vleck_huber(mut self, van_vleck_huber: bool) -> Options {
+        self.van_vleck_huber = van_vleck_huber;
+        self
+    }
+
+    /// These options with the widths and shifts of O₂ and N₂ in air taken to count the collisions with
+    /// the absorber itself (`true`) or not (`false`).
+    pub fn with_self_in_air(mut self, self_in_air: bool) -> Options {
+        self.self_in_air = self_in_air;
         self
     }
 
@@ -214,6 +248,9 @@ struct Species {
     isotopologue: u16,
     /// ln Q(T_ref).
     ln_q_ref: f64,
+    /// The part of air that is this molecule (`line::share_of_air`), with `Options::self_in_air`; 0
+    /// otherwise.
+    share: f64,
 }
 
 /// The condition-independent data of one line.
@@ -300,6 +337,7 @@ fn resolve_species(
         molecule,
         isotopologue,
         ln_q_ref: value.q.ln(),
+        share: 0.0,
     };
     Ok((mass, species))
 }
@@ -316,12 +354,10 @@ impl LineByLine {
     ///
     /// - [`Error::InvalidInput`] if the options are invalid (a cutoff that is not finite and
     ///   positive, a `cull_below` that is not finite and non-negative, both `taper` and
-    ///   `subtract_pedestal`), if a line has
-    ///   line-mixing coefficients that are used and the pedestals are to be subtracted (the
-    ///   pedestal of such a line is not defined here), if an isotopologue has
-    ///   no known mass (some TIPS-2021 isotopologues are not in the isotopologue table), or if
-    ///   its partition function does not cover 296 K or is not finite and positive there; the
-    ///   message names the isotopologue (and the table's range, when known).
+    ///   `subtract_pedestal`), if an isotopologue has no known mass (some TIPS-2021 isotopologues
+    ///   are not in the isotopologue table), or if its partition function does not cover 296 K or
+    ///   is not finite and positive there; the message names the isotopologue (and the table's
+    ///   range, when known).
     /// - [`Error::MissingPartitionFunction`] if an isotopologue has no partition function.
     pub fn new<P: PartitionFunction + 'static>(
         lines: &LineList,
@@ -350,7 +386,10 @@ impl LineByLine {
             let s = match index.get(&key) {
                 Some(&s) => s,
                 None => {
-                    let (mass, sp) = resolve_species(&*partition, key.0, key.1)?;
+                    let (mass, mut sp) = resolve_species(&*partition, key.0, key.1)?;
+                    if options.self_in_air {
+                        sp.share = line::share_of_air(key.0);
+                    }
                     species.push(sp);
                     masses.push(mass);
                     index.insert(key, species.len() - 1);
@@ -368,13 +407,6 @@ impl LineByLine {
                     mixed.len() - 1
                 }),
             });
-        }
-        if options.subtract_pedestal && !mixed.is_empty() {
-            return Err(Error::InvalidInput(format!(
-                "subtract_pedestal is not available with line mixing, and {} of the lines have \
-                 mixing coefficients: turn line_mixing off, or leave the pedestals in",
-                mixed.len()
-            )));
         }
         Ok(LineByLine {
             options,
@@ -430,8 +462,10 @@ impl LineByLine {
     ///
     /// # Errors
     ///
-    /// - [`Error::InvalidInput`] if the grid is not finite and strictly increasing, if a
-    ///   condition is invalid (see [`Condition`]), or if `out` has the wrong length.
+    /// - [`Error::InvalidInput`] if the grid is not finite and strictly increasing (or has
+    ///   negative wavenumbers, with [`Options::van_vleck_huber`]), if a condition is invalid (see
+    ///   [`Condition`]), if `out` has the wrong length, or if the width of a line that reaches the
+    ///   grid would be negative with [`Options::self_in_air`].
     /// - [`Error::OutsideTable`] if a temperature is outside an isotopologue's partition
     ///   function (the first in condition order, then isotopologue order, the order of first
     ///   appearance in the sorted line list), and [`Error::InvalidInput`] if a partition
@@ -651,10 +685,60 @@ impl LineByLine {
         conditions: &[Condition],
         out_len: usize,
     ) -> Result<Vec<PartitionRatio>> {
-        validate_grid(grid)?;
+        self.check_grid(grid)?;
         validate_conditions(conditions)?;
         check_len("out", out_len, &[conditions.len(), grid.len()])?;
+        self.check_widths(grid, conditions)?;
         self.partition_ratios(conditions)
+    }
+
+    /// `InvalidInput` unless `grid` is finite and strictly increasing, and not negative with the Van
+    /// Vleck–Huber shape.
+    fn check_grid(&self, grid: &[f64]) -> Result<()> {
+        validate_grid(grid)?;
+        match grid.first() {
+            Some(nu) if self.options.van_vleck_huber && *nu < 0.0 => Err(Error::InvalidInput(
+                format!("the wavenumber grid must not be negative with van_vleck_huber, not {nu}"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// `InvalidInput` if a line that reaches a point of `grid` has a negative width at one of
+    /// `conditions`: with `self_in_air`, one whose γ_air is less than the absorber's own part of it.
+    /// The lines of other bands do not matter: those of O₂ above 44 000 cm⁻¹ have such widths.
+    fn check_widths(&self, grid: &[f64], conditions: &[Condition]) -> Result<()> {
+        if grid.is_empty() || self.species.iter().all(|s| s.share == 0.0) {
+            return Ok(());
+        }
+        for line::Pass { line, mirrored } in self.passes(grid) {
+            let line = &self.lines[line];
+            let species = &self.species[line.species];
+            if species.share == 0.0 {
+                continue;
+            }
+            if self.window(grid, self.centre(line, mirrored)).is_empty() {
+                continue;
+            }
+            let negative = |c: &&Condition| {
+                let state = StateCondition {
+                    temperature: c.temperature,
+                    pressure: c.pressure,
+                    vmr: c.vmr,
+                };
+                let state = line::beyond_air(state, species.share);
+                line_shape(&state, &line.params, &line.constants, 0.0).y < 0.0
+            };
+            if let Some(c) = conditions.iter().find(negative) {
+                return Err(Error::InvalidInput(format!(
+                    "with self_in_air, the width of the line of molecule {} at {} cm⁻¹ is negative \
+                     at {} K and a VMR of {}: its gamma_air is less than {} times its gamma_self. \
+                     Leave the option off, or the line out",
+                    species.molecule, line.params.nu, c.temperature, c.vmr, species.share
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// ln(Q(T_ref)/Q(T)) and d ln Q/dT for every (condition, isotopologue), row-major.

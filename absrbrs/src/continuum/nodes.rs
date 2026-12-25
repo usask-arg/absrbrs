@@ -2,7 +2,7 @@
 //! columns, the radiation term, and the interpolation between the nodes.
 
 use super::Sigma;
-use crate::state::C2;
+use crate::state::{self, C2};
 use crate::{Error, Result};
 
 /// Checks the columns of a continuum, the nodes first, and its reference temperature (K) and
@@ -64,7 +64,7 @@ pub(super) fn check(
 pub(super) fn radiation(nu: f64, temperature: f64) -> [f64; 2] {
     let u = 0.5 * C2 * nu / temperature;
     let slope = -nu * u / (temperature * u.cosh() * u.cosh());
-    [nu * u.tanh(), slope]
+    [state::radiation(nu, temperature), slope]
 }
 
 /// Fills `sigma` (zeros) at the points `grid`, increasing, from the values `node` at the nodes

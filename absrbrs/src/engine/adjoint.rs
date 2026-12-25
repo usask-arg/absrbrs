@@ -10,14 +10,17 @@
 //! condition order, and each state gradient over the lines in sorted-ν₀ order, one term at a
 //! time. This departs from the parent spec §7.3 (per-tile partial sums combined in tile order),
 //! which would make the adjoint depend on where the tiles fall; see the phase 1c-ii follow-ups.
+//!
+//! With the Van Vleck–Huber shape σ = R(ν) σ′ and the lines make up σ′ (`line`): their weights are g R,
+//! and ∂L/∂T also has Σ g σ ∂ln R/∂T, from one evaluation of σ.
 
 use rayon::ThreadPool;
 
 use super::tile::Call;
-use super::{Condition, LineByLine, check_len, run, validate_conditions, validate_grid};
+use super::{Condition, LineByLine, check_len, run, validate_conditions};
 use crate::lines::LineField;
 use crate::profile::{self, Coefficients, LineProfile};
-use crate::state::line_shape_jacobians;
+use crate::state::{LineJacobians, Mixing};
 use crate::{Error, Result};
 
 /// The most memory, in bytes, for the contributions of one batch of conditions: the
@@ -109,7 +112,7 @@ impl LineByLine {
         grad: &[f64],
         pool: Option<&ThreadPool>,
     ) -> Result<LineGradient> {
-        validate_grid(grid)?;
+        self.check_grid(grid)?;
         validate_conditions(conditions)?;
         check_len("grad", grad.len(), &[conditions.len(), grid.len()])?;
         if let Some((i, g)) = grad.iter().enumerate().find(|(_, g)| !g.is_finite()) {
@@ -117,6 +120,7 @@ impl LineByLine {
                 "grad is not finite: {g} at index {i}"
             )));
         }
+        self.check_widths(grid, conditions)?;
         let ratios = self.partition_ratios(conditions)?;
         let mut fields: [Vec<f64>; LineField::COUNT] =
             std::array::from_fn(|_| vec![0.0; self.list_len]);
@@ -129,6 +133,9 @@ impl LineByLine {
             conditions,
             ratios: &ratios,
         };
+        // With the radiation term, σ = R(ν) σ′: the lines' weights for σ′ are g R.
+        let radiation = self.radiation(&call, grad, pool)?;
+        let grad = radiation.as_ref().map_or(grad, |r| &r.0[..]);
         let lines = self.candidate_lines(grid);
         let (start, n) = (lines.start, lines.len());
         // ∂L/∂(fields) of the lines that reach the grid, summed in condition order.
@@ -165,6 +172,11 @@ impl LineByLine {
                 state[3 * c..3 * c + 3].copy_from_slice(&s);
             }
         }
+        if let Some((_, temperature)) = radiation {
+            for (state, d) in state.chunks_mut(3).zip(temperature) {
+                state[0] += d;
+            }
+        }
         for (sum, l) in sums.iter().zip(lines) {
             let i = self.list_index[l];
             for (field, v) in fields.iter_mut().zip(sum) {
@@ -174,9 +186,43 @@ impl LineByLine {
         Ok(LineGradient { fields, state })
     }
 
+    /// With the Van Vleck–Huber shape, `grad` times R(ν), and the part of each condition's ∂L/∂T that
+    /// comes from R: Σ g σ ∂ln R/∂T, in grid order.
+    fn radiation(
+        &self,
+        call: &Call<'_>,
+        grad: &[f64],
+        pool: Option<&ThreadPool>,
+    ) -> Result<Option<(Vec<f64>, Vec<f64>)>> {
+        if !self.options.van_vleck_huber {
+            return Ok(None);
+        }
+        let mut weights = grad.to_vec();
+        let mut sigma = vec![0.0; grad.len()];
+        self.cross_section(call.grid, call.conditions, &mut sigma, pool)?;
+        let n = call.grid.len();
+        let rows = weights.chunks_mut(n).zip(sigma.chunks(n)).enumerate();
+        let temperature = rows.map(|(c, (weights, sigma))| {
+            let Some(radiation) = self.condition(call, c).radiation else {
+                return 0.0;
+            };
+            let points = weights.iter_mut().zip(sigma).zip(call.grid);
+            points
+                .map(|((g, s), &nu)| {
+                    let term = *g * s * radiation.log_slope(nu);
+                    *g *= radiation.at(nu);
+                    term
+                })
+                .sum()
+        });
+        let temperature = temperature.collect();
+        Ok(Some((weights, temperature)))
+    }
+
     /// One adjoint task: the contributions of the lines `first..first + out.len()` at condition
-    /// `condition`, with `g` = ∂L/∂σ on the grid at that condition. Each is computed over the
-    /// line's whole window; a line whose window misses the grid contributes zero.
+    /// `condition`, with `g` = ∂L/∂σ on the grid at that condition (times R(ν) with the Van Vleck–Huber
+    /// shape). Each is computed over the line's whole window; a line whose window misses the grid
+    /// contributes zero.
     fn adjoint_task(
         &self,
         call: &Call<'_>,
@@ -185,39 +231,74 @@ impl LineByLine {
         first: usize,
         out: &mut [Contribution],
     ) {
-        let (sc, ratios, mc) = self.condition(call, condition);
+        let at = self.condition(call, condition);
+        let sides: &[bool] = match at.radiation {
+            None => &[false],
+            Some(_) => &[false, true],
+        };
         for (l, out) in (first..).zip(out) {
             let line = &self.lines[l];
-            let window = self.window(call.grid, line.params.nu);
-            if window.is_empty() {
-                continue;
-            }
-            let ratio = ratios[line.species];
-            let j = line_shape_jacobians(&sc, &line.params, &line.constants, ratio);
-            let p = LineProfile::new(line.params.nu, j.shift, &j.q);
-            let (grid, g, tier) = (&call.grid[window.clone()], &g[window], self.options.tier);
-            let states = [j.state.temperature, j.state.pressure, j.state.vmr];
-            let directions = j.line.iter().chain(&states);
-            let Some(m) = self.mixing(line, mc.as_ref()) else {
-                let mut sums = profile::adjoint_sums(grid, g, &p, tier);
-                if let Some(pedestal) = self.pedestal(&p) {
-                    sums = pedestal.adjoint_sums(sums, g);
+            for &mirrored in sides {
+                let window = self.window(call.grid, self.centre(line, mirrored));
+                if window.is_empty() {
+                    continue;
                 }
-                for (o, d) in out.iter_mut().zip(directions) {
-                    *o = Coefficients::for_profile(&p, d).dot(&sums);
-                }
-                continue;
-            };
-            let mixed = self.mixed(p, &m);
-            let sums = profile::mixed_adjoint_sums(grid, g, &mixed, tier);
-            // r and m depend on T and p only.
-            let mut d_mixing = [[0.0; 2]; LineField::COUNT + 3];
-            d_mixing[LineField::COUNT] = m.temperature;
-            d_mixing[LineField::COUNT + 1] = m.pressure;
-            for ((o, d), d_mixing) in out.iter_mut().zip(directions).zip(d_mixing) {
-                let c = Coefficients::for_profile(&p, d);
-                *o = mixed.coefficients(&c, d_mixing).dot(&sums);
+                let (p, j) = self.line_jacobians(&at, line, mirrored);
+                let mixing = self.mixing(&at, line, mirrored);
+                self.add_adjoint(&call.grid[window.clone()], &g[window], p, &j, mixing, out);
             }
+        }
+    }
+
+    /// Adds the contribution of the line `p`, with its mixing if it has any, over the points `grid` of
+    /// its window to `out`; `j` holds the derivatives of its shape.
+    fn add_adjoint(
+        &self,
+        grid: &[f64],
+        g: &[f64],
+        p: LineProfile,
+        j: &LineJacobians,
+        mixing: Option<Mixing>,
+        out: &mut Contribution,
+    ) {
+        let tier = self.options.tier;
+        let states = [j.state.temperature, j.state.pressure, j.state.vmr];
+        let directions = j.line.iter().chain(&states);
+        let coefficients = directions.map(|d| Coefficients::for_profile(&p, d));
+        let unmixed = |p: &LineProfile| {
+            let sums = profile::adjoint_sums(grid, g, p, tier);
+            match self.pedestal(p) {
+                Some(pedestal) => pedestal.adjoint_sums(sums, g),
+                None => sums,
+            }
+        };
+        let Some(m) = mixing else {
+            let sums = unmixed(&p);
+            for (o, c) in out.iter_mut().zip(coefficients) {
+                *o += c.dot(&sums);
+            }
+            return;
+        };
+        // r and m depend on T and p only.
+        let d_mixing = |m: &Mixing| {
+            let mut d = [[0.0; 2]; LineField::COUNT + 3];
+            d[LineField::COUNT] = m.temperature;
+            d[LineField::COUNT + 1] = m.pressure;
+            d
+        };
+        let (mixed, m) = if self.options.subtract_pedestal {
+            let sums = unmixed(&p.scaled(m.r));
+            let own = out.iter_mut().zip(coefficients.clone()).zip(d_mixing(&m));
+            for ((o, c), [dr, _]) in own {
+                *o += c.scaled(&p, [m.r, dr]).dot(&sums);
+            }
+            self.dispersion(p, &m)
+        } else {
+            (self.mixed(p, &m), m)
+        };
+        let sums = profile::mixed_adjoint_sums(grid, g, &mixed, tier);
+        for ((o, c), d) in out.iter_mut().zip(coefficients).zip(d_mixing(&m)) {
+            *o += mixed.coefficients(&c, d).dot(&sums);
         }
     }
 }

@@ -30,7 +30,7 @@ use crate::faddeeva::rational::{Parts, Rational, scales};
 use crate::faddeeva::{FRAC_1_SQRT_PI, Kernel, Tier};
 use crate::state::LineShape;
 pub(crate) use mixing::{
-    MixedCoefficients, MixedProfile, WBlock, add_mixed_values, add_mixed_values_and_derivatives,
+    MixedCoefficients, MixedProfile, Taper, add_mixed_values, add_mixed_values_and_derivatives,
     mixed_adjoint_sums,
 };
 pub(crate) use pedestal::{Pedestal, subtract};
@@ -59,6 +59,14 @@ impl LineProfile {
             inv_width: 1.0 / q.doppler_width,
             amplitude: q.amplitude,
             y: q.y,
+        }
+    }
+
+    /// The profile with its amplitude times `factor`.
+    pub(crate) fn scaled(&self, factor: f64) -> LineProfile {
+        LineProfile {
+            amplitude: self.amplitude * factor,
+            ..*self
         }
     }
 
@@ -416,6 +424,13 @@ impl Coefficients {
             amplitude * dq.y,
             y,
         )
+    }
+
+    /// The coefficients of the line `p` with its amplitude times r ([`LineProfile::scaled`]), from
+    /// these of `p` itself: `r` is [r, ∂r/∂θ].
+    pub(crate) fn scaled(&self, p: &LineProfile, [r, dr]: [f64; 2]) -> Coefficients {
+        let a = r * self.a + p.amplitude * dr;
+        Coefficients::with(a, r * self.b, r * self.c, r * self.d, p.y)
     }
 
     /// The coefficients a, b, c and d of a line whose y is `y`.

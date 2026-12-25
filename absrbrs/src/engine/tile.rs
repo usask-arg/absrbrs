@@ -5,16 +5,14 @@
 
 use std::ops::Range;
 
-use super::{Condition, EngineLine, LineByLine, LineJacobianLayout, State};
+use super::line::{Pass, Radiation};
+use super::{Condition, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
 use crate::profile::{
     self, Block, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile, Pedestal,
-    Point, WBlock,
+    Point, Taper,
 };
-use crate::state::{
-    LineShape, Mixing, MixingCondition, PartitionRatio, StateCondition, StateJacobian, line_shape,
-    line_shape_jacobians, line_shape_state_jacobian, line_shift,
-};
+use crate::state::{LineShape, Mixing, PartitionRatio, StateJacobian};
 
 /// The largest number of grid points in a tile: each task of a call is one (condition, tile)
 /// pair, and each call chooses its tile size from the grid length, the condition count and
@@ -226,41 +224,23 @@ impl LineByLine {
         a..b.max(a)
     }
 
-    /// The line-state input of condition `c`, its partition ratios by species, and its place
-    /// between the nodes of the mixing coefficients (if a line has any).
-    pub(super) fn condition<'a>(
-        &self,
-        call: &'a Call<'_>,
-        c: usize,
-    ) -> (
-        StateCondition<f64>,
-        &'a [PartitionRatio],
-        Option<MixingCondition>,
-    ) {
-        let condition = call.conditions[c];
-        let n = self.species.len();
-        let sc = StateCondition {
-            temperature: condition.temperature,
-            pressure: condition.pressure,
-            vmr: condition.vmr,
-        };
-        let mixing = self.mixing.as_ref();
-        let mc = mixing.map(|m| MixingCondition::new(m.temperatures(), &sc));
-        (sc, &call.ratios[c * n..(c + 1) * n], mc)
-    }
-
-    /// The mixing of `line` at the condition `mc` (from [`condition`](Self::condition)), or
-    /// `None` for a line without mixing. If the lines are tapered, one without mixing gets a mixing of
-    /// nothing: the paths of the mixed lines are the ones that taper.
-    pub(super) fn mixing(&self, line: &EngineLine, mc: Option<&MixingCondition>) -> Option<Mixing> {
-        let own = || Some(mc?.of(self.mixing.as_ref()?, line.mixing?));
-        own().or(self.options.taper.then_some(Mixing::NONE))
-    }
-
     /// The profile of the line `p` with the mixing `mixing`, tapered if the lines are.
     pub(super) fn mixed(&self, p: LineProfile, mixing: &Mixing) -> MixedProfile {
-        let taper = self.options.taper.then_some(self.options.cutoff);
-        MixedProfile::new(p, mixing, taper)
+        let taper = self.options.taper;
+        MixedProfile::new(
+            p,
+            mixing,
+            taper.then_some(Taper::Squared(self.options.cutoff)),
+        )
+    }
+
+    /// The part A m L (1 − u²) of the line `p` with the mixing `mixing`, if the pedestals are
+    /// subtracted, and its mixing (r = 0). The other part is the line without mixing whose amplitude is
+    /// A r, less its pedestal.
+    pub(super) fn dispersion(&self, p: LineProfile, mixing: &Mixing) -> (MixedProfile, Mixing) {
+        let mixing = mixing.dispersion();
+        let taper = Taper::Linear(self.options.cutoff);
+        (MixedProfile::new(p, &mixing, Some(taper)), mixing)
     }
 
     /// The pedestal of the line `p`, if the pedestals are subtracted.
@@ -301,17 +281,19 @@ impl LineByLine {
             return;
         }
         let grid = &call.grid[start..start + out.len()];
-        let (sc, ratios, mc) = self.condition(call, condition);
-        for line in &self.lines[self.candidate_lines(grid)] {
-            let window = self.window(grid, line.params.nu);
+        let at = self.condition(call, condition);
+        for Pass { line, mirrored } in self.passes(grid) {
+            let line = &self.lines[line];
+            let window = self.window(grid, self.centre(line, mirrored));
             if window.is_empty() {
                 continue;
             }
-            let lq = ratios[line.species].log_q_ratio;
-            let q = line_shape(&sc, &line.params, &line.constants, lq);
-            let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
-            let mixing = self.mixing(line, mc.as_ref());
+            let p = self.line_profile(&at, line, mirrored);
+            let mixing = self.mixing(&at, line, mirrored);
             self.add_values(&grid[window.clone()], p, mixing, &mut out[window]);
+        }
+        if let Some(radiation) = at.radiation {
+            radiation.multiply(grid, &[], out, &mut []);
         }
     }
 
@@ -319,40 +301,115 @@ impl LineByLine {
     /// of its window.
     fn add_values(&self, grid: &[f64], p: LineProfile, mixing: Option<Mixing>, out: &mut [f64]) {
         let tier = self.options.tier;
+        let unmixed = |p: &LineProfile, out: &mut [f64]| {
+            profile::add_values(grid, p, tier, out);
+            self.subtract_pedestal(p, &[], out, &mut []);
+        };
         match mixing {
-            None => {
-                profile::add_values(grid, &p, tier, out);
-                self.subtract_pedestal(&p, &[], out, &mut []);
+            None => unmixed(&p, out),
+            Some(m) if self.options.subtract_pedestal => {
+                unmixed(&p.scaled(m.r), out);
+                profile::add_mixed_values(grid, &self.dispersion(p, &m).0, tier, out);
             }
             Some(m) => profile::add_mixed_values(grid, &self.mixed(p, &m), tier, out),
         }
     }
 
-    /// Adds the σ and the state rows of the mixed line `p`, and what `more` adds, to `out` and
-    /// `rows`, on the points `grid` of its window; `coefficients` are those of the directions
-    /// `states` without mixing.
+    /// Adds the σ of the line `p`, with its mixing if it has any, and its derivatives to `out`, to
+    /// the state rows `rows` and to the values `lines` of the line parameters, on the points `grid` of
+    /// its window. `coefficients` are those of the directions `states`, and `targets` the terms of the
+    /// line parameters, without mixing.
     #[allow(clippy::too_many_arguments)]
-    fn add_mixed<const N: usize>(
+    fn add_derivatives<const N: usize>(
         &self,
         grid: &[f64],
-        p: &MixedProfile,
-        mixing: &Mixing,
+        p: LineProfile,
+        mixing: Option<Mixing>,
         states: &[State; N],
         coefficients: &[Coefficients; N],
+        targets: &[Target],
         out: &mut [f64],
         rows: &mut [&mut [f64]; N],
-        more: impl FnMut(usize, &WBlock),
+        lines: &mut [LineSlice<'_>],
     ) {
-        let coefficients = std::array::from_fn(|k| {
-            let d_mixing = match states[k] {
-                State::Temperature => mixing.temperature,
-                State::Pressure => mixing.pressure,
-                State::Vmr => [0.0; 2],
-            };
-            p.coefficients(&coefficients[k], d_mixing)
-        });
+        let Some(m) = mixing else {
+            self.add_unmixed(grid, &p, coefficients, targets, out, rows, lines);
+            return;
+        };
+        let (mixed, m) = if self.options.subtract_pedestal {
+            let own = std::array::from_fn(|k| {
+                coefficients[k].scaled(&p, [m.r, d_mixing(&m, states[k])[0]])
+            });
+            let own_targets: Vec<Target> = targets
+                .iter()
+                .map(|&(c, slice, offset)| (c.scaled(&p, [m.r, 0.0]), slice, offset))
+                .collect();
+            self.add_unmixed(grid, &p.scaled(m.r), &own, &own_targets, out, rows, lines);
+            self.dispersion(p, &m)
+        } else {
+            (self.mixed(p, &m), m)
+        };
+        let coefficients =
+            std::array::from_fn(|k| mixed.coefficients(&coefficients[k], d_mixing(&m, states[k])));
+        let targets: Vec<(MixedCoefficients, usize, usize)> = targets
+            .iter()
+            .map(|(c, slice, offset)| (mixed.coefficients(c, [0.0; 2]), *slice, *offset))
+            .collect();
+        profile::add_mixed_values_and_derivatives(
+            grid,
+            &mixed,
+            &coefficients,
+            self.options.tier,
+            out,
+            rows,
+            |start, block| {
+                for (c, slice, offset) in &targets {
+                    block.add_terms(c, &mut lines[*slice].values[offset + start..]);
+                }
+            },
+        );
+    }
+
+    /// [`add_derivatives`](Self::add_derivatives) for the line `p` without mixing, less its pedestal
+    /// if the pedestals are subtracted.
+    #[allow(clippy::too_many_arguments)]
+    fn add_unmixed<const N: usize>(
+        &self,
+        grid: &[f64],
+        p: &LineProfile,
+        coefficients: &[Coefficients; N],
+        targets: &[Target],
+        out: &mut [f64],
+        rows: &mut [&mut [f64]; N],
+        lines: &mut [LineSlice<'_>],
+    ) {
         let tier = self.options.tier;
-        profile::add_mixed_values_and_derivatives(grid, p, &coefficients, tier, out, rows, more);
+        match *targets {
+            // No parameter term on this line: the state path.
+            [] => {
+                profile::add_values_and_derivatives(grid, p, coefficients, tier, out, rows, ());
+            }
+            // One parameter term on this line (the common case): its slice directly, the same
+            // arithmetic as below, without the loop over the targets.
+            [(c, slice, offset)] => {
+                let values = &mut lines[slice].values[offset..];
+                let more = OneTarget { c, values };
+                profile::add_values_and_derivatives(grid, p, coefficients, tier, out, rows, more);
+            }
+            _ => {
+                let more = EachTarget {
+                    targets,
+                    lines: &mut *lines,
+                };
+                profile::add_values_and_derivatives(grid, p, coefficients, tier, out, rows, more);
+            }
+        }
+        if let Some(pedestal) = self.subtract_pedestal(p, coefficients, out, rows) {
+            for (c, slice, offset) in targets {
+                let values = &mut lines[*slice].values[*offset..offset + grid.len()];
+                profile::subtract(values, pedestal.derivative(c));
+            }
+        }
     }
 
     /// The Jacobian task: σ and ∂σ/∂θ for the N directions `states` at the task's grid
@@ -378,42 +435,30 @@ impl LineByLine {
             return;
         }
         let grid = &call.grid[start..start + out.len()];
-        let (sc, ratios, mc) = self.condition(call, condition);
-        for line in &self.lines[self.candidate_lines(grid)] {
-            let window = self.window(grid, line.params.nu);
+        let at = self.condition(call, condition);
+        for Pass { line, mirrored } in self.passes(grid) {
+            let line = &self.lines[line];
+            let window = self.window(grid, self.centre(line, mirrored));
             if window.is_empty() {
                 continue;
             }
-            let ratio = ratios[line.species];
-            let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
+            let (p, q, dq) = self.line_state_jacobian(&at, line, mirrored);
             let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
-            let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
-            let (grid, out) = (&grid[window.clone()], &mut out[window]);
-            if let Some(m) = self.mixing(line, mc.as_ref()) {
-                let p = self.mixed(p, &m);
-                self.add_mixed(
-                    grid,
-                    &p,
-                    &m,
-                    states,
-                    &coefficients,
-                    out,
-                    &mut rows,
-                    |_, _| (),
-                );
-                continue;
-            }
-            profile::add_values_and_derivatives(
-                grid,
-                &p,
+            self.add_derivatives(
+                &grid[window.clone()],
+                p,
+                self.mixing(&at, line, mirrored),
+                states,
                 &coefficients,
-                self.options.tier,
-                out,
+                &[],
+                &mut out[window],
                 &mut rows,
-                (),
+                &mut [],
             );
-            self.subtract_pedestal(&p, &coefficients, out, &mut rows);
+        }
+        if let Some(radiation) = at.radiation {
+            radiation.multiply(grid, states, out, &mut jac);
         }
     }
 
@@ -447,39 +492,38 @@ impl LineByLine {
             return;
         }
         let grid = &call.grid[start..start + out.len()];
-        let (sc, ratios, mc) = self.condition(call, condition);
-        let candidates = self.candidate_lines(grid);
+        let at = self.condition(call, condition);
         let terms = &layout.terms;
-        let mut t = terms.partition_point(|term| term.line < candidates.start);
-        // (coefficients, slice of `lines`, offset of the window's first point in it).
-        let mut targets: Vec<(Coefficients, usize, usize)> = Vec::new();
-        // The same for a line with mixing.
-        let mut mixed: Vec<(MixedCoefficients, usize, usize)> = Vec::new();
-        for l in candidates {
+        // The terms from `t` on are those of the passes to come. The mirror images start again from
+        // the first line.
+        let (mut t, mut images) = (0, None);
+        let mut targets: Vec<Target> = Vec::new();
+        for Pass { line: l, mirrored } in self.passes(grid) {
+            if images != Some(mirrored) {
+                t = terms.partition_point(|term| term.line < l);
+                images = Some(mirrored);
+            }
             let line = &self.lines[l];
             let first = t;
             while t < terms.len() && terms[t].line == l {
                 t += 1;
             }
-            let window = self.window(grid, line.params.nu);
+            let window = self.window(grid, self.centre(line, mirrored));
             if window.is_empty() {
                 continue;
             }
-            let ratio = ratios[line.species];
-            let mixing = self.mixing(line, mc.as_ref());
+            let mixing = self.mixing(&at, line, mirrored);
             if N == 0 && first == t {
                 // No state direction and no parameter term on this line: σ alone, as in
                 // `values_task` (bitwise the same σ, without the derivative triplet).
-                let q = line_shape(&sc, &line.params, &line.constants, ratio.log_q_ratio);
-                let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
+                let p = self.line_profile(&at, line, mirrored);
                 self.add_values(&grid[window.clone()], p, mixing, &mut out[window]);
                 continue;
             }
             targets.clear();
-            let (q, dq, p) = if first < t {
+            let (p, q, dq) = if first < t {
                 // One evaluation of the line state for q, its shift and both Jacobians.
-                let j = line_shape_jacobians(&sc, &line.params, &line.constants, ratio);
-                let p = LineProfile::new(line.params.nu, j.shift, &j.q);
+                let (p, j) = self.line_jacobians(&at, line, mirrored);
                 for term in &terms[first..t] {
                     let dq = combine(&j.line, &layout.weights[term.weights.clone()]);
                     let slice = lines.partition_point(|s| s.param < term.param);
@@ -488,87 +532,83 @@ impl LineByLine {
                     let c = Coefficients::for_profile(&p, &dq);
                     targets.push((c, slice, k - lines[slice].start));
                 }
-                (j.q, j.state, p)
+                (p, j.q, j.state)
             } else {
-                let (q, dq) = line_shape_state_jacobian(&sc, &line.params, &line.constants, ratio);
-                let p = LineProfile::new(line.params.nu, line_shift(&sc, &line.params), &q);
-                (q, dq, p)
+                self.line_state_jacobian(&at, line, mirrored)
             };
             let coefficients = states.map(|s| Coefficients::new(&q, pick(&dq, s)));
             let mut rows = jac.each_mut().map(|row| &mut row[window.clone()]);
-            if let Some(m) = mixing {
-                let p = self.mixed(p, &m);
-                mixed.clear();
-                mixed.extend(
-                    targets
-                        .iter()
-                        .map(|(c, slice, offset)| (p.coefficients(c, [0.0; 2]), *slice, *offset)),
-                );
-                self.add_mixed(
-                    &grid[window.clone()],
-                    &p,
-                    &m,
-                    states,
-                    &coefficients,
-                    &mut out[window],
-                    &mut rows,
-                    |start, block| {
-                        for (c, slice, offset) in &mixed {
-                            block.add_terms(c, &mut lines[*slice].values[offset + start..]);
-                        }
-                    },
-                );
-                continue;
-            }
-            let n = window.len();
-            let (grid, out, tier) = (&grid[window.clone()], &mut out[window], self.options.tier);
-            match targets[..] {
-                // No parameter term on this line: the state path of `jacobian_task`.
-                [] => profile::add_values_and_derivatives(
-                    grid,
-                    &p,
-                    &coefficients,
-                    tier,
-                    out,
-                    &mut rows,
-                    (),
-                ),
-                // One parameter term on this line (the common case): its slice directly, the
-                // same arithmetic as below, without the loop over the targets.
-                [(c, slice, offset)] => {
-                    let values = &mut lines[slice].values[offset..];
-                    profile::add_values_and_derivatives(
-                        grid,
-                        &p,
-                        &coefficients,
-                        tier,
-                        out,
-                        &mut rows,
-                        OneTarget { c, values },
-                    );
-                }
-                _ => profile::add_values_and_derivatives(
-                    grid,
-                    &p,
-                    &coefficients,
-                    tier,
-                    out,
-                    &mut rows,
-                    EachTarget {
-                        targets: &targets,
-                        lines: &mut lines,
-                    },
-                ),
-            }
-            if let Some(pedestal) = self.subtract_pedestal(&p, &coefficients, out, &mut rows) {
-                for (c, slice, offset) in &targets {
-                    let values = &mut lines[*slice].values[*offset..offset + n];
-                    profile::subtract(values, pedestal.derivative(c));
-                }
+            self.add_derivatives(
+                &grid[window.clone()],
+                p,
+                mixing,
+                states,
+                &coefficients,
+                &targets,
+                &mut out[window],
+                &mut rows,
+                &mut lines,
+            );
+        }
+        if let Some(radiation) = at.radiation {
+            radiation.multiply(grid, states, out, &mut jac);
+            for slice in &mut lines {
+                radiation.multiply_line(call.grid, layout, start..start + grid.len(), slice);
             }
         }
     }
 }
+
+/// [∂r/∂θ, ∂m/∂θ] of a line's mixing for a state direction.
+fn d_mixing(mixing: &Mixing, state: State) -> [f64; 2] {
+    match state {
+        State::Temperature => mixing.temperature,
+        State::Pressure => mixing.pressure,
+        State::Vmr => [0.0; 2],
+    }
+}
+
+impl Radiation {
+    /// Multiplies σ, `out`, and its derivatives in the directions `states`, `rows`, at the points
+    /// `grid` by R(ν): with the derivative of R with respect to T in that direction.
+    fn multiply<const N: usize>(
+        &self,
+        grid: &[f64],
+        states: &[State; N],
+        out: &mut [f64],
+        rows: &mut [&mut [f64]; N],
+    ) {
+        for (i, &nu) in grid.iter().enumerate() {
+            let r = self.at(nu);
+            out[i] *= r;
+            for (row, state) in rows.iter_mut().zip(states) {
+                row[i] *= r;
+                if *state == State::Temperature {
+                    row[i] += self.log_slope(nu) * out[i];
+                }
+            }
+        }
+    }
+
+    /// Multiplies the values `slice` of a line parameter on the points `tile` of `grid` by R(ν).
+    fn multiply_line(
+        &self,
+        grid: &[f64],
+        layout: &LineJacobianLayout,
+        tile: Range<usize>,
+        slice: &mut LineSlice<'_>,
+    ) {
+        let segments = layout.segments(slice.param).iter();
+        let points = segments.flat_map(|s| s.start.max(tile.start)..s.end.min(tile.end));
+        for (v, i) in slice.values.iter_mut().zip(points) {
+            *v *= self.at(grid[i]);
+        }
+    }
+}
+
+/// A line parameter's term on a line: its coefficients, its slice of the task's `lines`, and the
+/// offset of the window's first point in it.
+type Target = (Coefficients, usize, usize);
 
 /// The parameter terms of a line with one target: its coefficients, and its values from the
 /// window's first point on.
@@ -591,10 +631,9 @@ impl LineTerms for OneTarget<'_> {
     }
 }
 
-/// The parameter terms of a line with several targets ((coefficients, slice of `lines`, offset
-/// of the window's first point in it)).
+/// The parameter terms of a line with several targets.
 struct EachTarget<'t, 'a> {
-    targets: &'t [(Coefficients, usize, usize)],
+    targets: &'t [Target],
     lines: &'t mut [LineSlice<'a>],
 }
 

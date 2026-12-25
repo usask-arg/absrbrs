@@ -16,6 +16,11 @@
 //! coefficient of F_x: so a tapered derivative is T times the one without the taper, plus
 //! b·F·∂T/∂x. Each block's K, L, K_x and K_y are multiplied by T once ([`WBlock::taper`]), before
 //! the loops over the derivatives.
+//!
+//! With the pedestals subtracted (`Options::subtract_pedestal`) a line with mixing contributes
+//! A r (K − K_W) + A m L (1 − u²). The first part is a line without mixing whose amplitude is A r, on
+//! the paths of those; the second one is here, with r = 0 (`Mixing::dispersion`) and T = 1 − u²
+//! ([`Taper::Linear`]).
 
 use std::marker::PhantomData;
 
@@ -27,6 +32,16 @@ use crate::faddeeva::rational::Rational;
 use crate::faddeeva::{Complex64, Tier};
 use crate::state::Mixing;
 
+/// The factor T of a line's profile, by the distance W (cm⁻¹) at which it is zero, with
+/// u = (ν − ν₀′)/W.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Taper {
+    /// T = 1 − u².
+    Linear(f64),
+    /// T = (1 − u²)².
+    Squared(f64),
+}
+
 /// One line's profile with its mixing.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MixedProfile {
@@ -35,20 +50,23 @@ pub(crate) struct MixedProfile {
     m: f64,
     /// A r and A m.
     amplitudes: [f64; 2],
-    /// (σ_D/W)², if the line is tapered: u² = x² (σ_D/W)².
-    taper: Option<f64>,
+    /// The taper, if there is one, with (σ_D/W)² in place of W: u² = x² (σ_D/W)².
+    taper: Option<Taper>,
 }
 
 impl MixedProfile {
-    /// The line `line` with the mixing `mixing`, tapered to zero at the distance `taper` (cm⁻¹) from
-    /// its centre if there is one.
-    pub(crate) fn new(line: LineProfile, mixing: &Mixing, taper: Option<f64>) -> MixedProfile {
+    /// The line `line` with the mixing `mixing`, and the taper `taper` if there is one.
+    pub(crate) fn new(line: LineProfile, mixing: &Mixing, taper: Option<Taper>) -> MixedProfile {
+        let scale = |cutoff: f64| (cutoff * line.inv_width).powi(-2);
         MixedProfile {
             line,
             r: mixing.r,
             m: mixing.m,
             amplitudes: [line.amplitude * mixing.r, line.amplitude * mixing.m],
-            taper: taper.map(|cutoff| (cutoff * line.inv_width).powi(-2)),
+            taper: taper.map(|t| match t {
+                Taper::Linear(cutoff) => Taper::Linear(scale(cutoff)),
+                Taper::Squared(cutoff) => Taper::Squared(scale(cutoff)),
+            }),
         }
     }
 
@@ -147,31 +165,37 @@ impl WBlock {
     }
 
     /// Tapers the block's points for the derivatives, if the line is tapered: K, L, K_x and K_y times
-    /// T = (1 − u²)², and F·∂T/∂x, with F = r K + m L before that.
+    /// T, and F·∂T/∂x, with F = r K + m L before that.
     #[inline(always)]
     fn taper(&mut self, p: &MixedProfile) {
         self.tapered = p.taper.is_some();
-        if let Some(scale) = p.taper {
-            self.apply_taper(scale, p.r, p.m);
+        match p.taper {
+            None => {}
+            Some(Taper::Linear(scale)) => self.apply_taper::<1>(scale, p.r, p.m),
+            Some(Taper::Squared(scale)) => self.apply_taper::<2>(scale, p.r, p.m),
         }
     }
 
-    /// [`taper`](Self::taper) with u² = `scale`·x².
+    /// [`taper`](Self::taper) with T = (1 − u²)^`POWER` (1 or 2) and u² = `scale`·x².
     #[cfg_attr(absrbrs_check_vectorised, inline(never))]
     #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-    fn apply_taper(&mut self, scale: f64, r: f64, m: f64) {
+    fn apply_taper<const POWER: u8>(&mut self, scale: f64, r: f64, m: f64) {
         let n = self.len.min(BLOCK);
         #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             let scaled = scale * self.x[i];
             let rest = 1.0 - scaled * self.x[i];
-            let taper = rest * rest;
+            let (taper, slope) = if POWER == 1 {
+                (rest, -2.0 * scaled)
+            } else {
+                (rest * rest, -4.0 * scaled * rest)
+            };
             let f = r * self.k[i] + m * self.l[i];
             self.k[i] *= taper;
             self.l[i] *= taper;
             self.k_x[i] *= taper;
             self.k_y[i] *= taper;
-            self.f_t_x[i] = f * (-4.0 * scaled * rest);
+            self.f_t_x[i] = f * slope;
         }
     }
 
@@ -180,25 +204,27 @@ impl WBlock {
     #[inline(always)]
     fn add_values(&self, p: &MixedProfile, out: &mut [f64]) {
         match p.taper {
-            None => self.mixed_values::<false>(p.amplitudes, 0.0, out),
-            Some(scale) => self.mixed_values::<true>(p.amplitudes, scale, out),
+            None => self.mixed_values::<0>(p.amplitudes, 0.0, out),
+            Some(Taper::Linear(scale)) => self.mixed_values::<1>(p.amplitudes, scale, out),
+            Some(Taper::Squared(scale)) => self.mixed_values::<2>(p.amplitudes, scale, out),
         }
     }
 
-    /// [`add_values`](Self::add_values) for a line that is `TAPERED`, with u² = `scale`·x², or not.
+    /// [`add_values`](Self::add_values) with T = (1 − u²)^`POWER` (0, 1 or 2) and u² = `scale`·x².
     #[cfg_attr(absrbrs_check_vectorised, inline(never))]
     #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-    fn mixed_values<const TAPERED: bool>(&self, [ar, am]: [f64; 2], scale: f64, out: &mut [f64]) {
+    fn mixed_values<const POWER: u8>(&self, [ar, am]: [f64; 2], scale: f64, out: &mut [f64]) {
         // One bound for the slice and the arrays, so that the indexing below needs no check.
         let n = self.len.min(BLOCK);
         let out = &mut out[..n];
         #[allow(clippy::needless_range_loop)]
         for i in 0..n {
-            out[i] = if TAPERED {
-                let rest = 1.0 - scale * self.x[i] * self.x[i];
-                fma(rest * rest, fma(ar, self.k[i], am * self.l[i]), out[i])
-            } else {
+            out[i] = if POWER == 0 {
                 fma(ar, self.k[i], fma(am, self.l[i], out[i]))
+            } else {
+                let rest = 1.0 - scale * self.x[i] * self.x[i];
+                let taper = if POWER == 1 { rest } else { rest * rest };
+                fma(taper, fma(ar, self.k[i], am * self.l[i]), out[i])
             };
         }
     }
@@ -462,14 +488,16 @@ mod tests {
             }
         }
 
-        /// With a taper, σ is T·A F and a derivative T times the one without it, plus b F ∂T/∂x, to
-        /// 1e-14 of the sum of the terms' sizes; and the adjoint sums give the same derivative.
+        /// With either taper, σ is T·A F and a derivative T times the one without it, plus
+        /// b F ∂T/∂x, to 1e-14 of the sum of the terms' sizes; and the adjoint sums give the same
+        /// derivative.
         #[test]
-        fn the_taper_multiplies_the_terms((p, grid) in case(), seed in 0..1000u64) {
+        fn the_taper_multiplies_the_terms((p, grid) in case(), seed in 0..1000u64, squared: bool) {
             // Far enough that u² stays below 1 for the whole grid.
             let reach = grid.iter().map(|nu| (nu - p.nu0 - p.shift).abs()).fold(0.0, f64::max);
             let cutoff = 1.25 * reach + 1e-3;
-            let mixed = MixedProfile::new(p, &MIXING, Some(cutoff));
+            let kind = if squared { Taper::Squared } else { Taper::Linear };
+            let mixed = MixedProfile::new(p, &MIXING, Some(kind(cutoff)));
             let plain = MixedProfile::new(p, &MIXING, None);
             let [a, b, c, d] = [0.3, -1.7, 0.9, 2.2].map(|v| v * p.amplitude);
             let c = plain.coefficients(&Coefficients::with(a, b, c, d, p.y), MIXING.temperature);
@@ -489,7 +517,12 @@ mod tests {
                 for (i, [x, k, l, kx, ky]) in pointwise(&grid, &p, tier).into_iter().enumerate() {
                     let u = x / (cutoff * p.inv_width);
                     let rest = 1.0 - u * u;
-                    let (t, t_x) = (rest * rest, -4.0 * u * rest / (cutoff * p.inv_width));
+                    let u_x = 1.0 / (cutoff * p.inv_width);
+                    let (t, t_x) = if squared {
+                        (rest * rest, -4.0 * u * rest * u_x)
+                    } else {
+                        (rest, -2.0 * u * u_x)
+                    };
                     let [f_k, f_l] = [MIXING.r * k, MIXING.m * l];
                     let (sum, size) = (f_k + f_l, f_k.abs() + f_l.abs());
                     let error = (out[i] - p.amplitude * sum * t).abs();
