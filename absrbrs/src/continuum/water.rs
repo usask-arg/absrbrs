@@ -138,7 +138,16 @@ impl WaterContinuum {
         let evaluate = |grid: &[f64], condition: &Condition, sigma: &mut [Sigma]| {
             interpolate(nodes, self.step, grid, sigma, |j| self.node(j, condition));
         };
-        cross_sections(grid, conditions, states, (out, jac), pool, evaluate)
+        let output = (out, jac);
+        cross_sections(
+            grid,
+            conditions,
+            states,
+            output,
+            pool,
+            Condition::clone,
+            evaluate,
+        )
     }
 
     /// σ and its derivatives at the node `j`.

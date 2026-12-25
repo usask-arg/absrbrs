@@ -150,7 +150,16 @@ impl CollisionInducedAbsorption {
                 evaluate(band, grid, condition, sigma);
             }
         };
-        cross_sections(grid, conditions, states, (out, jac), pool, evaluate)
+        let output = (out, jac);
+        cross_sections(
+            grid,
+            conditions,
+            states,
+            output,
+            pool,
+            Condition::clone,
+            evaluate,
+        )
     }
 }
 

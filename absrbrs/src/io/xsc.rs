@@ -131,8 +131,8 @@ pub fn read_hitran_xsc<P: AsRef<Path>>(
 ///
 /// The tables are a part of LBLRTM, which AER licenses for scientific and research purposes only, and not
 /// for use in a commercial product without its written consent. This crate does not contain them, and its
-/// licence does not cover them. Unlike LBLRTM, which broadens them with the pressure of the layer, this
-/// crate uses them as they are.
+/// licence does not cover them. Most were measured at a low pressure, and are broadened for a higher one,
+/// as LBLRTM does; see [`CrossSectionTable::with_broadening`].
 ///
 /// # Errors
 ///
