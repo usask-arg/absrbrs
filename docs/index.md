@@ -11,7 +11,7 @@ Fast tier, a faster, more accurate Accurate tier and the comparison with HAPI an
 ({doc}`validation/comparison`) are done, and so is first-order line mixing with AER's line files
 (phase 2, part 1), the water-vapour continuum (part 2), collision-induced absorption (part 3),
 the CO₂ continuum (part 4), the options that reproduce LBLRTM's lines (part 5, {doc}`theory/lblrtm`)
-and tabulated cross sections (part 6).
+and tabulated cross sections (parts 6 and 7).
 It is not published on PyPI
 or crates.io; see {doc}`installation` to build it.
 ```
