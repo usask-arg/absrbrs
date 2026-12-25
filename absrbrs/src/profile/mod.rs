@@ -16,6 +16,7 @@
 //! A × `faddeeva::kernel_value` there; the kernel's accuracy bounds hold for them all the same.
 
 mod mixing;
+mod pedestal;
 
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -32,6 +33,7 @@ pub(crate) use mixing::{
     MixedCoefficients, MixedProfile, WBlock, add_mixed_values, add_mixed_values_and_derivatives,
     mixed_adjoint_sums,
 };
+pub(crate) use pedestal::{Pedestal, subtract};
 
 /// The inputs of one line's profile at one condition.
 #[derive(Clone, Copy, Debug)]
@@ -378,8 +380,8 @@ fn add_values_on<T: Composite>(grid: &[f64], p: &LineProfile, out: &mut [f64]) {
     });
 }
 
-/// The coefficients of one line's derivative with respect to one direction θ (spec §6.4,
-/// without the pedestal term): ∂σ/∂θ = a·K + (b + c·x)·K_x + d·K_y, with a = ∂A/∂θ,
+/// The coefficients of one line's derivative with respect to one direction θ (spec §6.4; the
+/// pedestal term is [`Pedestal`]'s): ∂σ/∂θ = a·K + (b + c·x)·K_x + d·K_y, with a = ∂A/∂θ,
 /// b = −A (∂ν₀′/∂θ)/σ_D, c = −A (∂σ_D/∂θ)/σ_D and d = A ∂y/∂θ; and the same folded into the
 /// factors of the rational forms at the line's y (`rational::scales`): a·C y, b·2C y, c·2C y
 /// and d·C. `lean` marks a = c = 0 exactly (the pressure and VMR directions, where neither A

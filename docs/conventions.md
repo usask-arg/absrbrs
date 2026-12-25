@@ -31,6 +31,14 @@ G in atm⁻², given at one or more temperatures and linear between them ({doc}`
 "Line mixing"). They are used by default where a list has them. With line mixing a cross section can
 be slightly negative, and is returned as it is.
 
+## Cutoff, pedestals and continua
+
+A line contributes within 25 cm⁻¹ of its centre by default, and up to that edge its whole profile
+counts: its pedestal, the value at the edge, is left in. `subtract_pedestal=True` takes the
+pedestals off, for use with a continuum that contains them. The MT_CKD water continuum is such a one,
+defined for the 25 cm⁻¹ cutoff ({doc}`theory/continuum`). Its cross sections are per molecule of H₂O,
+like the lines', and `vmr` is that of H₂O. No continuum is added unless you add it.
+
 ## Partial pressures
 
 For an absorber with volume mixing ratio VMR at total pressure p, the self-broadening partial

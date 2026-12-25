@@ -100,6 +100,16 @@ All notable changes to absrbrs are recorded here. The format follows
 - Checks of line mixing: Arb reference values (`reference/data/cross_section_mixing.jsonl`), Im w in
   the accuracy tables of both tiers, and a comparison with sasktran2 and an independent sum on
   AER's lines (`python -m absrbrs_comparison --aer DIR`).
+- Pedestal subtraction (phase 2, part 2): with `Options::subtract_pedestal` (`subtract_pedestal=` in
+  Python) each line contributes its profile less its value at the cutoff, in the cross sections, every
+  derivative and the adjoint. Off by default; the results without it are bitwise unchanged. Arb
+  reference values in `reference/data/cross_section_pedestal.jsonl`.
+- The water-vapour continuum: `absrbrs::continuum::WaterContinuum` and `absrbrs.WaterContinuum` evaluate
+  one in the form of MT_CKD, with its temperature, pressure and VMR derivatives, from arrays or from
+  AER's coefficient file (`absrbrs::io::read_mt_ckd_water`, `WaterContinuum.from_mt_ckd`). absrbrs does not
+  include the file, which AER licenses for research use only.
+- `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
+  `line_number` `None`).
 
 ### Changed
 

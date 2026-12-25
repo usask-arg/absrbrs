@@ -13,7 +13,7 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rayon::ThreadPool;
 
-use crate::errors::{borrow, invalid, reserved, to_pyerr};
+use crate::errors::{Fail, borrow, invalid, reserved, to_pyerr};
 use crate::lines::{PyLineList, field};
 use crate::special::tier;
 
@@ -66,7 +66,7 @@ impl PartitionFunction for UserThenTips {
 /// threads. A pool is created on first use; using a thread count that is not cached when the
 /// cache is full drops the least recently used pool. A call holds its own `Arc` of its pool,
 /// so a pool evicted while a call is running ends its threads only when that call returns.
-fn pool(py: Python<'_>, threads: usize) -> PyResult<Option<Arc<ThreadPool>>> {
+pub fn pool(py: Python<'_>, threads: usize) -> PyResult<Option<Arc<ThreadPool>>> {
     /// Most recently used last.
     static POOLS: Mutex<Vec<(usize, Arc<ThreadPool>)>> = Mutex::new(Vec::new());
     if threads == 0 || threads > MAX_THREADS {
@@ -106,7 +106,7 @@ fn pool(py: Python<'_>, threads: usize) -> PyResult<Option<Arc<ThreadPool>>> {
 }
 
 /// The state direction called `name`.
-fn state(py: Python<'_>, name: &str) -> PyResult<State> {
+pub fn state(py: Python<'_>, name: &str) -> PyResult<State> {
     match name {
         "temperature" => Ok(State::Temperature),
         "pressure" => Ok(State::Pressure),
@@ -180,7 +180,7 @@ fn line_param(py: Python<'_>, spec: &ParamSpec<'_>) -> PyResult<LineParam> {
 }
 
 /// The conditions of the arrays `t`, `p` and `x`, which must have equal lengths.
-fn conditions(py: Python<'_>, t: &[f64], p: &[f64], x: &[f64]) -> PyResult<Vec<Condition>> {
+pub fn conditions(py: Python<'_>, t: &[f64], p: &[f64], x: &[f64]) -> PyResult<Vec<Condition>> {
     if t.len() != p.len() || t.len() != x.len() {
         return Err(invalid(
             py,
@@ -207,20 +207,11 @@ type Outputs<'py> = (
     Bound<'py, PyArray1<u64>>,
 );
 
-/// An error raised inside `py.detach`, converted once the GIL is held again: the core's, or
-/// one built already (a `MemoryError`).
-enum Fail {
-    Core(absrbrs::Error),
-    Py(PyErr),
-}
-
-impl Fail {
-    fn into_pyerr(self, py: Python<'_>) -> PyErr {
-        match self {
-            Fail::Core(e) => to_pyerr(py, e),
-            Fail::Py(e) => e,
-        }
-    }
+/// `len` zeros for the output `what`, or a `MemoryError`.
+pub fn zeros(len: usize, what: &str) -> Result<Vec<f64>, Fail> {
+    let mut v = reserved(len, what).map_err(Fail::Py)?;
+    v.resize(len, 0.0);
+    Ok(v)
 }
 
 /// A line-by-line calculator: a line list prepared for repeated evaluation.
@@ -234,7 +225,10 @@ impl PyLineByLine {
     /// Prepares `lines` with the options and the user partition tables `partition` (TIPS-2021
     /// for the isotopologues without one).
     #[new]
-    #[pyo3(signature = (lines, tier, cutoff, cull_below, line_mixing, partition))]
+    #[pyo3(signature = (
+        lines, tier, cutoff, cull_below, line_mixing, subtract_pedestal, partition
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         lines: &Bound<'_, PyLineList>,
@@ -242,13 +236,15 @@ impl PyLineByLine {
         cutoff: f64,
         cull_below: Option<f64>,
         line_mixing: bool,
+        subtract_pedestal: bool,
         partition: Vec<Table<'_>>,
     ) -> PyResult<PyLineByLine> {
         let options = Options::default()
             .with_tier(self::tier(py, tier)?)
             .with_cutoff(cutoff)
             .with_cull_below(cull_below)
-            .with_line_mixing(line_mixing);
+            .with_line_mixing(line_mixing)
+            .with_subtract_pedestal(subtract_pedestal);
         let mut tables = TabulatedPartition::new();
         for (molecule, isotopologue, temperature, q) in &partition {
             let (temperature, q) = (borrow(temperature)?, borrow(q)?);
@@ -375,11 +371,6 @@ impl PyLineByLine {
         let (n, n_lines, indices, indptr) = sized.map_err(|f: Fail| f.into_pyerr(py))?;
         let pool = pool(py, num_threads)?;
         let result = py.detach(|| {
-            let zeros = |len: usize, what: &str| {
-                let mut v = reserved(len, what).map_err(Fail::Py)?;
-                v.resize(len, 0.0);
-                Ok::<_, Fail>(v)
-            };
             let mut out = zeros(n, "the cross sections")?;
             let mut jac = zeros(n * states.len(), "the derivatives")?;
             let mut line_jac = zeros(n_lines, "the line derivatives")?;

@@ -8,7 +8,8 @@ Every absrbrs-specific failure is an :class:`AbsrbrsError`:
   is available for an isotopologue in the line list.
 * :class:`OutsideTableError` (also a :class:`ValueError`): a temperature is outside the range
   of a partition-function table.
-* :class:`ParseError` (also a :class:`ValueError`): a record of a line file is malformed.
+* :class:`ParseError` (also a :class:`ValueError`): a data file, or a record of a line file, is
+  malformed.
 
 A file that cannot be read raises the built-in :class:`OSError`: :class:`FileNotFoundError` if
 it does not exist, :class:`PermissionError` if it may not be read.
@@ -83,7 +84,7 @@ class OutsideTableError(AbsrbrsError, ValueError):
 
 
 class ParseError(AbsrbrsError, ValueError):
-    """A record of a line file is malformed.
+    """A data file, or a record of a line file, is malformed.
 
     Parameters
     ----------
@@ -92,7 +93,7 @@ class ParseError(AbsrbrsError, ValueError):
     path : str, optional
         The file, as given, or a description such as ``<string>`` for input from memory.
     line_number : int, optional
-        One-based line number of the record in its file.
+        One-based line number of the record in its file (None for a file that is not text).
     """
 
     def __init__(

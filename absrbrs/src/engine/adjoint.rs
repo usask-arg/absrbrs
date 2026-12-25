@@ -199,7 +199,10 @@ impl LineByLine {
             let states = [j.state.temperature, j.state.pressure, j.state.vmr];
             let directions = j.line.iter().chain(&states);
             let Some(m) = self.mixing(line, mc.as_ref()) else {
-                let sums = profile::adjoint_sums(grid, g, &p, tier);
+                let mut sums = profile::adjoint_sums(grid, g, &p, tier);
+                if let Some(pedestal) = self.pedestal(&p) {
+                    sums = pedestal.adjoint_sums(sums, g);
+                }
                 for (o, d) in out.iter_mut().zip(directions) {
                     *o = Coefficients::for_profile(&p, d).dot(&sums);
                 }

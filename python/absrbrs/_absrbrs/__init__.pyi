@@ -13,6 +13,7 @@ __all__ = [
     "MAX_THREADS",
     "LineByLine",
     "LineList",
+    "WaterContinuum",
     "__version__",
     "faddeeva_w",
     "isotopologue_info",
@@ -93,6 +94,7 @@ class LineByLine:
         cutoff: float,
         cull_below: float | None,
         line_mixing: bool,
+        subtract_pedestal: bool,
         partition: list[tuple[int, int, NDArray[np.float64], NDArray[np.float64]]],
     ) -> LineByLine: ...
     def __len__(self) -> int: ...
@@ -122,3 +124,29 @@ class LineByLine:
         vmr: NDArray[np.float64],
         num_threads: int,
     ) -> tuple[list[NDArray[np.float64]], NDArray[np.float64]]: ...
+
+@final
+class WaterContinuum:
+    @staticmethod
+    def from_mt_ckd(path: str | os.PathLike[str], foreign: str) -> WaterContinuum: ...
+    @staticmethod
+    def from_columns(
+        wavenumber: NDArray[np.float64],
+        self_coefficient: NDArray[np.float64],
+        self_exponent: NDArray[np.float64],
+        foreign_coefficient: NDArray[np.float64],
+        reference_temperature: float,
+        reference_pressure: float,
+    ) -> WaterContinuum: ...
+    def title(self) -> str: ...
+    def reference(self) -> tuple[float, float]: ...
+    def column(self, name: str) -> NDArray[np.float64]: ...
+    def cross_section(
+        self,
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        derivatives: list[str],
+        num_threads: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...

@@ -64,6 +64,10 @@ pub fn raise_core_error(
             line_number,
             message: message.into(),
         },
+        "Format" => absrbrs::Error::Format {
+            path: path.into(),
+            message: message.into(),
+        },
         "Io" => absrbrs::Error::Io {
             path: path.into(),
             kind: match kind {

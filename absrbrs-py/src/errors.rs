@@ -57,6 +57,10 @@ pub fn to_pyerr(py: Python<'_>, err: absrbrs::Error) -> PyErr {
                 path.as_str(),
                 *line_number,
             ))?,
+            // No line number: the file is not text.
+            absrbrs::Error::Format { path, .. } => module
+                .getattr("ParseError")?
+                .call1((message.as_str(), path.as_str()))?,
             _ => module.getattr("AbsrbrsError")?.call1((message.as_str(),))?,
         };
         Ok(PyErr::from_value(instance))
@@ -69,6 +73,22 @@ pub fn to_pyerr(py: Python<'_>, err: absrbrs::Error) -> PyErr {
         e.set_cause(py, Some(failure));
         e
     })
+}
+
+/// An error raised inside `py.detach`, converted once the GIL is held again: the core's, or
+/// one built already (a `MemoryError`).
+pub enum Fail {
+    Core(absrbrs::Error),
+    Py(PyErr),
+}
+
+impl Fail {
+    pub fn into_pyerr(self, py: Python<'_>) -> PyErr {
+        match self {
+            Fail::Core(e) => to_pyerr(py, e),
+            Fail::Py(e) => e,
+        }
+    }
 }
 
 /// The `InvalidInputError` for `message`.

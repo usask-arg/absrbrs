@@ -5,6 +5,7 @@ from collections.abc import Callable
 from absrbrs_reference.generators import (
     cross_section,
     cross_section_mixing,
+    cross_section_pedestal,
     faddeeva,
     line_state,
     weideman,
@@ -16,6 +17,7 @@ GENERATORS: dict[str, Generator] = {
     "cross_section": cross_section.generate,
     "cross_section_lines": cross_section.generate_lines,
     "cross_section_mixing": cross_section_mixing.generate,
+    "cross_section_pedestal": cross_section_pedestal.generate,
     "faddeeva": faddeeva.generate,
     "line_state": line_state.generate,
     "weideman": weideman.generate,

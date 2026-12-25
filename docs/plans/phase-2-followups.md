@@ -86,3 +86,66 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 - **AER's atomic O** has no partition function in absrbrs, so a calculator for that file fails unless
   the user gives a table.
 - **Secondary broadeners** (H₂O, for example) are the rest of phase 2.
+
+## Part 2: pedestal subtraction and the water-vapour continuum
+
+Follows `docs/plans/2026-12-24-phase-2-part2-water-continuum.md`. The formulas are in
+`docs/theory/cross-sections.md`, "Pedestal subtraction", and `docs/theory/continuum.md`. The maintainer put
+the continuum before release 0.1.0.
+
+### Spec changes
+
+These amend `docs/specs/2026-10-14-absrbrs-design.md`:
+
+- **§5.2, §6.4, §7.1 and §9.1**: the option is `Options::subtract_pedestal`, and `subtract_pedestal=` in Python, beside
+  the plain width `cutoff`; not `Cutoff { width_cminv, pedestal }` and `pedestal=`. §6.4's e_θ and G₄ are as
+  specified.
+- **§8.1**: the Arb cross sections cover the pedestal too.
+- **New**: `absrbrs::continuum`, `absrbrs.WaterContinuum` and `Error::Format`. The spec had no continuum.
+
+### Decisions
+
+1. **The continuum is a separate object**, not an option of `LineByLine`: its cost does not depend on the
+   lines, it is for one molecule, and it needs a file. The user adds the two results. `WaterContinuum` does not
+   check that the lines left their pedestals out; the documentation says so in each place.
+2. **σ is interpolated between the nodes, with the radiation term in it**, not the coefficients: AER's sample
+   output shows that this is what AER's code does.
+3. **c₂ is the exact SI value**, as in the rest of absrbrs. It makes the difference of 5.2 × 10⁻⁷ from AER's sample.
+4. **A reader for classic netCDF in the crate** (240 lines, no dependency) instead of the netCDF C library or a
+   crate for it: the file has seven variables. netCDF-4 (HDF5) files are an error that says how to
+   convert them.
+5. **No derivatives with respect to the coefficients.** σ is linear in C_s and C_f, so they would be easy to add
+   if a fit needs them.
+6. **Pedestals with line mixing are an error**, not a guess.
+7. **Clean-room rule**: AER's source, and code ported from it, stays unread (`THIRD_PARTY.md`,
+   `CONTRIBUTING.md`).
+
+### Measured
+
+- **Without the option nothing is slower.** `cargo bench -p absrbrs --bench engine`, rows `o2/…/1t`, as in part 1, on
+  an Intel i9-7920X (2026-12-24), `main` (`001b3f0`) and this branch alternating; `o2_pedestal` is the same list with
+  the pedestals subtracted. The figures are the lowest estimate of two runs. The `o2_pedestal` `vjp` row is from
+  a later single run, after its sum of g was vectorised (before: 11.9 s and 8.2 s).
+
+  | Row | Default build, `main` | this branch | `o2_pedestal` | x86-64-v3, this branch | `o2_pedestal` |
+  |---|---|---|---|---|---|
+  | `values` | 2.83 s | 2.78 s | 3.24 s | 1.40 s | 1.73 s |
+  | `jacobian` | 10.8 s | 10.8 s | 12.2 s | 4.52 s | 5.84 s |
+  | `vjp` | 9.55 s | 9.52 s | 10.9 s | 5.74 s | 6.52 s |
+
+- **Subtracting the pedestals costs** 17 to 23 % for values, 13 to 29 % with the three state derivatives and
+  about 10 % in the adjoint: one more pass over the window per output.
+- **Default results are bitwise those of `main`** (`001b3f0`): values, state and line-field derivatives and the
+  adjoint, both tiers, on AER's H₂O (800–1200 cm⁻¹) and CO₂ lines (640–700 cm⁻¹) at three conditions.
+- **What the pedestals amount to**: the table in `docs/theory/continuum.md`.
+
+### Later
+
+- **The other continua.** O₂ and N₂ from HITRAN's collision-induced absorption files. CO₂ needs more than a table:
+  LBLRTM uses it with sub-Lorentzian line wings (a χ factor) and another form of the pedestal, so its lines
+  would need both.
+- **LBLRTM's line factor R(ν, T)/R(ν₀, T)** is not in absrbrs (HITRAN's definition has no such factor). The
+  continuum was fitted with it, so lines plus continuum differ from LBLRTM in the lines' wings, most at low
+  wavenumbers. Not quantified. An option would be small if it is needed.
+- **sasktran2's open pull request for MT_CKD** adds the continuum to lines whose pedestals are left in, because its
+  `subtract_pedestal` flag has no effect. Using absrbrs settles it.

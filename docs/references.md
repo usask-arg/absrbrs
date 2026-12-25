@@ -25,6 +25,12 @@
   approach to working with spectroscopic data,"
   *J. Quant. Spectrosc. Radiat. Transfer* **177**, 15–30 (2016).
   [doi:10.1016/j.jqsrt.2016.03.005](https://doi.org/10.1016/j.jqsrt.2016.03.005)
+- E. J. Mlawer et al., "Development and recent evaluation of the MT_CKD model of continuum
+  absorption," *Phil. Trans. R. Soc. A* **370**, 2520–2556 (2012).
+  [doi:10.1098/rsta.2011.0295](https://doi.org/10.1098/rsta.2011.0295)
+- E. J. Mlawer et al., "The inclusion of the MT_CKD water vapor continuum model in the HITRAN
+  molecular spectroscopic database," *J. Quant. Spectrosc. Radiat. Transfer* **306**, 108645 (2023).
+  [doi:10.1016/j.jqsrt.2023.108645](https://doi.org/10.1016/j.jqsrt.2023.108645)
 - P. W. Rosenkranz, "Shape of the 5 mm oxygen band in the atmosphere,"
   *IEEE Trans. Antennas Propag.* **23**, 498–506 (1975).
   [doi:10.1109/TAP.1975.1141119](https://doi.org/10.1109/TAP.1975.1141119)

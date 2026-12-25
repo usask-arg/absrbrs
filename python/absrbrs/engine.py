@@ -335,6 +335,30 @@ def _sorted_grid(nu: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[
     return grid, order
 
 
+def _caller_order(
+    array: NDArray[np.float64], order: NDArray[np.intp] | None
+) -> NDArray[np.float64]:
+    """``array``, whose last axis is the sorted grid, in the caller's order (see
+    :func:`_sorted_grid`), read-only."""
+    if order is None:
+        return read_only(array)
+    out = np.empty_like(array)
+    out[..., order] = array
+    return read_only(out)
+
+
+def _check_size(shape: tuple[int, ...], n_grid: int, n_states: int) -> None:
+    """Checks the number of values of the cross sections and ``n_states`` derivatives, before
+    anything is copied at the broadcast shape; max(..., 1) also bounds an empty grid with very
+    many conditions."""
+    total = math.prod(shape) * max(n_grid, 1) * (1 + n_states)
+    if total > MAX_CROSS_SECTION_VALUES:
+        raise invalid_input(
+            f"the outputs would hold {total} values, more than "
+            f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
+        )
+
+
 def _threads(num_threads: int) -> int:
     """``num_threads``, checked to be an int from 1 to :data:`absrbrs.MAX_THREADS`."""
     if isinstance(num_threads, bool | np.bool_):
@@ -367,6 +391,11 @@ class LineByLine:
         A ((1 + p^2 G) Re w + p Y Im w), with p the total pressure in atm, and every derivative
         includes both terms. Cross sections with mixing can be slightly negative where the
         lines nearly cancel; they are not clamped.
+    subtract_pedestal : bool, optional
+        Whether each line contributes its profile less its pedestal, the profile's value at the
+        distance ``cutoff`` from the line's centre (default False). For use with a continuum that
+        contains the pedestals (:class:`absrbrs.WaterContinuum`), with the cutoff that it is
+        defined for. Not available for lines with mixing coefficients that are used.
     partition : dict, optional
         User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
         temperatures (K) of a table, for the isotopologues it covers; the others use
@@ -380,7 +409,8 @@ class LineByLine:
     TypeError
         If an argument has the wrong type.
     InvalidInputError
-        If an option or a table is invalid, two partition keys name the same isotopologue,
+        If an option or a table is invalid, ``subtract_pedestal`` is set for lines with mixing
+        coefficients that are used, two partition keys name the same isotopologue,
         an isotopologue of the lines has no known mass, or a partition function does not
         cover 296 K.
     MissingPartitionFunctionError
@@ -397,6 +427,7 @@ class LineByLine:
         cutoff: float = 25.0,
         cull_below: float | None = None,
         line_mixing: bool = True,
+        subtract_pedestal: bool = False,
         partition: PartitionTables | None = None,
     ) -> None:
         if not isinstance(lines, LineList):
@@ -410,6 +441,7 @@ class LineByLine:
             real("cutoff", cutoff),
             cull,
             flag("line_mixing", line_mixing),
+            flag("subtract_pedestal", subtract_pedestal),
             _tables(partition),
         )
 
@@ -487,15 +519,8 @@ class LineByLine:
         names = _derivative_names(derivatives)
         params = _line_params(line_derivatives)
         threads = _threads(num_threads)
-        # Before anything is copied at the broadcast shape; max(..., 1) also bounds an empty
-        # grid with very many conditions. The line block is counted by the extension, once
-        # its size is known.
-        total = math.prod(t.shape) * max(nu.size, 1) * (1 + len(names))
-        if total > MAX_CROSS_SECTION_VALUES:
-            raise invalid_input(
-                f"the outputs would hold {total} values, more than "
-                f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
-            )
+        # The line block is counted by the extension, once its size is known.
+        _check_size(t.shape, nu.size, len(names))
         grid, order = _sorted_grid(nu)
         n_lines = self._inner.list_len()
         specs = [param._spec(n_lines) for param in params]
@@ -504,17 +529,9 @@ class LineByLine:
             grid, t.ravel(), p.ravel(), x.ravel(), names, specs, threads
         )
         shape = (*t.shape, nu.size)
-
-        def caller_order(a: NDArray[np.float64]) -> NDArray[np.float64]:
-            if order is None:
-                return read_only(a)
-            out = np.empty_like(a)
-            out[..., order] = a
-            return read_only(out)
-
-        values = caller_order(values.reshape(shape))
+        values = _caller_order(values.reshape(shape), order)
         jac = jac.reshape((len(names), *shape))
-        derivative = {name: caller_order(jac[k]) for k, name in enumerate(names)}
+        derivative = {name: _caller_order(jac[k], order) for k, name in enumerate(names)}
         line_jacobian = None
         if params:
             # In place: the extension's uint64 indices are below 2**63.
@@ -633,6 +650,7 @@ def cross_section(
     cutoff: float = 25.0,
     cull_below: float | None = None,
     line_mixing: bool = True,
+    subtract_pedestal: bool = False,
     derivatives: str | Sequence[str] = (),
     line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
@@ -641,10 +659,9 @@ def cross_section(
     """Cross sections of ``lines``, and optionally their derivatives.
 
     A thin wrapper: ``LineByLine(lines, tier=..., cutoff=..., cull_below=..., line_mixing=...,
-    partition=...).cross_section(wavenumber=..., ...)``. Build a :class:`LineByLine` once to
-    evaluate the same lines repeatedly. See :class:`LineByLine` and
-    :meth:`LineByLine.cross_section` for the parameters, the return value and the
-    exceptions.
+    subtract_pedestal=..., partition=...).cross_section(wavenumber=..., ...)``. Build a
+    :class:`LineByLine` once to evaluate the same lines repeatedly. See :class:`LineByLine` and
+    :meth:`LineByLine.cross_section` for the parameters, the return value and the exceptions.
     """
     lbl = LineByLine(
         lines,
@@ -652,6 +669,7 @@ def cross_section(
         cutoff=cutoff,
         cull_below=cull_below,
         line_mixing=line_mixing,
+        subtract_pedestal=subtract_pedestal,
         partition=partition,
     )
     return lbl.cross_section(

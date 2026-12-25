@@ -24,6 +24,14 @@
       "records": 6,
       "sha256": "52bba78bb3d32ca00deafef822287fa16241585291ae1dd8b71620273f936b0c"
     },
+    "cross_section_pedestal.jsonl": {
+      "flint": "3.6.0",
+      "generator": "cross_section_pedestal",
+      "precision_bits": 512,
+      "python_flint": "0.9.0",
+      "records": 6,
+      "sha256": "1b07614aaa6ede4e3cd5922654f92704cef0141ad468fbf74178d523378fe624"
+    },
     "faddeeva.jsonl": {
       "flint": "3.6.0",
       "generator": "faddeeva",
