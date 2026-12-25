@@ -79,15 +79,54 @@ const CONDITIONS: [Condition; 9] = [
     Condition::new(400.0, 5e4, 1e-6),
 ];
 
-fn everything(conditions: &[Condition], pool: Option<&rayon::ThreadPool>) -> Vec<f64> {
-    let grid = grid();
+/// The made-up table without broadening: σ is constant above the highest pressures.
+fn not_broadened() -> CrossSectionTable {
+    table().with_broadening(0.0, 0.0).unwrap()
+}
+
+/// σ and its three derivatives on `grid`, one after the other.
+fn everything(table: &CrossSectionTable, grid: &[f64], conditions: &[Condition]) -> Vec<f64> {
     let n = grid.len() * conditions.len();
     let mut all = vec![f64::NAN; 4 * n];
     let (out, jac) = all.split_at_mut(n);
-    table()
-        .cross_section_state_jacobian(&grid, conditions, &STATES, out, jac, pool)
+    table
+        .cross_section_state_jacobian(grid, conditions, &STATES, out, jac, None)
         .unwrap();
     all
+}
+
+/// The half width, cm⁻¹, by which `table` broadens a data set at `pressure`.
+fn width(table: &CrossSectionTable, pressure: f64, condition: &Condition) -> f64 {
+    let at_t = table.gamma_air() * (296.0 / condition.temperature).powf(table.n_air());
+    at_t * (condition.pressure - pressure) / 101_325.0
+}
+
+/// The evenly spaced data set `set` after the convolution with a Lorentzian of half width `width`, as a
+/// sum: over the table, its mirror image about the next power of two of steps and those of both about
+/// the two ends, all repeated without end. The images of the Lorentzian add up to `kernel`, which has
+/// no waves shorter than two steps.
+fn convolved(set: &CrossSectionDataSet, width: f64) -> CrossSectionDataSet {
+    let (y, last) = (&set.cross_section, set.cross_section.len() - 1);
+    let step = (set.wavenumber[last] - set.wavenumber[0]) / last as f64;
+    let m = last.next_power_of_two();
+    let per_wave = -std::f64::consts::PI * width / (step * m as f64);
+    let kernel: Vec<f64> = (0..2 * m)
+        .map(|d| {
+            let sin = (std::f64::consts::PI * d as f64 / (2 * m) as f64).sin();
+            let shortest = if d % 2 == 0 { 1.0 } else { -1.0 } * (per_wave * m as f64).exp();
+            let denominator = per_wave.exp_m1().powi(2) + 4.0 * per_wave.exp() * sin * sin;
+            -(2.0 * per_wave).exp_m1() * (1.0 - shortest) / (2.0 * m as f64 * denominator)
+        })
+        .collect();
+    let at = |j: usize| {
+        let j = j.min(2 * m - j);
+        y[if j <= last { j } else { 2 * last - j }]
+    };
+    let sum = |i: usize| (0..2 * m).map(|j| at(j) * kernel[i.abs_diff(j)]).sum();
+    CrossSectionDataSet {
+        cross_section: (0..=last).map(sum).collect(),
+        ..set.clone()
+    }
 }
 
 /// The cross section at `nu` from one data set, or `None` outside it.
@@ -104,12 +143,16 @@ fn line(x: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
     a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
 }
 
-/// σ (cm²) at `nu`, from the last band that has it.
-fn expected(nu: f64, condition: &Condition) -> f64 {
-    for band in bands().iter().rev() {
-        let mut points: Vec<(f64, f64, f64)> = band
+/// σ (cm²) at `nu`, from the last of `bands` that has it. Each data set comes with itself at the pressure
+/// of the condition, for the case that this is above all others.
+fn expected(bands: &[Vec<[CrossSectionDataSet; 2]>], nu: f64, condition: &Condition) -> f64 {
+    for band in bands.iter().rev() {
+        let mut points: Vec<(f64, f64, f64, f64)> = band
             .iter()
-            .filter_map(|s| Some((s.temperature, (s.pressure + TORR).ln(), at(s, nu)?)))
+            .filter_map(|[s, broadened]| {
+                let x = (s.pressure + TORR).ln();
+                Some((s.temperature, x, at(s, nu)?, at(broadened, nu)?))
+            })
             .collect();
         if points.is_empty() {
             continue;
@@ -119,18 +162,16 @@ fn expected(nu: f64, condition: &Condition) -> f64 {
         let x = (condition.pressure + TORR).ln();
         let mut at_p: Vec<(f64, f64)> = Vec::new();
         while let Some(&(t, ..)) = points.first() {
-            let one: Vec<(f64, f64)> = points
-                .iter()
-                .filter(|q| q.0 == t)
-                .map(|q| (q.1, q.2))
-                .collect();
+            let same = || points.iter().filter(|q| q.0 == t);
+            let one: Vec<(f64, f64)> = same().map(|q| (q.1, q.2)).collect();
+            let above = same().next_back().unwrap().3;
             points.retain(|q| q.0 != t);
-            let (first, last) = (one[0], one[one.len() - 1]);
+            let first = one[0];
             let inside = one.windows(2).find(|w| w[0].0 <= x && x <= w[1].0);
             let sigma = match inside {
                 Some(w) => line(x, w[0], w[1]),
                 None if x < first.0 => first.1,
-                None => last.1,
+                None => above,
             };
             at_p.push((t, sigma));
         }
@@ -154,28 +195,45 @@ fn expected(nu: f64, condition: &Condition) -> f64 {
 
 #[test]
 fn values_follow_the_interpolation() {
-    let (grid, all) = (grid(), everything(&CONDITIONS, None));
-    let mut nonzero = 0;
-    for (j, c) in CONDITIONS.iter().enumerate() {
-        for (i, &nu) in grid.iter().enumerate() {
-            let expected = 1e-4 * expected(nu, c);
-            let got = all[j * grid.len() + i];
-            nonzero += usize::from(got != 0.0);
-            assert!(
-                (got - expected).abs() <= 2e-15 * 1e-22,
-                "{c:?}, ν = {nu}: {got:e} vs {expected:e}"
-            );
+    let grid = grid();
+    // The sums of the convolution have up to 1024 terms, hence more rounding.
+    for (table, tolerance) in [(not_broadened(), 2e-15), (table(), 1e-14)] {
+        let all = everything(&table, &grid, &CONDITIONS);
+        let mut nonzero = 0;
+        for (j, c) in CONDITIONS.iter().enumerate() {
+            let at_condition = |s: &CrossSectionDataSet| {
+                let width = width(&table, s.pressure, c);
+                let above = if width > 0.0 {
+                    convolved(s, width)
+                } else {
+                    s.clone()
+                };
+                [s.clone(), above]
+            };
+            let bands: Vec<Vec<_>> = (bands().iter())
+                .map(|band| band.iter().map(at_condition).collect())
+                .collect();
+            for (i, &nu) in grid.iter().enumerate() {
+                let expected = 1e-4 * expected(&bands, nu, c);
+                let got = all[j * grid.len() + i];
+                nonzero += usize::from(got != 0.0);
+                assert!(
+                    (got - expected).abs() <= tolerance * 1e-22,
+                    "{c:?}, ν = {nu}: {got:e} vs {expected:e}"
+                );
+            }
         }
+        // The bands cover about 80 % of the grid.
+        assert!(nonzero > 7 * grid.len());
     }
-    // The bands cover about 80 % of the grid.
-    assert!(nonzero > 7 * grid.len());
 }
 
-/// σ is linear in T and in ln(p + 1 torr) between the data, so central differences in those are exact
-/// but for rounding.
+/// Without broadening, σ is linear in T and in ln(p + 1 torr) between the data, so central differences
+/// in those are exact but for rounding.
 #[test]
 fn derivatives_match_finite_differences() {
-    let n = grid().len();
+    let (table, grid) = (not_broadened(), grid());
+    let n = grid.len();
     for condition in &CONDITIONS {
         // Off the temperatures and pressures of the data, where the slope changes.
         let mut c = *condition;
@@ -186,11 +244,12 @@ fn derivatives_match_finite_differences() {
         if c.pressure == 0.0 {
             c.pressure = 10.0;
         }
-        let all = everything(&[c], None);
+        let all = everything(&table, &grid, &[c]);
         let (h, du) = (0.5, 0.01);
         let shifted = |t: f64, u: f64| {
             let p = (c.pressure + TORR) * u.exp() - TORR;
-            everything(&[Condition::new(c.temperature + t, p, c.vmr)], None)[..n].to_vec()
+            let c = Condition::new(c.temperature + t, p, c.vmr);
+            everything(&table, &grid, &[c])[..n].to_vec()
         };
         let (warm, cold) = (shifted(h, 0.0), shifted(-h, 0.0));
         let (high, low) = (shifted(0.0, du), shifted(0.0, -du));
@@ -212,13 +271,151 @@ fn derivatives_match_finite_differences() {
     }
 }
 
-/// At a temperature or a pressure of the data, the derivatives are those of the interval above, except
-/// at the last temperature; beyond the limits they are zero.
+/// With broadening, σ is a smooth function of T and p above the highest pressures: fourth-order
+/// differences.
+#[test]
+fn derivatives_of_the_broadening_match_finite_differences() {
+    let (table, grid) = (table(), grid());
+    let n = grid.len();
+    for c in [
+        Condition::new(230.0, 9e4, 0.0),
+        Condition::new(270.0, 1.05e5, 0.0),
+        Condition::new(195.0, 3e4, 0.0),
+        Condition::new(320.0, 2e5, 0.0),
+        Condition::new(420.0, 1.2e5, 0.0),
+    ] {
+        let all = everything(&table, &grid, &[c]);
+        let shifted = |t: f64, p: f64| {
+            let c = Condition::new(c.temperature + t, c.pressure + p, c.vmr);
+            everything(&table, &grid, &[c])[..n].to_vec()
+        };
+        for (row, h) in [(1, [0.2, 0.0]), (2, [0.0, 200.0])] {
+            let at = |k: f64| shifted(k * h[0], k * h[1]);
+            let (a, b, c2, d) = (at(-2.0), at(-1.0), at(1.0), at(2.0));
+            let step = h[0] + h[1];
+            let largest = all[row * n..(row + 1) * n]
+                .iter()
+                .fold(0.0, |m: f64, v| m.max(v.abs()));
+            assert!(largest > 0.0);
+            for i in 0..n {
+                let expected = (a[i] - 8.0 * b[i] + 8.0 * c2[i] - d[i]) / (12.0 * step);
+                let got = all[row * n + i];
+                assert!(
+                    (got - expected).abs() <= 1e-7 * largest,
+                    "{c:?}, row {row}, point {i}: {got:e} vs {expected:e} ({largest:e})"
+                );
+            }
+        }
+        assert!(all[3 * n..].iter().all(|&v| v == 0.0));
+    }
+}
+
+/// σ of lines that all have the half width γ_air (296/T)^n_air p, tabulated at one pressure, at a higher
+/// one: that of the lines there. The table is an evenly spaced one and one that is not.
+#[test]
+fn a_broadened_table_is_that_of_the_lines_at_the_pressure() {
+    let lines: Vec<(f64, f64)> = (0..60)
+        .map(f64::from)
+        .map(|i| {
+            (
+                848.0 + 0.07 * i + 0.03 * (2.3 * i).sin(),
+                1.0 + (1.9 * i).cos(),
+            )
+        })
+        .collect();
+    let (gamma, n, temperature) = (0.1, 0.6, 220.0);
+    let sigma = |nu: f64, pressure: f64| {
+        let w = gamma * (296.0f64 / temperature).powf(n) * pressure / 101_325.0;
+        let lorentz = |x: f64| w / (std::f64::consts::PI * (x * x + w * w));
+        1e-20
+            * (lines.iter())
+                .map(|(at, s)| s * lorentz(nu - at))
+                .sum::<f64>()
+    };
+    let even: Vec<f64> = (0..=80_000)
+        .map(|i| 750.0 + 0.0025 * f64::from(i))
+        .collect();
+    // Steps from 0.002 to 0.014.
+    let uneven: Vec<f64> = (0..=40_000)
+        .map(|i| f64::from(i - 20_000) / 2e4)
+        .map(|s| 850.0 + 40.0 * s + 60.0 * s * s * s + s * s * s * s * s)
+        .collect();
+    let grid: Vec<f64> = (0..5000).map(|i| 845.0 + 0.0021 * f64::from(i)).collect();
+    let low = 5e4;
+    for wavenumber in [even, uneven] {
+        let set = CrossSectionDataSet {
+            temperature,
+            pressure: low,
+            cross_section: wavenumber.iter().map(|&nu| sigma(nu, low)).collect(),
+            wavenumber,
+        };
+        let table = CrossSectionTable::new(vec![vec![set]]).unwrap();
+        let table = table.with_broadening(gamma, n).unwrap();
+        for pressure in [low, 5.1e4, 7e4, 1.013e5] {
+            let c = Condition::new(temperature, pressure, 0.0);
+            let mut out = vec![0.0; grid.len()];
+            table.cross_section(&grid, &[c], &mut out, None).unwrap();
+            let expected: Vec<f64> = grid.iter().map(|&nu| 1e-4 * sigma(nu, pressure)).collect();
+            let largest = expected.iter().fold(0.0, |m: f64, v| m.max(*v));
+            for ((nu, got), expected) in grid.iter().zip(&out).zip(&expected) {
+                assert!(
+                    (got - expected).abs() <= 1e-3 * largest,
+                    "{pressure} Pa, ν = {nu}: {got:e} vs {expected:e}"
+                );
+            }
+        }
+    }
+}
+
+/// At the highest pressure σ is the data, whatever the broadening, and ∂σ/∂p that of the broadening
+/// above it.
+#[test]
+fn the_broadening_starts_at_the_highest_pressure() {
+    let data = set(250.0, 100.0, 840.0, 860.0, 65);
+    let table = CrossSectionTable::new(vec![vec![data.clone()]]).unwrap();
+    let (n, grid) = (data.wavenumber.len(), &data.wavenumber);
+    let at = |p: f64| everything(&table, grid, &[Condition::new(250.0, p, 0.0)]);
+    let p = data.pressure;
+    let (here, low, above) = (at(p), at(0.5 * p), at(p + 1.0));
+    for i in 0..n {
+        assert_eq!(here[i], 1e-4 * data.cross_section[i]);
+        assert_eq!(here[i], low[i]);
+        assert_eq!([low[n + i], low[2 * n + i], here[n + i]], [0.0; 3]);
+        let (by_p, slope) = (here[2 * n + i], above[i] - here[i]);
+        assert!(
+            (by_p - slope).abs() < 1e-3 * by_p.abs().max(1e-29),
+            "{by_p:e}, {slope:e}"
+        );
+    }
+    assert!(here[2 * n..3 * n].iter().any(|v| v.abs() > 1e-29));
+}
+
+#[test]
+fn broadening_is_checked() {
+    let table = table();
+    assert_eq!((table.gamma_air(), table.n_air()), (0.08, 0.75));
+    let other = table.clone().with_broadening(0.1, -0.2).unwrap();
+    assert_eq!((other.gamma_air(), other.n_air()), (0.1, -0.2));
+    assert_eq!(other.bands(), table.bands());
+    for (gamma, n, expected) in [
+        (-0.1, 0.7, "gamma_air -0.1"),
+        (f64::NAN, 0.7, "gamma_air NaN"),
+        (f64::INFINITY, 0.7, "gamma_air inf"),
+        (0.1, f64::NAN, "n_air NaN"),
+    ] {
+        let message = message(table.clone().with_broadening(gamma, n));
+        assert!(message.contains(expected), "{message:?}, not {expected:?}");
+    }
+}
+
+/// Without broadening: at a temperature or a pressure of the data, the derivatives are those of the
+/// interval above, except at the last temperature; beyond the limits they are zero.
 #[test]
 fn derivatives_at_the_data_and_beyond() {
     let sets = [(200.0, 10.0), (200.0, 100.0), (250.0, 10.0), (250.0, 100.0)]
         .map(|(t, torr)| set(t, torr, 840.0, 860.0, 11));
     let table = CrossSectionTable::new(vec![sets.to_vec()]).unwrap();
+    let table = table.with_broadening(0.0, 0.0).unwrap();
     let grid = &sets[0].wavenumber;
     let interval = (101.0f64 / 11.0).ln();
     // (T, p in torr, whether σ depends on T, on p)

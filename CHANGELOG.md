@@ -137,6 +137,9 @@ All notable changes to absrbrs are recorded here. The format follows
   `absrbrs::io::read_hitran_xsc` for HITRAN's `.xsc` files and `absrbrs::io::read_lblrtm_xs` for LBLRTM's tables, and
   `absrbrs.CrossSectionTable` with `from_hitran`, `from_lblrtm`, `from_arrays`, `cross_section` and `vjp`, which gives an
   `absrbrs.StateGradient`. Bands are kept apart, and different experiments are not mixed unasked. absrbrs contains no tables.
+- Pressure broadening of the tabulated cross sections above the highest pressure that was measured at a temperature (phase 2, part 7), in the values, the
+  derivatives and the adjoint: by γ_air = 0.08 cm⁻¹/atm at 296 K with n_air = 0.75, unless `CrossSectionTable::with_broadening`
+  (`CrossSectionTable.with_broadening` in Python) gives other values, or 0 for none.
 - `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
   `line_number` `None`).
 

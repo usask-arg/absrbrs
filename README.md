@@ -14,7 +14,7 @@ Python) is complete, after phase 1c-i (cross sections and their temperature, pre
 derivatives). Phase 1d is under way: a faster Fast tier, a cheaper line core, a faster, more
 accurate Accurate tier and the
 [comparison with HAPI and sasktran2](https://usask-arg.github.io/absrbrs/validation/comparison.html)
-are complete, and so are parts 1 to 6 of phase 2: first-order line mixing with a reader for AER's line
+are complete, and so are parts 1 to 7 of phase 2: first-order line mixing with a reader for AER's line
 files, the MT_CKD water-vapour continuum with a reader for AER's coefficients, collision-induced
 absorption (O₂, N₂ and others) with a reader for HITRAN's files, the MT_CKD continuum of CO₂, the options that
 [reproduce the lines of LBLRTM](https://usask-arg.github.io/absrbrs/theory/lblrtm.html), and

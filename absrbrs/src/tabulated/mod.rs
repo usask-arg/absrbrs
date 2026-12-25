@@ -3,10 +3,16 @@
 //! They are measured at a number of temperatures and pressures and published as tables over the
 //! wavenumber. [`crate::io`] has readers for HITRAN's and LBLRTM's files.
 
+mod broaden;
+
+use std::sync::OnceLock;
+
 use rayon::ThreadPool;
 
+use self::broaden::{Broadened, Spectrum};
 use crate::continuum::piecewise::{Piecewise, check_table};
 use crate::continuum::{Sigma, cross_sections, state_vjp};
+use crate::state::{ATM, T_REF};
 use crate::{Condition, Error, Result, State};
 
 /// One torr, Pa.
@@ -17,8 +23,7 @@ pub(crate) const TORR: f64 = 101_325.0 / 760.0;
 pub struct CrossSectionDataSet {
     /// The temperature, K.
     pub temperature: f64,
-    /// The pressure, **Pa** (HITRAN's files have torr); 0 for one that is unknown or too low to
-    /// matter.
+    /// The pressure, **Pa** (HITRAN's files have torr); 0 for one that is too low to matter.
     pub pressure: f64,
     /// The wavenumbers, cm⁻¹: at least two, strictly increasing.
     pub wavenumber: Vec<f64>,
@@ -36,9 +41,15 @@ pub struct CrossSectionDataSet {
 /// Between the data sets of a band, σ is linear in ν, in ln(p + 1 torr) and in T: it is interpolated
 /// to p at the nearest temperatures on either side of T, and then to T. Outside the data:
 ///
-/// - Below the lowest and above the highest pressure of a temperature, σ is constant.
+/// - Above the highest pressure p′ of a temperature, the table for p′ is broadened to p: it is convolved
+///   with a Lorentzian of the half width γ_air (296 K/T)^n_air (p − p′), beyond its ends continued by its
+///   mirror image. Many tables were measured at a low pressure, and are too sharp for a higher one.
+///   γ_air and n_air are about those of many heavy molecules, unless
+///   [`with_broadening`](Self::with_broadening) gives the molecule's own or turns the broadening off.
+/// - Below the lowest pressure of a temperature, σ is constant.
 /// - Beyond the first and the last temperature, σ goes on linearly, by at most the range that the
 ///   temperatures span, and is constant from there on. With one temperature it does not depend on T.
+///   Neither holds for the width of the broadening, which is always that at T.
 /// - Outside the bands, σ is zero.
 ///
 /// The logarithm is a better approximation than a σ linear in p, and the offset allows a pressure of
@@ -48,9 +59,19 @@ pub struct CrossSectionTable {
     /// In each band, by increasing temperature and, at a temperature, by increasing pressure.
     bands: Vec<Vec<CrossSectionDataSet>>,
     molecule: String,
+    /// The half width by which a table is broadened above the pressure that it was measured at, cm⁻¹/atm
+    /// at 296 K, and the exponent of its temperature dependence.
+    gamma_air: f64,
+    n_air: f64,
 }
 
 impl CrossSectionTable {
+    /// The γ_air of a new table, cm⁻¹/atm: about that of many heavy molecules, for which the lines are
+    /// mostly not known.
+    pub const DEFAULT_GAMMA_AIR: f64 = 0.08;
+    /// The n_air of a new table.
+    pub const DEFAULT_N_AIR: f64 = 0.75;
+
     /// The cross sections in the bands `bands`, each given by data sets at different temperatures and
     /// pressures, in any order. The pressures need not be the same at each temperature. Data sets of
     /// a band may cover different ranges: at a wavenumber, those that cover it are used. Where a
@@ -97,7 +118,30 @@ impl CrossSectionTable {
         Ok(CrossSectionTable {
             bands,
             molecule: String::new(),
+            gamma_air: Self::DEFAULT_GAMMA_AIR,
+            n_air: Self::DEFAULT_N_AIR,
         })
+    }
+
+    /// The table with the broadening `gamma_air` (HITRAN's γ_air: the half width at half maximum at
+    /// 296 K, cm⁻¹/atm) and `n_air` (its temperature exponent) for pressures above the highest that was
+    /// measured. That of the molecule's lines is best, if it is known; `gamma_air` = 0 turns the
+    /// broadening off.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidInput`] if `gamma_air` is not finite and non-negative or `n_air` not finite.
+    pub fn with_broadening(mut self, gamma_air: f64, n_air: f64) -> Result<CrossSectionTable> {
+        if !(gamma_air.is_finite() && gamma_air >= 0.0) {
+            return Err(Error::InvalidInput(format!(
+                "gamma_air {gamma_air} cm⁻¹/atm must be finite and non-negative"
+            )));
+        }
+        if !n_air.is_finite() {
+            return Err(Error::InvalidInput(format!("n_air {n_air} must be finite")));
+        }
+        (self.gamma_air, self.n_air) = (gamma_air, n_air);
+        Ok(self)
     }
 
     pub(crate) fn with_molecule(mut self, molecule: String) -> CrossSectionTable {
@@ -115,6 +159,17 @@ impl CrossSectionTable {
     /// [`new`](Self::new).
     pub fn molecule(&self) -> &str {
         &self.molecule
+    }
+
+    /// The broadening above the highest measured pressure, cm⁻¹/atm at 296 K; see
+    /// [`with_broadening`](Self::with_broadening).
+    pub fn gamma_air(&self) -> f64 {
+        self.gamma_air
+    }
+
+    /// The temperature exponent of [`gamma_air`](Self::gamma_air).
+    pub fn n_air(&self) -> f64 {
+        self.n_air
     }
 
     /// Cross sections σ (m²/molecule) at every grid point for every condition into `out`, row-major
@@ -145,8 +200,8 @@ impl CrossSectionTable {
     ///
     /// The derivatives are those of the interpolated σ: at a temperature or a pressure of the data,
     /// those of the interval above, except at the last temperature, whose derivative is that of the
-    /// interval below. In particular, ∂σ/∂p is zero below the lowest pressure of the data and from
-    /// the highest on.
+    /// interval below. In particular, ∂σ/∂p is zero below the lowest pressure of the data, and that of
+    /// the broadening from the highest on.
     ///
     /// # Errors
     ///
@@ -161,10 +216,13 @@ impl CrossSectionTable {
         jac: &mut [f64],
         pool: Option<&ThreadPool>,
     ) -> Result<()> {
-        let evaluate = |grid: &[f64], condition: &Condition, sigma: &mut [Sigma]| {
-            self.evaluate(grid, condition, sigma);
+        let bands = self.for_call();
+        let prepare = |condition: &Condition| self.at(condition);
+        let evaluate = |grid: &[f64], at: &At, sigma: &mut [Sigma]| {
+            evaluate(&bands, at, grid, sigma);
         };
-        cross_sections(grid, conditions, states, (out, jac), pool, evaluate)
+        let output = (out, jac);
+        cross_sections(grid, conditions, states, output, pool, prepare, evaluate)
     }
 
     /// The vector–Jacobian product of the cross sections: for a scalar L with `grad` = ∂L/∂σ,
@@ -184,17 +242,48 @@ impl CrossSectionTable {
         grad: &[f64],
         pool: Option<&ThreadPool>,
     ) -> Result<Vec<f64>> {
-        let evaluate = |grid: &[f64], condition: &Condition, sigma: &mut [Sigma]| {
-            self.evaluate(grid, condition, sigma);
+        let bands = self.for_call();
+        let prepare = |condition: &Condition| self.at(condition);
+        let evaluate = |grid: &[f64], at: &At, sigma: &mut [Sigma]| {
+            evaluate(&bands, at, grid, sigma);
         };
-        state_vjp(grid, conditions, grad, pool, evaluate)
+        state_vjp(grid, conditions, grad, pool, prepare, evaluate)
     }
 
-    fn evaluate(&self, grid: &[f64], condition: &Condition, sigma: &mut [Sigma]) {
-        for band in &self.bands {
-            evaluate(band, grid, condition, sigma);
+    fn for_call(&self) -> Vec<Band<'_>> {
+        let bands = self.bands.iter().map(|sets| Band {
+            sets,
+            spectra: sets.iter().map(|_| OnceLock::new()).collect(),
+        });
+        bands.collect()
+    }
+
+    fn at(&self, condition: &Condition) -> At {
+        let per_atm = self.gamma_air * (T_REF / condition.temperature).powf(self.n_air);
+        let none = |sets: &Vec<CrossSectionDataSet>| sets.iter().map(|_| OnceLock::new()).collect();
+        At {
+            condition: *condition,
+            width: (self.gamma_air > 0.0)
+                .then_some([per_atm / ATM, -self.n_air / condition.temperature]),
+            broadened: self.bands.iter().map(none).collect(),
         }
     }
+}
+
+/// A band during a call.
+struct Band<'a> {
+    sets: &'a [CrossSectionDataSet],
+    /// The transforms of the data sets that have been broadened in the call.
+    spectra: Vec<OnceLock<Spectrum>>,
+}
+
+/// What the tiles of a condition share.
+struct At {
+    condition: Condition,
+    /// If the tables are broadened: ∂w/∂p of the half width w, cm⁻¹/Pa, and ∂ ln w/∂T.
+    width: Option<[f64; 2]>,
+    /// The data sets that have been broadened to the condition's pressure, for each band.
+    broadened: Vec<Vec<OnceLock<Broadened>>>,
 }
 
 /// What is wrong with a data set, if anything.
@@ -215,50 +304,95 @@ struct Term {
     set: usize,
     /// Its weight and the derivatives of that with respect to T and p.
     weight: [f64; 3],
+    /// Whether the pressure is at least the highest at the data set's temperature, which is its.
+    highest: bool,
 }
 
-/// σ and its derivatives at the points of `grid` that the band covers, for `condition`, into
-/// `sigma`; the other points are left as they are.
-fn evaluate(
-    band: &[CrossSectionDataSet],
-    grid: &[f64],
-    condition: &Condition,
-    sigma: &mut [Sigma],
-) {
-    let mut tables: Vec<Piecewise> = band
-        .iter()
-        .map(|s| Piecewise::new(&s.wavenumber, &s.cross_section))
-        .collect();
-    let ranges: Vec<(f64, f64)> = tables.iter().map(Piecewise::range).collect();
-    // The points in the band's range (some may be in none of its data sets).
-    let first = ranges.iter().fold(f64::INFINITY, |a, r| a.min(r.0));
-    let last = ranges.iter().fold(f64::NEG_INFINITY, |a, r| a.max(r.1));
-    let start = grid.partition_point(|&nu| nu < first);
-    let end = grid.partition_point(|&nu| nu <= last);
-    // The terms are the same as long as the same data sets cover ν: below `before`, where another one
-    // starts, and up to `until`, where one ends.
-    let mut terms = Vec::new();
-    let (mut before, mut until) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for (&nu, point) in grid[start..end].iter().zip(&mut sigma[start..end]) {
-        if nu >= before || nu > until {
-            terms = interpolate(band, |set| tables[set].covers(nu), condition);
-            let starts = ranges.iter().map(|r| r.0).filter(|&v| v > nu);
-            let ends = ranges.iter().map(|r| r.1).filter(|&v| v >= nu);
-            before = starts.fold(f64::INFINITY, f64::min);
-            until = ends.fold(f64::INFINITY, f64::min);
-        }
-        if terms.is_empty() {
-            continue;
-        }
-        let mut sum = [0.0; 3];
-        for term in &terms {
-            // From cm² to m².
-            let s = 1e-4 * tables[term.set].read(nu);
-            for (sum, w) in sum.iter_mut().zip(&term.weight) {
-                *sum += w * s;
+/// A term with its tables.
+struct Reader<'a> {
+    weight: [f64; 3],
+    table: Piecewise<'a>,
+    /// If it is broadened: the derivative of σ with respect to the half width, and its part in those
+    /// with respect to T and p.
+    by_width: Option<(Piecewise<'a>, [f64; 2])>,
+}
+
+/// σ and its derivatives at the points of `grid` that the bands cover, into `sigma`; the other points
+/// are left as they are.
+fn evaluate(bands: &[Band], at: &At, grid: &[f64], sigma: &mut [Sigma]) {
+    for (band, broadened) in bands.iter().zip(&at.broadened) {
+        let ranges: Vec<(f64, f64)> = (band.sets.iter())
+            .map(|s| (s.wavenumber[0], s.wavenumber[s.wavenumber.len() - 1]))
+            .collect();
+        // The points in the band's range (some may be in none of its data sets).
+        let first = ranges.iter().fold(f64::INFINITY, |a, r| a.min(r.0));
+        let last = ranges.iter().fold(f64::NEG_INFINITY, |a, r| a.max(r.1));
+        let start = grid.partition_point(|&nu| nu < first);
+        let end = grid.partition_point(|&nu| nu <= last);
+        // The terms are the same as long as the same data sets cover ν: below `before`, where another
+        // one starts, and up to `until`, where one ends.
+        let mut terms = Vec::new();
+        let (mut before, mut until) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (&nu, point) in grid[start..end].iter().zip(&mut sigma[start..end]) {
+            if nu >= before || nu > until {
+                let covers = |set: usize| ranges[set].0 <= nu && nu <= ranges[set].1;
+                terms = (interpolate(band.sets, covers, &at.condition).into_iter())
+                    .map(|term| reader(band, &term, at, &broadened[term.set]))
+                    .collect();
+                let starts = ranges.iter().map(|r| r.0).filter(|&v| v > nu);
+                let ends = ranges.iter().map(|r| r.1).filter(|&v| v >= nu);
+                before = starts.fold(f64::INFINITY, f64::min);
+                until = ends.fold(f64::INFINITY, f64::min);
             }
+            if terms.is_empty() {
+                continue;
+            }
+            let mut sum = [0.0; 3];
+            for term in &mut terms {
+                // From cm² to m².
+                let s = 1e-4 * term.table.read(nu);
+                for (sum, w) in sum.iter_mut().zip(&term.weight) {
+                    *sum += w * s;
+                }
+                if let Some((table, by_state)) = &mut term.by_width {
+                    let s = 1e-4 * table.read(nu);
+                    for (sum, w) in sum[1..].iter_mut().zip(by_state) {
+                        *sum += *w * s;
+                    }
+                }
+            }
+            *point = [sum[0], sum[1], sum[2], 0.0];
         }
-        *point = [sum[0], sum[1], sum[2], 0.0];
+    }
+}
+
+/// The tables of `term`, one of the band `band`, at the condition of `at`. `broadened` is where the
+/// tiles of the condition share its data set after the broadening.
+fn reader<'a>(
+    band: &Band<'a>,
+    term: &Term,
+    at: &At,
+    broadened: &'a OnceLock<Broadened>,
+) -> Reader<'a> {
+    let set = &band.sets[term.set];
+    let (x, y) = (&set.wavenumber, &set.cross_section);
+    let (Some([per_pa, by_t]), true) = (at.width, term.highest) else {
+        return Reader {
+            weight: term.weight,
+            table: Piecewise::new(x, y),
+            by_width: None,
+        };
+    };
+    let width = per_pa * (at.condition.pressure - set.pressure);
+    let broadened = broadened.get_or_init(|| {
+        let spectrum = band.spectra[term.set].get_or_init(|| Spectrum::new(x, y));
+        spectrum.broadened(x, y, width)
+    });
+    let by_state = [term.weight[0] * by_t * width, term.weight[0] * per_pa];
+    Reader {
+        weight: term.weight,
+        table: Piecewise::new(x, &broadened.values),
+        by_width: Some((Piecewise::new(x, &broadened.by_width), by_state)),
     }
 }
 
@@ -280,10 +414,12 @@ fn interpolate(
     let (t, p) = (condition.temperature, condition.pressure);
     let mut terms = Vec::with_capacity(4);
     let mut add = |sets: &[usize], weight: f64, by_t: f64| {
+        let highest = band[sets[sets.len() - 1]].pressure <= p;
         for (set, w, by_p) in pressures(band, sets, p).into_iter().flatten() {
             terms.push(Term {
                 set,
                 weight: [weight * w, by_t * w, weight * by_p],
+                highest,
             });
         }
     };

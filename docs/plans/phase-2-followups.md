@@ -330,7 +330,7 @@ LBLRTM are in `docs/theory/tabulated.md`.
 6. **`vmr` stays an argument** although nothing depends on it, as for the CO₂ continuum.
 7. **The adjoint is there from the start**, for the state only. The code for it takes any table (`continuum::state_vjp`), so the continua and
    collision-induced absorption can have it with a few lines each.
-8. **LBLRTM's broadening of the tables is not copied**, nor its smoothing over neighbouring points.
+8. **LBLRTM's broadening of the tables is not copied**, nor its smoothing over neighbouring points. (The broadening came with part 7.)
 
 ### Measured
 
@@ -348,11 +348,44 @@ LBLRTM are in `docs/theory/tabulated.md`.
 
 ### Later
 
-- **Broadening a table that was measured at a low pressure** to the pressure of the layer, as LBLRTM does (18 % rms for CFC-12 at 1 atm). It is
-  physical, and with one width for all molecules it removes most of the error (`docs/theory/tabulated.md`, "Tables measured at a low pressure"). It belongs above
-  the highest pressure measured at a temperature, where σ is constant now. Between the pressures of a series the interpolation is better, unless the
-  molecule's own width is known.
+- **Broadening a table that was measured at a low pressure**: part 7.
 - **The adjoint for the continua and collision-induced absorption** (decision 7).
 - **For sasktran2**, which will use absrbrs: its reader takes the two nearest temperatures from all the bands of a gas together, so it is wrong
   for the 21 of LBLRTM's gases that have several bands, and it compares torr with Pa. Both go away with this one.
 - **Species-specific broadening, MT_CKD's O₃, O₂ and N₂ continua, and non-LTE**: as in part 5. Non-LTE stays in sasktran2.
+
+## Part 7: tabulated cross sections above their pressures
+
+Follows `docs/plans/2026-12-25-phase-2-part7-table-broadening.md`. What it does and what it is worth are in `docs/theory/tabulated.md`, "Above the highest
+pressure".
+
+### Spec changes
+
+- **New**: `CrossSectionTable::with_broadening`, `gamma_air` and `n_air`, in Rust and Python. σ above the highest pressure of a temperature is no longer constant
+  (part 6), unless `gamma_air` is 0.
+
+### Decisions
+
+1. **On by default**, although the width is a guess: without it the error is about ten times larger (46 % rms against 5 % in the mean over seven molecules, 100 to
+   760 torr, 296 and 220 K).
+2. **0.08 cm⁻¹/atm and n = 0.75.** 0.1 fits the seven molecules slightly better (4.0 % against 5.2 %). 0.08 is what LBLRTM's convolution amounts to near 296 K, so the two
+   agree for the molecules that both have.
+3. **From the highest pressure on, without a threshold**, unlike LBLRTM, which mostly starts between 200 and 500 hPa.
+4. **One width for all bands of a table.** Bands that need different ones go into different tables.
+5. **The width follows T without a limit**, also where σ itself stays constant beyond the temperatures of the data.
+6. **An own Fourier transform** instead of `rustfft`: 40 lines, and the convolution is a small part of a call.
+7. **What the tiles of a condition share** is made by `continuum::cross_sections` on first use and dropped after the last tile. The continua and collision-induced
+   absorption pass their condition through it.
+
+### Measured
+
+- **Against LBLRTM 12.17** at 500 hPa and 1 atm, for CFC-11, CFC-12 and CCl₄ at 203 to 273 K: 0.5 to 2.6 % rms, against 2 to 29 % with the broadening off.
+- **Speed**: 0.34 ms per condition more for LBLRTM's CFC-11 on a busy Intel i9-7920X (two data sets of 2023 points), once per condition whatever the
+  grid. Where nothing is broadened, as in part 6.
+- **The integral over a table** changes by at most 1.3 × 10⁻³ in the test with the seven molecules, when the table ends in the band's wings.
+
+### Later
+
+- **Broadening within a series by the molecule's own width**, if a caller gives it: closer than the interpolation in a test, but it needs a rule for how to join the
+  two tables.
+- **The mean width of molecules that are only in tables**, from the literature or from a fit to a series' own pressures.

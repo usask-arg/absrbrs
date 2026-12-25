@@ -51,7 +51,8 @@ def test_values_follow_the_tables():
     temperature = np.array([[213.0], [241.7], [253.0], [280.0]])
     pressure = np.array([0.0, 3e3, 3e4, 1.1e5])
     nu = np.concatenate([np.linspace(800.0, 890.0, 777), np.linspace(1040.0, 1130.0, 555)])
-    result = make().cross_section(
+    tables = make().with_broadening(0)
+    result = tables.cross_section(
         wavenumber=nu, temperature=temperature, pressure=pressure, vmr=1e-10
     )
     assert result.values.shape == (4, 4, nu.size)
@@ -75,14 +76,67 @@ def test_it_goes_on_linearly_beyond_the_temperatures_and_stops():
         np.testing.assert_allclose(at(t), cold + slope * (reached - 213), rtol=1e-12)
 
 
-def test_derivatives_match_finite_differences():
+def test_tables_are_broadened_above_the_highest_pressure():
+    """A line, and with it the table, gets the half width of the higher pressure."""
+
+    def line(nu, half_width):
+        return 1e-20 * half_width / (np.pi * ((nu - 850.0) ** 2 + half_width**2))
+
+    nu = np.linspace(800.0, 900.0, 20001)
+    low, high = 4e4, 9e4
+    inside = nu[8000:12001]
+
+    def tables(gamma_air, n_air):
+        width = gamma_air * (296 / 230.0) ** n_air * low / 101325
+        return CrossSectionTable.from_arrays([[(230.0, low, nu, line(nu, width))]])
+
+    def at(table, pressure):
+        where = {"wavenumber": inside, "temperature": 230.0, "vmr": 0.0}
+        return table.cross_section(pressure=pressure, **where).values
+
+    first = tables(0.08, 0.75)
+    assert (first.gamma_air, first.n_air) == (0.08, 0.75)
+    other = tables(0.11, 0.6).with_broadening(0.11, n_air=0.6)
+    assert (other.gamma_air, other.n_air) == (0.11, 0.6)
+    for table in (first, other):
+        width = table.gamma_air * (296 / 230.0) ** table.n_air * high / 101325
+        wider = 1e-4 * line(inside, width)
+        np.testing.assert_allclose(at(table, high), wider, rtol=0, atol=2e-4 * wider.max())
+        np.testing.assert_array_equal(at(table, low), 1e-4 * table.bands[0][0][3][8000:12001])
+    off = first.with_broadening(0.0)
+    assert (off.gamma_air, off.n_air) == (0.0, 0.75)
+    np.testing.assert_array_equal(at(off, high), at(first, low))
+    # The table itself is not changed.
+    assert first.gamma_air == 0.08
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error", "match"),
+    [
+        ((-0.1,), ValueError, "gamma_air -0.1"),
+        ((np.nan,), ValueError, "gamma_air NaN"),
+        ((0.1, np.inf), ValueError, "n_air inf"),
+        (("0.1",), TypeError, "gamma_air"),
+        ((0.1, None), TypeError, "n_air"),
+    ],
+)
+def test_invalid_broadening(arguments, error, match):
+    with pytest.raises(error, match=match) as info:
+        make().with_broadening(*arguments)
+    if error is ValueError:
+        assert isinstance(info.value, absrbrs.InvalidInputError)
+
+
+@pytest.mark.parametrize("pressure", [3e4, 1.2e5])
+def test_derivatives_match_finite_differences(pressure):
     tables = make()
     nu = np.linspace(800.0, 1130.0, 3301)
-    result = tables.cross_section(wavenumber=nu, derivatives=STATES, **STATE)
+    state = STATE | {"pressure": pressure}
+    result = tables.cross_section(wavenumber=nu, derivatives=STATES, **state)
     assert result.derivatives == STATES
     for name, h in (("temperature", 0.02), ("pressure", 10.0)):
         above, below = (
-            tables.cross_section(wavenumber=nu, **(STATE | {name: STATE[name] + d})).values
+            tables.cross_section(wavenumber=nu, **(state | {name: state[name] + d})).values
             for d in (h, -h)
         )
         scale = np.abs(result.d(name)).max()
