@@ -214,6 +214,15 @@ HITRAN states no licence for its collision-induced absorption files either. Thei
 ABSRBRS_HITRAN_CIA_DIR=/path/to/cia cargo test -p absrbrs --test local_cia -- --nocapture
 ```
 
+Nor does it for its absorption cross sections, and LBLRTM's are for research use only. Their opt-in tests read each of the
+`.xsc` files in a directory of yours, and all of the molecules in your copy of LBLRTM's index `FSCDXS`
+(<https://github.com/AER-RC/cross-sections>):
+
+```bash
+ABSRBRS_HITRAN_XSC_DIR=/path/to/xsc ABSRBRS_LBLRTM_XS=/path/to/FSCDXS \
+    cargo test -p absrbrs --test local_xsc -- --nocapture
+```
+
 Without the variables they are skipped; CI never sets them. The continuum code is written from AER's user
 guides and release notes, the attributes of the data files, the papers, and the results of AER's programs. AER's
 licence covers its source code too, so don't port from it, nor from code that was ported from it (as pyLBL's and

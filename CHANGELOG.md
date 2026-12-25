@@ -132,6 +132,11 @@ All notable changes to absrbrs are recorded here. The format follows
 
   All of them are in the cross sections, every derivative and the adjoint. Arb reference values in
   `reference/data/cross_section_van_vleck_huber.jsonl`.
+- Tabulated cross sections, for molecules with too many lines to list, such as the CFCs (phase 2, part 6):
+  `absrbrs::tabulated::CrossSectionTable` with the T, p and VMR derivatives and the adjoint,
+  `absrbrs::io::read_hitran_xsc` for HITRAN's `.xsc` files and `absrbrs::io::read_lblrtm_xs` for LBLRTM's tables, and
+  `absrbrs.CrossSectionTable` with `from_hitran`, `from_lblrtm`, `from_arrays`, `cross_section` and `vjp`, which gives an
+  `absrbrs.StateGradient`. Bands are kept apart, and different experiments are not mixed unasked. absrbrs contains no tables.
 - `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
   `line_number` `None`).
 

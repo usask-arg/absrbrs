@@ -1,6 +1,6 @@
 # Line and continuum data
 
-absrbrs is MIT-licensed, but it comes without line data, continuum coefficients or collision-induced absorption tables. You bring your own, and the terms of its
+absrbrs is MIT-licensed, but it comes without line data, continuum coefficients or tables of collision-induced absorption and cross sections. You bring your own, and the terms of its
 source apply to it, not absrbrs's licence.
 
 | Source | Reader | Terms |
@@ -11,7 +11,9 @@ source apply to it, not absrbrs's licence.
 | [AER's MT_CKD water-vapour continuum](https://github.com/AER-RC/MT_CKD_H2O), `data/absco-ref_wv-mt-ckd.nc` | {meth}`absrbrs.WaterContinuum.from_mt_ckd` | **For scientific and research purposes only**, on the same terms as AER's line files. |
 | AER's MT_CKD continuum of CO₂, in the file [`pyLBL/mt_ckd/mt-ckd.nc`](https://github.com/GRIPS-code/pyLBL/tree/main/pyLBL/mt_ckd) of GFDL's pyLBL | {meth}`absrbrs.CarbonDioxideContinuum.from_mt_ckd` | AER does not publish these coefficients as data, only in the source code of its models, which is **for scientific and research purposes only**, on the same terms as its line files. pyLBL's licence is LGPL-2.1; whether it covers AER's numbers is not for absrbrs to say, so follow AER's terms. |
 | [HITRAN's collision-induced absorption](https://hitran.org/cia/) `.cia` files | {meth}`absrbrs.CollisionInducedAbsorption.from_hitran` | As HITRAN's `.par` files. HITRAN also encourages you to cite the original source of each data set you use, which its website lists. |
-| Your own arrays | {meth}`absrbrs.LineList.from_arrays`, {meth}`absrbrs.WaterContinuum.from_arrays`, {meth}`absrbrs.CarbonDioxideContinuum.from_arrays`, {meth}`absrbrs.CollisionInducedAbsorption.from_arrays` | Those of wherever they came from. |
+| [HITRAN's absorption cross sections](https://hitran.org/xsc/) `.xsc` files | {meth}`absrbrs.CrossSectionTable.from_hitran` | As HITRAN's `.par` files, and cite the source of each data set. |
+| [LBLRTM's cross sections](https://github.com/AER-RC/cross-sections), `FSCDXS` and `xs/` | {meth}`absrbrs.CrossSectionTable.from_lblrtm` | They are a part of LBLRTM, whose licence is **for scientific and research purposes only**, on the same terms as AER's line files; their own repository states none. Many of them are HITRAN's data, so cite that too. |
+| Your own arrays | {meth}`absrbrs.LineList.from_arrays`, {meth}`absrbrs.WaterContinuum.from_arrays`, {meth}`absrbrs.CarbonDioxideContinuum.from_arrays`, {meth}`absrbrs.CollisionInducedAbsorption.from_arrays`, {meth}`absrbrs.CrossSectionTable.from_arrays` | Those of wherever they came from. |
 
 This is a summary, as of December 2026. Read the licence file that comes with AER's files, and
 HITRAN's website, before you use them. The papers to cite are in {doc}`references`.
