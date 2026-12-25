@@ -5,7 +5,9 @@
 //! With first-order line mixing on four of the lines, all of these at six conditions
 //! (reference/data/cross_section_mixing.jsonl), the same with each of these lines tapered
 //! (reference/data/cross_section_taper.jsonl), and the lines without mixing with their pedestals
-//! subtracted (reference/data/cross_section_pedestal.jsonl).
+//! subtracted (reference/data/cross_section_pedestal.jsonl). And lines of O₂, N₂ and H₂O near 0 cm⁻¹
+//! in the Van Vleck–Huber shape, with the absorber's share of air counted once, and with each form
+//! of the wings (reference/data/cross_section_van_vleck_huber.jsonl).
 
 mod common;
 
@@ -413,8 +415,9 @@ fn fast_line_derivatives_meet_the_kernel_bound() {
 /// With line mixing the scale of the values is Σ A (|r| K + |m| |w|), and the generator
 /// evaluates Re[∂(A (r − i m)) w + A (r − i m) w′ ∂z], not the engine's combination of K, L, K_x
 /// and K_y. With the pedestals subtracted the scale is Σ A (K + K_W), and with the taper (1 − u²)²
-/// that of the mixing times |1 − u²|.
-fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
+/// that of the mixing times |1 − u²|; with the Van Vleck–Huber shape all of them are times R(ν).
+/// `fields` is the number of the line fields in the file, over its records.
+fn worst_errors(tier: Tier, file: &str, fields: usize) -> [Worst; 2] {
     let records = load(file);
     assert_eq!(records.len(), 6);
     let mut worst = [Worst::default(), Worst::default()];
@@ -429,7 +432,7 @@ fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
             .iter()
             .map(|l| nu.iter().position(|&v| v == number(&l["nu"])).unwrap())
             .collect();
-        let fields: Vec<(String, LineParam)> = (0..index.len())
+        let named: Vec<(String, LineParam)> = (0..index.len())
             .flat_map(|k| LineField::ALL.map(|f| (k, f)))
             .map(|(k, f)| {
                 let name = format!("{}[{k}]", f.name());
@@ -437,13 +440,16 @@ fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
             })
             .filter(|(name, _)| r.outputs.contains_key(&format!("d_{name}")))
             .collect();
-        fields_seen += fields.len();
-        let params: Vec<LineParam> = fields.iter().map(|f| f.1.clone()).collect();
+        fields_seen += named.len();
+        let params: Vec<LineParam> = named.iter().map(|f| f.1.clone()).collect();
+        let on = |option: &str| r.inputs.contains_key(option);
         let options = Options::default()
             .with_tier(tier)
             .with_cutoff(r.input_f64("cutoff"))
-            .with_subtract_pedestal(r.inputs.contains_key("subtract_pedestal"))
-            .with_taper(r.inputs.contains_key("taper"));
+            .with_subtract_pedestal(on("subtract_pedestal"))
+            .with_taper(on("taper"))
+            .with_van_vleck_huber(on("van_vleck_huber"))
+            .with_self_in_air(on("self_in_air"));
         let lbl = LineByLine::new(&list, partition, options).unwrap();
         let layout = lbl.line_jacobian_layout(&grid, &params).unwrap();
         let n = grid.len();
@@ -469,7 +475,7 @@ fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
                 .zip(jac.chunks(n))
                 .map(|(name, row)| (format!("d_{name}"), row.to_vec())),
         );
-        for (j, (name, _)) in fields.iter().enumerate() {
+        for (j, (name, _)) in named.iter().enumerate() {
             let mut row = vec![0.0; n];
             let mut values = line_jac[layout.value_range(j, 0)].iter();
             for segment in layout.segments(j) {
@@ -501,7 +507,7 @@ fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
             }
         }
     }
-    assert_eq!(fields_seen, 40);
+    assert_eq!(fields_seen, fields);
     for (what, w) in ["values", "derivatives"].iter().zip(&worst) {
         eprintln!(
             "{tier:?} {what} of {file} vs Arb: worst {:e} at {}",
@@ -515,7 +521,7 @@ fn worst_errors(tier: Tier, file: &str) -> [Worst; 2] {
 /// derivatives).
 #[test]
 fn accurate_values_and_derivatives_with_mixing_match_arb() {
-    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_mixing.jsonl");
+    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_mixing.jsonl", 40);
     assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
@@ -525,7 +531,7 @@ fn accurate_values_and_derivatives_with_mixing_match_arb() {
 /// relative to |w|) and 1e-5 for the derivatives.
 #[test]
 fn fast_values_and_derivatives_with_mixing_meet_the_kernel_bounds() {
-    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_mixing.jsonl");
+    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_mixing.jsonl", 40);
     assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);
@@ -535,7 +541,7 @@ fn fast_values_and_derivatives_with_mixing_meet_the_kernel_bounds() {
 /// to the sizes of the terms before they cancel.
 #[test]
 fn accurate_values_and_derivatives_without_pedestals_match_arb() {
-    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_pedestal.jsonl");
+    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_pedestal.jsonl", 40);
     assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
@@ -544,7 +550,7 @@ fn accurate_values_and_derivatives_without_pedestals_match_arb() {
 /// The Fast tier with the pedestals subtracted: its kernel's bounds.
 #[test]
 fn fast_values_and_derivatives_without_pedestals_meet_the_kernel_bounds() {
-    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_pedestal.jsonl");
+    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_pedestal.jsonl", 40);
     assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);
@@ -553,7 +559,7 @@ fn fast_values_and_derivatives_without_pedestals_meet_the_kernel_bounds() {
 /// The Accurate tier with mixing and the lines tapered: the bounds without the taper.
 #[test]
 fn accurate_tapered_values_and_derivatives_match_arb() {
-    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_taper.jsonl");
+    let [values, derivatives] = worst_errors(Tier::Accurate, "cross_section_taper.jsonl", 40);
     assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
@@ -562,7 +568,28 @@ fn accurate_tapered_values_and_derivatives_match_arb() {
 /// The Fast tier with mixing and the lines tapered: its kernel's bounds.
 #[test]
 fn fast_tapered_values_and_derivatives_meet_the_kernel_bounds() {
-    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_taper.jsonl");
+    let [values, derivatives] = worst_errors(Tier::Fast, "cross_section_taper.jsonl", 40);
+    assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);
+}
+
+/// The Accurate tier in the Van Vleck–Huber shape, with the absorber's share of air: the bounds
+/// without them.
+#[test]
+fn accurate_van_vleck_huber_values_and_derivatives_match_arb() {
+    let file = "cross_section_van_vleck_huber.jsonl";
+    let [values, derivatives] = worst_errors(Tier::Accurate, file, 60);
+    assert!(values.error <= 2e-13, "{:e} at {}", values.error, values.at);
+    let d = derivatives;
+    assert!(d.error <= 5e-14, "{:e} at {}", d.error, d.at);
+}
+
+/// The Fast tier in the Van Vleck–Huber shape: its kernel's bounds.
+#[test]
+fn fast_van_vleck_huber_values_and_derivatives_meet_the_kernel_bounds() {
+    let file = "cross_section_van_vleck_huber.jsonl";
+    let [values, derivatives] = worst_errors(Tier::Fast, file, 60);
     assert!(values.error <= 1e-6, "{:e} at {}", values.error, values.at);
     let d = derivatives;
     assert!(d.error <= 1e-5, "{:e} at {}", d.error, d.at);

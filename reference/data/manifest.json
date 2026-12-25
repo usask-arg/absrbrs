@@ -40,6 +40,14 @@
       "records": 6,
       "sha256": "447601856ab50d3335ae1f723b43f712e8b009a909e5692299b8bb503b6f6ed7"
     },
+    "cross_section_van_vleck_huber.jsonl": {
+      "flint": "3.6.0",
+      "generator": "cross_section_van_vleck_huber",
+      "precision_bits": 512,
+      "python_flint": "0.9.0",
+      "records": 6,
+      "sha256": "a57265607d3842acacd2a7fd44f6a8b73f0973913e82259f1b1e8f504a9725e5"
+    },
     "faddeeva.jsonl": {
       "flint": "3.6.0",
       "generator": "faddeeva",
