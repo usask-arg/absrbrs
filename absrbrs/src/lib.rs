@@ -13,6 +13,7 @@ pub mod lines;
 pub mod partition;
 mod profile;
 mod state;
+pub mod tabulated;
 #[cfg(test)]
 mod test_data;
 

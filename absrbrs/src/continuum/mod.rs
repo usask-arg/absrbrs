@@ -10,6 +10,7 @@
 mod carbon_dioxide;
 mod collision;
 mod nodes;
+pub(crate) mod piecewise;
 mod water;
 
 pub use carbon_dioxide::{CarbonDioxideCoefficients, CarbonDioxideContinuum};
@@ -23,12 +24,12 @@ use crate::engine::{check_len, check_states, run, validate_conditions, validate_
 use crate::{Condition, Error, Result, State, TILE};
 
 /// σ and its derivatives with respect to T, p and VMR at one point, m²/molecule.
-type Sigma = [f64; 4];
+pub(crate) type Sigma = [f64; 4];
 
 /// Checks the arguments of a `cross_section_state_jacobian` and fills `out` and `jac` from
 /// `evaluate`, which gives σ and its derivatives at the points of a tile for one condition, into
 /// zeros. Every output of a point must depend on that point and the condition only.
-fn cross_sections(
+pub(crate) fn cross_sections(
     grid: &[f64],
     conditions: &[Condition],
     states: &[State],
@@ -69,6 +70,54 @@ fn cross_sections(
         }
     }
     Ok(())
+}
+
+/// Checks the arguments of a `cross_section_vjp` and returns the gradient with respect to the state,
+/// row-major `[condition][T, p, VMR]`, of the scalar whose derivatives with respect to the values of
+/// [`cross_sections`] are `grad`. It does not depend on the number of threads.
+pub(crate) fn state_vjp(
+    grid: &[f64],
+    conditions: &[Condition],
+    grad: &[f64],
+    pool: Option<&ThreadPool>,
+    evaluate: impl Fn(&[f64], &Condition, &mut [Sigma]) + Send + Sync,
+) -> Result<Vec<f64>> {
+    validate_grid(grid)?;
+    validate_conditions(conditions)?;
+    check_len("grad", grad.len(), &[conditions.len(), grid.len()])?;
+    if let Some((i, g)) = grad.iter().enumerate().find(|(_, g)| !g.is_finite()) {
+        return Err(Error::InvalidInput(format!(
+            "grad is not finite: {g} at index {i}"
+        )));
+    }
+    let mut state = vec![0.0; 3 * conditions.len()];
+    if grid.is_empty() || conditions.is_empty() {
+        return Ok(state);
+    }
+    // The sums over each tile, which are then added in grid order.
+    let n_tiles = grid.len().div_ceil(TILE);
+    let mut sums = vec![[0.0; 3]; conditions.len() * n_tiles];
+    let tasks: Vec<_> = sums.iter_mut().enumerate().collect();
+    run(pool, tasks, |(task, sum)| {
+        let (condition, tile) = (task / n_tiles, task % n_tiles);
+        let points = tile * TILE..grid.len().min((tile + 1) * TILE);
+        let mut sigma = vec![Sigma::default(); points.len()];
+        evaluate(&grid[points.clone()], &conditions[condition], &mut sigma);
+        let grad = &grad[condition * grid.len()..][points];
+        for (g, point) in grad.iter().zip(&sigma) {
+            for (sum, d) in sum.iter_mut().zip(&point[1..]) {
+                *sum += g * d;
+            }
+        }
+    });
+    for (state, sums) in state.chunks_mut(3).zip(sums.chunks(n_tiles)) {
+        for sum in sums {
+            for (a, b) in state.iter_mut().zip(sum) {
+                *a += b;
+            }
+        }
+    }
+    Ok(state)
 }
 
 /// Every (condition, tile) task of a call, for the N derivatives in the columns `columns` of a
