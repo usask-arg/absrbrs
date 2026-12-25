@@ -9,8 +9,9 @@ source apply to it, not absrbrs's licence.
 | HITRAN tables downloaded with HAPI | {meth}`absrbrs.LineList.from_hapi` | As above, and cite HAPI. |
 | [AER's line files](https://doi.org/10.5281/zenodo.3837549) (LBLRTM's), with line-mixing coefficients | {meth}`absrbrs.LineList.from_aer` | **For scientific and research purposes only.** Copies must keep AER's copyright notice and acknowledge AER. The files may not go into a proprietary or commercial product without AER's written consent. |
 | [AER's MT_CKD water-vapour continuum](https://github.com/AER-RC/MT_CKD_H2O), `data/absco-ref_wv-mt-ckd.nc` | {meth}`absrbrs.WaterContinuum.from_mt_ckd` | **For scientific and research purposes only**, on the same terms as AER's line files. |
+| AER's MT_CKD continuum of CO₂, in the file [`pyLBL/mt_ckd/mt-ckd.nc`](https://github.com/GRIPS-code/pyLBL/tree/main/pyLBL/mt_ckd) of GFDL's pyLBL | {meth}`absrbrs.CarbonDioxideContinuum.from_mt_ckd` | AER does not publish these coefficients as data, only in the source code of its models, which is **for scientific and research purposes only**, on the same terms as its line files. pyLBL's licence is LGPL-2.1; whether it covers AER's numbers is not for absrbrs to say, so follow AER's terms. |
 | [HITRAN's collision-induced absorption](https://hitran.org/cia/) `.cia` files | {meth}`absrbrs.CollisionInducedAbsorption.from_hitran` | As HITRAN's `.par` files. HITRAN also encourages you to cite the original source of each data set you use, which its website lists. |
-| Your own arrays | {meth}`absrbrs.LineList.from_arrays`, {meth}`absrbrs.WaterContinuum.from_arrays`, {meth}`absrbrs.CollisionInducedAbsorption.from_arrays` | Those of wherever they came from. |
+| Your own arrays | {meth}`absrbrs.LineList.from_arrays`, {meth}`absrbrs.WaterContinuum.from_arrays`, {meth}`absrbrs.CarbonDioxideContinuum.from_arrays`, {meth}`absrbrs.CollisionInducedAbsorption.from_arrays` | Those of wherever they came from. |
 
 This is a summary, as of December 2026. Read the licence file that comes with AER's files, and
 HITRAN's website, before you use them. The papers to cite are in {doc}`references`.

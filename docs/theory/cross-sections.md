@@ -22,7 +22,8 @@ T, p and VMR at every grid point, and the analytic derivatives are the limits of
 differences. The profile is still centred on the shifted centre ν₀′, so a shifted line sits
 slightly off-centre in its window (δ·p is about 0.01 cm⁻¹ against W = 25 cm⁻¹). A line's
 profile is not zero at the edge of its window; the option `subtract_pedestal` takes that value off
-(see "Pedestal subtraction").
+(see "Pedestal subtraction"), and the option `taper` brings the profile to zero smoothly (see
+"Tapered lines").
 
 σ is in m²/molecule, per molecule of the species with every isotopologue at its natural
 abundance, because HITRAN intensities include the abundance.
@@ -250,6 +251,27 @@ are bitwise what they are in a version without it. K_W comes from the tier in us
 not say what the pedestal of L is. AER's H₂O lines have none, so the MT_CKD water continuum does not
 need it; `line_mixing=False` allows it for other lists.
 
+## Tapered lines
+
+With `taper=True` a line contributes its profile F, with its mixing (F = K without), times T:
+
+A · F(x, y) · T,  T = (1 − u²)²,  u = (ν − ν₀′)/W.
+
+T is 1 at the shifted centre and falls to zero at the cutoff, with a slope of zero there. It is for use with
+MT_CKD's continuum of CO₂ ({doc}`carbon-dioxide`), which is defined for lines treated in this way, and is off by
+default. It is an alternative to the pedestal subtraction, so the two together are an error. (T is written for |u| < 1. A
+shifted line's window reaches to u = 1 + |ν₀′ − ν₀|/W on one side, where T, at most 10⁻⁵ for a shift of 0.03 cm⁻¹, is left as it is.)
+
+**Derivatives.** At a fixed ν, T depends on the parameters through ν₀′ only:
+
+∂(σT)/∂θ = T · ∂σ/∂θ + A F · ∂T/∂ν₀′ · ∂ν₀′/∂θ,  ∂T/∂ν₀′ = 4u (1 − u²)/W.
+
+With u = x σ_D/W the second term is b · F · ∂T/∂x, where b is the coefficient of the derivatives above that a shift
+of the line enters by. The adjoint has one more sum, Σ g F ∂T/∂x, and T in the others.
+
+**Evaluation.** The loops of the lines with mixing evaluate w and w′ in blocks of 32 points; the taper is applied to
+each block before its outputs are added. A line without mixing takes the same path when it is tapered, with Y = G = 0.
+
 ## Work decomposition and determinism
 
 - **Construction** (`LineByLine::new`) drops the culled lines and stores, per line, its
@@ -345,6 +367,15 @@ term scale with the pedestals' terms added, the sizes before the two parts cance
 |---|---|---|---|
 | Accurate | 7.5 × 10⁻¹⁴ | 4.7 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
 | Fast | 3.4 × 10⁻⁷ | 4.4 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
+
+With line mixing and the lines tapered (`reference/data/cross_section_taper.jsonl`, at the conditions of the
+mixing), the scales are those of the mixing times |1 − u²|, since 1 − u² is a difference that vanishes at the
+cutoff:
+
+| Tier | Values | State and line-field derivatives | Target |
+|---|---|---|---|
+| Accurate | 7.5 × 10⁻¹⁴ | 4.8 × 10⁻¹⁵ | 2 × 10⁻¹³ (values), 5 × 10⁻¹⁴ (derivatives) |
+| Fast | 2.9 × 10⁻⁷ | 3.3 × 10⁻⁷ | 10⁻⁶ (values), 10⁻⁵ (derivatives) |
 
 The adjoint agrees with the forward derivatives in dot products,
 ⟨g, J v⟩ = ⟨Jᵀ g, v⟩, to 8.1 × 10⁻¹⁶ of Σ |g| times the term scale, for every state direction

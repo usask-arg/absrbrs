@@ -82,6 +82,21 @@ into agreement with surface radiance measurements, presumably because it include
   part both agree to 5.2 × 10⁻⁷ for versions 4.1 to 4.3. That is the difference between c₂ = 1.4387752 cm K, which
   AER's code uses, and the exact SI value here; with AER's value the agreement is at rounding error. The check
   needs your own copy of AER's files, so it is not part of CI (`CONTRIBUTING.md`).
+- **LBLRTM's total.** Lines without their pedestals plus the continuum, against AER's LBLRTM 12.17 with MT_CKD 4.3
+  and the same lines (v3.8.1), for a VMR of 0.01, as relative differences of σ:
+
+  | Range, cm⁻¹ | T, p | Median | 95 % | Largest | Largest, of the peak |
+  |---|---|---|---|---|---|
+  | 400–600 | 296 K, 1 atm | 1.4 × 10⁻³ | 7.2 × 10⁻³ | 6.5 × 10⁻² | 2.3 × 10⁻³ |
+  | | 250 K, 400 hPa | 1.6 × 10⁻³ | 9.3 × 10⁻³ | 1.4 × 10⁻¹ | 1.1 × 10⁻² |
+  | 800–1200 | 296 K, 1 atm | 1.3 × 10⁻⁴ | 1.1 × 10⁻³ | 1.4 × 10⁻¹ | 5.9 × 10⁻⁴ |
+  | | 250 K, 400 hPa | 5.4 × 10⁻⁵ | 4.4 × 10⁻³ | 4.9 × 10⁻² | 1.3 × 10⁻² |
+  | 1400–1700 | 296 K, 1 atm | 3.7 × 10⁻⁴ | 1.3 × 10⁻³ | 1.6 × 10⁻² | 6.3 × 10⁻⁴ |
+  | | 250 K, 400 hPa | 7.8 × 10⁻⁴ | 5.1 × 10⁻³ | 3.5 × 10⁻² | 6.9 × 10⁻³ |
+  | 2000–2600 | 296 K, 1 atm | 2.2 × 10⁻⁴ | 2.4 × 10⁻³ | 7.4 × 10⁻² | 8.0 × 10⁻⁴ |
+  | | 250 K, 400 hPa | 2.3 × 10⁻⁴ | 6.2 × 10⁻³ | 1.1 × 10⁻¹ | 2.1 × 10⁻² |
+
+  The integrals over each range agree to 6 × 10⁻⁵.
 - With made-up coefficients: an independent evaluation of the formula at and between the nodes, finite
   differences for the derivatives, and bitwise identical results for any thread count.
 
@@ -89,7 +104,8 @@ into agreement with surface radiance measurements, presumably because it include
 
 - **Other line treatments.** AER fits MT_CKD with its own line-by-line model, LBLRTM. LBLRTM also multiplies each
   line by R(ν, T)/R(ν₀, T), which absrbrs, like HITRAN's definition of the line intensity, does not. The two agree
-  near a line's centre and differ in its wings, most at low wavenumbers, where ν changes most over 25 cm⁻¹.
-- **Other molecules.** MT_CKD has continua of CO₂, O₃, O₂ and N₂ too; only that of H₂O is here. For O₂ and N₂,
-  absrbrs has HITRAN's {doc}`collision-induced`. Absorption by N₂ in collisions with H₂O belongs
-  there, not to this continuum.
+  near a line's centre and differ in its wings, most at low wavenumbers, where ν changes most over 25 cm⁻¹. The
+  comparison with LBLRTM above includes this difference.
+- **Other molecules.** The continuum of CO₂ is a separate one ({doc}`carbon-dioxide`). MT_CKD has continua of O₃, O₂ and
+  N₂ too, which absrbrs does not. For O₂ and N₂ it has HITRAN's {doc}`collision-induced`. Absorption by N₂ in
+  collisions with H₂O belongs there, not to this continuum.

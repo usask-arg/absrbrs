@@ -1,11 +1,13 @@
-//! Bindings of `absrbrs::continuum`, for `absrbrs.WaterContinuum` and
-//! `absrbrs.CollisionInducedAbsorption`. As in the other modules, the arrays are 1-D and contiguous,
-//! the values are validated by the core, and every column returned is a fresh copy.
+//! Bindings of `absrbrs::continuum`, for `absrbrs.WaterContinuum`,
+//! `absrbrs.CarbonDioxideContinuum` and `absrbrs.CollisionInducedAbsorption`. As in the other
+//! modules, the arrays are 1-D and contiguous, the values are validated by the core, and every
+//! column returned is a fresh copy.
 
 use std::path::PathBuf;
 
 use absrbrs::continuum::{
-    CiaDataSet, CollisionInducedAbsorption, WaterCoefficients, WaterContinuum,
+    CarbonDioxideCoefficients, CarbonDioxideContinuum, CiaDataSet, CollisionInducedAbsorption,
+    WaterCoefficients, WaterContinuum,
 };
 use absrbrs::io::{ForeignContinuum, read_hitran_cia, read_mt_ckd_water};
 use absrbrs::{Condition, State};
@@ -154,6 +156,84 @@ impl PyWaterContinuum {
             "self_coefficient" => &c.self_coefficient,
             "self_exponent" => &c.self_exponent,
             "foreign_coefficient" => &c.foreign_coefficient,
+            _ => return Err(invalid(py, format!("unknown continuum column {name:?}"))),
+        };
+        Ok(copied(column, name)?.into_pyarray(py))
+    }
+
+    /// The cross sections and derivatives at `wavenumber` for the conditions; see [`Arguments`].
+    #[pyo3(signature = (wavenumber, temperature, pressure, vmr, derivatives, num_threads))]
+    #[allow(clippy::too_many_arguments)]
+    fn cross_section<'py>(
+        &self,
+        py: Python<'py>,
+        wavenumber: Bound<'py, PyArray1<f64>>,
+        temperature: Bound<'py, PyArray1<f64>>,
+        pressure: Bound<'py, PyArray1<f64>>,
+        vmr: Bound<'py, PyArray1<f64>>,
+        derivatives: Vec<String>,
+        num_threads: usize,
+    ) -> PyResult<Outputs<'py>> {
+        Arguments {
+            wavenumber: &wavenumber,
+            conditions: [&temperature, &pressure, &vmr],
+            derivatives,
+            num_threads,
+        }
+        .run(py, |grid, conditions, states, out, jac, pool| {
+            self.inner
+                .cross_section_state_jacobian(grid, conditions, states, out, jac, pool)
+        })
+    }
+}
+
+/// The CO₂ continuum of a set of coefficients.
+#[pyclass(frozen, module = "absrbrs._absrbrs", name = "CarbonDioxideContinuum")]
+pub struct PyCarbonDioxideContinuum {
+    inner: CarbonDioxideContinuum,
+}
+
+#[pymethods]
+impl PyCarbonDioxideContinuum {
+    /// The continuum with the given columns (one value per node), reference temperature (K) and
+    /// reference pressure (Pa).
+    #[staticmethod]
+    fn from_columns(
+        py: Python<'_>,
+        wavenumber: Bound<'_, PyArray1<f64>>,
+        coefficient: Bound<'_, PyArray1<f64>>,
+        exponent: Bound<'_, PyArray1<f64>>,
+        reference_temperature: f64,
+        reference_pressure: f64,
+    ) -> PyResult<PyCarbonDioxideContinuum> {
+        let column =
+            |array: &Bound<'_, PyArray1<f64>>, what: &str| copied(borrow(array)?.as_slice()?, what);
+        let coefficients = CarbonDioxideCoefficients {
+            wavenumber: column(&wavenumber, "wavenumber")?,
+            coefficient: column(&coefficient, "coefficient")?,
+            exponent: column(&exponent, "exponent")?,
+            reference_temperature,
+            reference_pressure,
+        };
+        let inner = py
+            .detach(|| CarbonDioxideContinuum::new(coefficients))
+            .map_err(|e| to_pyerr(py, e))?;
+        Ok(PyCarbonDioxideContinuum { inner })
+    }
+
+    /// The reference temperature (K) and pressure (Pa).
+    fn reference(&self) -> (f64, f64) {
+        let c = self.inner.coefficients();
+        (c.reference_temperature, c.reference_pressure)
+    }
+
+    /// A copy of the column `name`.
+    fn column<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let c = self.inner.coefficients();
+        let column = match name {
+            "wavenumber" => &c.wavenumber,
+            "coefficient" => &c.coefficient,
+            "exponent" => &c.exponent,
             _ => return Err(invalid(py, format!("unknown continuum column {name:?}"))),
         };
         Ok(copied(column, name)?.into_pyarray(py))

@@ -31,6 +31,16 @@ pub(crate) struct Mixing {
     pub pressure: [f64; 2],
 }
 
+impl Mixing {
+    /// That of a line without coefficients: A·K.
+    pub(crate) const NONE: Mixing = Mixing {
+        r: 1.0,
+        m: 0.0,
+        temperature: [0.0; 2],
+        pressure: [0.0; 2],
+    };
+}
+
 impl MixingCondition {
     /// The condition `c` between the nodes `nodes` (at least one, strictly increasing).
     pub(crate) fn new(nodes: &[f64], c: &StateCondition<f64>) -> MixingCondition {

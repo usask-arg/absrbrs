@@ -9,6 +9,13 @@
 //! Every path evaluates w (and w′, if it needs it) once per point, in blocks of points
 //! ([`WBlock`]), bitwise as `faddeeva::w` in every region, and then runs one loop over the block
 //! per output. σ has the same terms in the values and in the derivatives, bitwise.
+//!
+//! The lines are also tapered here (`Options::taper`), whether they have mixing or not: σ is then
+//! T·A F with T = (1 − u²)², where u = (ν − ν₀′)/W = x σ_D/W. At a fixed ν, T depends on the
+//! parameters through ν₀′ only, and ν₀′ enters a derivative through b = −A (∂ν₀′/∂θ)/σ_D, the
+//! coefficient of F_x: so a tapered derivative is T times the one without the taper, plus
+//! b·F·∂T/∂x. Each block's K, L, K_x and K_y are multiplied by T once ([`WBlock::taper`]), before
+//! the loops over the derivatives.
 
 use std::marker::PhantomData;
 
@@ -28,15 +35,20 @@ pub(crate) struct MixedProfile {
     m: f64,
     /// A r and A m.
     amplitudes: [f64; 2],
+    /// (σ_D/W)², if the line is tapered: u² = x² (σ_D/W)².
+    taper: Option<f64>,
 }
 
 impl MixedProfile {
-    pub(crate) fn new(line: LineProfile, mixing: &Mixing) -> MixedProfile {
+    /// The line `line` with the mixing `mixing`, tapered to zero at the distance `taper` (cm⁻¹) from
+    /// its centre if there is one.
+    pub(crate) fn new(line: LineProfile, mixing: &Mixing, taper: Option<f64>) -> MixedProfile {
         MixedProfile {
             line,
             r: mixing.r,
             m: mixing.m,
             amplitudes: [line.amplitude * mixing.r, line.amplitude * mixing.m],
+            taper: taper.map(|cutoff| (cutoff * line.inv_width).powi(-2)),
         }
     }
 
@@ -49,41 +61,46 @@ impl MixedProfile {
             l: m * c.a + amplitude * d_mixing[1],
             k_x: [r * c.b + m * c.d, r * c.c],
             k_y: [r * c.d - m * c.b, -m * c.c],
+            f: c.b,
         }
     }
 }
 
 /// The coefficients of a mixed line's derivative in one direction: ∂σ/∂θ = `k`·K + `l`·L +
-/// (`k_x[0]` + `k_x[1]`·x)·K_x + (`k_y[0]` + `k_y[1]`·x)·K_y.
+/// (`k_x[0]` + `k_x[1]`·x)·K_x + (`k_y[0]` + `k_y[1]`·x)·K_y, and with a taper + `f`·F·∂T/∂x.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MixedCoefficients {
     k: f64,
     l: f64,
     k_x: [f64; 2],
     k_y: [f64; 2],
+    f: f64,
 }
 
 impl MixedCoefficients {
     /// The line's gᵀ ∂σ/∂θ from its adjoint sums ([`mixed_adjoint_sums`]).
-    pub(crate) fn dot(&self, g: &[f64; 6]) -> f64 {
+    pub(crate) fn dot(&self, g: &[f64; 7]) -> f64 {
         self.k * g[0]
             + self.l * g[1]
             + self.k_x[0] * g[2]
             + self.k_x[1] * g[3]
             + self.k_y[0] * g[4]
             + self.k_y[1] * g[5]
+            + self.f * g[6]
     }
 }
 
 /// x, K, L, K_x and K_y at up to [`BLOCK`] points (K_x and K_y only if the path asked for them:
-/// 0 otherwise).
+/// 0 otherwise). With a taper, K to K_y times T, and F·∂T/∂x ([`taper`](Self::taper)).
 pub(crate) struct WBlock {
     len: usize,
+    tapered: bool,
     x: [f64; BLOCK],
     k: [f64; BLOCK],
     l: [f64; BLOCK],
     k_x: [f64; BLOCK],
     k_y: [f64; BLOCK],
+    f_t_x: [f64; BLOCK],
 }
 
 impl WBlock {
@@ -91,11 +108,13 @@ impl WBlock {
         let zero = [0.0; BLOCK];
         WBlock {
             len: 0,
+            tapered: false,
             x: zero,
             k: zero,
             l: zero,
             k_x: zero,
             k_y: zero,
+            f_t_x: zero,
         }
     }
 
@@ -108,34 +127,108 @@ impl WBlock {
         self.k_y[i] = -dw.im;
     }
 
-    /// Adds A·(r K + m L) to the block's points in `out`, which starts at the block's first
-    /// point.
+    /// Adds the block's terms of the adjoint sums ([`mixed_adjoint_sums`]) with the weights `g` to
+    /// `s`: the last one if the block is `TAPERED`.
+    #[inline(always)]
+    fn add_sums<const TAPERED: bool>(&self, g: &[f64], s: &mut [f64; 7]) {
+        let g = &g[..g.len().min(BLOCK)];
+        for (i, &gi) in g.iter().enumerate() {
+            let (gx, gy) = (gi * self.k_x[i], gi * self.k_y[i]);
+            s[0] += gi * self.k[i];
+            s[1] += gi * self.l[i];
+            s[2] += gx;
+            s[3] += gx * self.x[i];
+            s[4] += gy;
+            s[5] += gy * self.x[i];
+            if TAPERED {
+                s[6] += gi * self.f_t_x[i];
+            }
+        }
+    }
+
+    /// Tapers the block's points for the derivatives, if the line is tapered: K, L, K_x and K_y times
+    /// T = (1 − u²)², and F·∂T/∂x, with F = r K + m L before that.
+    #[inline(always)]
+    fn taper(&mut self, p: &MixedProfile) {
+        self.tapered = p.taper.is_some();
+        if let Some(scale) = p.taper {
+            self.apply_taper(scale, p.r, p.m);
+        }
+    }
+
+    /// [`taper`](Self::taper) with u² = `scale`·x².
     #[cfg_attr(absrbrs_check_vectorised, inline(never))]
     #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-    fn mixed_values(&self, p: &MixedProfile, out: &mut [f64]) {
-        let [ar, am] = p.amplitudes;
+    fn apply_taper(&mut self, scale: f64, r: f64, m: f64) {
+        let n = self.len.min(BLOCK);
+        #[allow(clippy::needless_range_loop)]
+        for i in 0..n {
+            let scaled = scale * self.x[i];
+            let rest = 1.0 - scaled * self.x[i];
+            let taper = rest * rest;
+            let f = r * self.k[i] + m * self.l[i];
+            self.k[i] *= taper;
+            self.l[i] *= taper;
+            self.k_x[i] *= taper;
+            self.k_y[i] *= taper;
+            self.f_t_x[i] = f * (-4.0 * scaled * rest);
+        }
+    }
+
+    /// Adds A·(r K + m L), tapered if the line is, to the block's points in `out`, which starts at
+    /// the block's first point. The block must not be tapered yet ([`taper`](Self::taper)).
+    #[inline(always)]
+    fn add_values(&self, p: &MixedProfile, out: &mut [f64]) {
+        match p.taper {
+            None => self.mixed_values::<false>(p.amplitudes, 0.0, out),
+            Some(scale) => self.mixed_values::<true>(p.amplitudes, scale, out),
+        }
+    }
+
+    /// [`add_values`](Self::add_values) for a line that is `TAPERED`, with u² = `scale`·x², or not.
+    #[cfg_attr(absrbrs_check_vectorised, inline(never))]
+    #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+    fn mixed_values<const TAPERED: bool>(&self, [ar, am]: [f64; 2], scale: f64, out: &mut [f64]) {
         // One bound for the slice and the arrays, so that the indexing below needs no check.
         let n = self.len.min(BLOCK);
         let out = &mut out[..n];
         #[allow(clippy::needless_range_loop)]
         for i in 0..n {
-            out[i] = fma(ar, self.k[i], fma(am, self.l[i], out[i]));
+            out[i] = if TAPERED {
+                let rest = 1.0 - scale * self.x[i] * self.x[i];
+                fma(rest * rest, fma(ar, self.k[i], am * self.l[i]), out[i])
+            } else {
+                fma(ar, self.k[i], fma(am, self.l[i], out[i]))
+            };
         }
     }
 
     /// Adds the line's terms of a derivative to the block's points in `values`, which starts at
     /// the block's first point. A state row and a line parameter get the same terms, so that
     /// the sum over the lines of an offset is the sum of the single lines' terms.
+    #[inline(always)]
+    pub(crate) fn add_terms(&self, c: &MixedCoefficients, values: &mut [f64]) {
+        if self.tapered {
+            self.mixed_terms::<true>(c, values);
+        } else {
+            self.mixed_terms::<false>(c, values);
+        }
+    }
+
+    /// [`add_terms`](Self::add_terms) for a block that is `TAPERED` or not.
     #[cfg_attr(absrbrs_check_vectorised, inline(never))]
     #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-    pub(crate) fn mixed_terms(&self, c: &MixedCoefficients, values: &mut [f64]) {
+    fn mixed_terms<const TAPERED: bool>(&self, c: &MixedCoefficients, values: &mut [f64]) {
         let c = *c;
         let n = self.len.min(BLOCK);
         let values = &mut values[..n];
         #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             let x = self.x[i];
-            let k_x = fma(c.k_x[1], x, c.k_x[0]) * self.k_x[i];
+            let mut k_x = fma(c.k_x[1], x, c.k_x[0]) * self.k_x[i];
+            if TAPERED {
+                k_x = fma(c.f, self.f_t_x[i], k_x);
+            }
             let k_y = fma(fma(c.k_y[1], x, c.k_y[0]), self.k_y[i], k_x);
             values[i] += fma(c.k, self.k[i], fma(c.l, self.l[i], k_y));
         }
@@ -152,7 +245,7 @@ fn for_blocks<const DERIVATIVE: bool>(
     grid: &[f64],
     p: &LineProfile,
     tier: Tier,
-    f: &mut dyn FnMut(usize, &WBlock),
+    f: &mut dyn FnMut(usize, &mut WBlock),
 ) {
     match tier {
         Tier::Fast => for_blocks_on::<Fast, DERIVATIVE>(grid, p, f),
@@ -165,7 +258,7 @@ fn for_blocks<const DERIVATIVE: bool>(
 fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
     grid: &[f64],
     p: &LineProfile,
-    f: &mut dyn FnMut(usize, &WBlock),
+    f: &mut dyn FnMut(usize, &mut WBlock),
 ) {
     let y = p.y + 0.0;
     let mut block = WBlock::new();
@@ -179,7 +272,7 @@ fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
             |r| {
                 for (start, grid) in blocks {
                     rational_w(&r, p, grid, &mut block, Path::<T, DERIVATIVE>(PhantomData));
-                    f(start, &block);
+                    f(start, &mut block);
                 }
             },
             {
@@ -189,7 +282,7 @@ fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
                     composite::w_in_region::<T, DERIVATIVE>(region, y, xs, |i, x, w, dw| {
                         block.set(i, x, w, dw)
                     });
-                    f(start, &block);
+                    f(start, &mut block);
                 }
             }
         )
@@ -232,7 +325,7 @@ fn rational_w<
 /// Adds the line's σ to `out` at each point of `grid` (the two have the same length).
 pub(crate) fn add_mixed_values(grid: &[f64], p: &MixedProfile, tier: Tier, out: &mut [f64]) {
     for_blocks::<false>(grid, &p.line, tier, &mut |start, block| {
-        block.mixed_values(p, &mut out[start..]);
+        block.add_values(p, &mut out[start..]);
     });
 }
 
@@ -249,28 +342,32 @@ pub(crate) fn add_mixed_values_and_derivatives<const N: usize>(
     mut more: impl FnMut(usize, &WBlock),
 ) {
     for_blocks::<true>(grid, &p.line, tier, &mut |start, block| {
-        block.mixed_values(p, &mut out[start..]);
+        block.add_values(p, &mut out[start..]);
+        block.taper(p);
         for (row, c) in rows.iter_mut().zip(coefficients) {
-            block.mixed_terms(c, &mut row[start..]);
+            block.add_terms(c, &mut row[start..]);
         }
         more(start, block);
     });
 }
 
 /// The adjoint sums of a mixed line over the points `grid` of its window with the weights `g`:
-/// Σ gᵢ times K, L, K_x, x K_x, K_y and x K_y, each in grid order.
-pub(crate) fn mixed_adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier) -> [f64; 6] {
-    let mut s = [0.0; 6];
-    for_blocks::<true>(grid, p, tier, &mut |start, b| {
-        let n = b.len.min(BLOCK);
-        for (i, &gi) in g[start..start + n].iter().enumerate() {
-            let (gx, gy) = (gi * b.k_x[i], gi * b.k_y[i]);
-            s[0] += gi * b.k[i];
-            s[1] += gi * b.l[i];
-            s[2] += gx;
-            s[3] += gx * b.x[i];
-            s[4] += gy;
-            s[5] += gy * b.x[i];
+/// Σ gᵢ times K, L, K_x, x K_x, K_y and x K_y, each in grid order; with a taper, these times T, and
+/// Σ gᵢ F ∂T/∂x (0 without).
+pub(crate) fn mixed_adjoint_sums(
+    grid: &[f64],
+    g: &[f64],
+    p: &MixedProfile,
+    tier: Tier,
+) -> [f64; 7] {
+    let mut s = [0.0; 7];
+    for_blocks::<true>(grid, &p.line, tier, &mut |start, b| {
+        b.taper(p);
+        let g = &g[start..start + b.len];
+        if b.tapered {
+            b.add_sums::<true>(g, &mut s);
+        } else {
+            b.add_sums::<false>(g, &mut s);
         }
     });
     s
@@ -333,7 +430,7 @@ mod tests {
         /// the sum of the terms' sizes. σ is bitwise the same with and without the derivatives.
         #[test]
         fn terms_follow_the_formula((p, grid) in case()) {
-            let mixed = MixedProfile::new(p, &MIXING);
+            let mixed = MixedProfile::new(p, &MIXING, None);
             let (r, m, amplitude) = (MIXING.r, MIXING.m, p.amplitude);
             let [a, b, c, d] = [0.3, -1.7, 0.9, 2.2].map(|v| v * amplitude);
             let plain = Coefficients::with(a, b, c, d, p.y);
@@ -365,6 +462,56 @@ mod tests {
             }
         }
 
+        /// With a taper, σ is T·A F and a derivative T times the one without it, plus b F ∂T/∂x, to
+        /// 1e-14 of the sum of the terms' sizes; and the adjoint sums give the same derivative.
+        #[test]
+        fn the_taper_multiplies_the_terms((p, grid) in case(), seed in 0..1000u64) {
+            // Far enough that u² stays below 1 for the whole grid.
+            let reach = grid.iter().map(|nu| (nu - p.nu0 - p.shift).abs()).fold(0.0, f64::max);
+            let cutoff = 1.25 * reach + 1e-3;
+            let mixed = MixedProfile::new(p, &MIXING, Some(cutoff));
+            let plain = MixedProfile::new(p, &MIXING, None);
+            let [a, b, c, d] = [0.3, -1.7, 0.9, 2.2].map(|v| v * p.amplitude);
+            let c = plain.coefficients(&Coefficients::with(a, b, c, d, p.y), MIXING.temperature);
+            let n = grid.len();
+            for tier in TIERS {
+                let run = |p: &MixedProfile| {
+                    let (mut out, mut row) = (vec![0.0; n], vec![0.0; n]);
+                    add_mixed_values_and_derivatives(&grid, p, &[c], tier, &mut out, &mut [&mut row], |_, _| ());
+                    (out, row)
+                };
+                let (out, row) = run(&mixed);
+                let mut alone = vec![0.0; n];
+                add_mixed_values(&grid, &mixed, tier, &mut alone);
+                prop_assert_eq!(&alone, &out);
+                let g: Vec<f64> = (0..n as u64).map(|i| ((i * 31 + seed) % 17) as f64 - 8.3).collect();
+                let (mut forward, mut total) = (0.0, 0.0);
+                for (i, [x, k, l, kx, ky]) in pointwise(&grid, &p, tier).into_iter().enumerate() {
+                    let u = x / (cutoff * p.inv_width);
+                    let rest = 1.0 - u * u;
+                    let (t, t_x) = (rest * rest, -4.0 * u * rest / (cutoff * p.inv_width));
+                    let [f_k, f_l] = [MIXING.r * k, MIXING.m * l];
+                    let (sum, size) = (f_k + f_l, f_k.abs() + f_l.abs());
+                    let error = (out[i] - p.amplitude * sum * t).abs();
+                    prop_assert!(error <= 1e-14 * p.amplitude * size, "{:?}: σ at x = {}", tier, x);
+                    let terms = [
+                        c.k * k, c.l * l,
+                        c.k_x[0] * kx, c.k_x[1] * x * kx, c.k_y[0] * ky, c.k_y[1] * x * ky,
+                    ].map(|v| v * t);
+                    let extra = b * sum * t_x;
+                    let sizes = terms.iter().map(|v| v.abs()).sum::<f64>() + (b * size * t_x).abs();
+                    // T near the cutoff: 1 − u² to a rounding error of 1.
+                    let sizes = sizes / rest;
+                    let error = (row[i] - terms.iter().sum::<f64>() - extra).abs();
+                    prop_assert!(error <= 1e-14 * sizes, "{:?}: ∂σ at x = {}", tier, x);
+                    forward += g[i] * row[i];
+                    total += (g[i] * sizes).abs();
+                }
+                let adjoint = c.dot(&mixed_adjoint_sums(&grid, &g, &mixed, tier));
+                prop_assert!((adjoint - forward).abs() <= 1e-12 * total, "{:?}: {} {}", tier, adjoint, forward);
+            }
+        }
+
         /// The adjoint sums are the sums of the points' terms in grid order, bitwise.
         #[test]
         fn mixed_adjoint_sums_equal_pointwise_sums((p, grid) in case(), seed in 0..1000u64) {
@@ -372,13 +519,14 @@ mod tests {
                 .map(|i| ((i * 31 + seed) % 17) as f64 - 8.3)
                 .collect();
             for tier in TIERS {
-                let mut expected = [0.0; 6];
+                let mut expected = [0.0; 7];
                 for ([x, k, l, kx, ky], g) in pointwise(&grid, &p, tier).into_iter().zip(&g) {
                     for (s, t) in expected.iter_mut().zip([g * k, g * l, g * kx, g * kx * x, g * ky, g * ky * x]) {
                         *s += t;
                     }
                 }
-                prop_assert_eq!(mixed_adjoint_sums(&grid, &g, &p, tier), expected, "{:?}", tier);
+                let mixed = MixedProfile::new(p, &MIXING, None);
+                prop_assert_eq!(mixed_adjoint_sums(&grid, &g, &mixed, tier), expected, "{:?}", tier);
             }
         }
     }
