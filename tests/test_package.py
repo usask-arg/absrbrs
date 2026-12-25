@@ -57,6 +57,7 @@ def test_test_hooks_live_outside_the_extension_namespace():
     assert set(_absrbrs.__all__) == {
         "CarbonDioxideContinuum",
         "CollisionInducedAbsorption",
+        "CrossSectionTable",
         "LineByLine",
         "LineList",
         "MAX_CROSS_SECTION_VALUES",

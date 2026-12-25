@@ -12,6 +12,7 @@ mod errors;
 mod lines;
 mod partition;
 mod special;
+mod tabulated;
 mod testing;
 
 #[pymodule]
@@ -27,6 +28,7 @@ fn _absrbrs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<continuum::PyWaterContinuum>()?;
     m.add_class::<continuum::PyCarbonDioxideContinuum>()?;
     m.add_class::<continuum::PyCollisionInducedAbsorption>()?;
+    m.add_class::<tabulated::PyCrossSectionTable>()?;
     m.add("MAX_CROSS_SECTION_VALUES", engine::MAX_CROSS_SECTION_VALUES)?;
     m.add(
         "MAX_LINE_PARAMETER_ENTRIES",

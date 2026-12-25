@@ -36,6 +36,7 @@ from absrbrs.line_derivatives import (
     line_scale,
 )
 from absrbrs.lines import LineList
+from absrbrs.tabulated import CrossSectionTable, StateGradient
 
 __all__ = [
     "MAX_CROSS_SECTION_VALUES",
@@ -45,6 +46,7 @@ __all__ = [
     "CarbonDioxideContinuum",
     "CollisionInducedAbsorption",
     "CrossSection",
+    "CrossSectionTable",
     "InvalidInputError",
     "LineByLine",
     "LineGradient",
@@ -54,6 +56,7 @@ __all__ = [
     "MissingPartitionFunctionError",
     "OutsideTableError",
     "ParseError",
+    "StateGradient",
     "WaterContinuum",
     "__version__",
     "cross_section",

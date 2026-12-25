@@ -20,21 +20,21 @@ use crate::errors::{Fail, borrow, copied, invalid, to_pyerr};
 
 /// σ, `[condition][point]`, and its state derivatives, `[direction][condition][point]` (both
 /// flattened).
-type Outputs<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+pub(crate) type Outputs<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 
 /// The arguments of a `cross_section` from Python: the sorted grid, the conditions (temperature,
 /// pressure and VMR, of equal lengths), the names of the state derivatives and the number of
 /// threads. The Python layer limits the size of the outputs.
-struct Arguments<'a, 'py> {
-    wavenumber: &'a Bound<'py, PyArray1<f64>>,
-    conditions: [&'a Bound<'py, PyArray1<f64>>; 3],
-    derivatives: Vec<String>,
-    num_threads: usize,
+pub(crate) struct Arguments<'a, 'py> {
+    pub wavenumber: &'a Bound<'py, PyArray1<f64>>,
+    pub conditions: [&'a Bound<'py, PyArray1<f64>>; 3],
+    pub derivatives: Vec<String>,
+    pub num_threads: usize,
 }
 
 impl Arguments<'_, '_> {
     /// Runs `compute`, a `cross_section_state_jacobian` of the core, without the GIL.
-    fn run<'py>(
+    pub fn run<'py>(
         self,
         py: Python<'py>,
         compute: impl Fn(
