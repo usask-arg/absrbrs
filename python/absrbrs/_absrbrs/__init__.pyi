@@ -13,6 +13,7 @@ __all__ = [
     "MAX_THREADS",
     "CarbonDioxideContinuum",
     "CollisionInducedAbsorption",
+    "CrossSectionTable",
     "LineByLine",
     "LineList",
     "WaterContinuum",
@@ -171,6 +172,41 @@ class CollisionInducedAbsorption:
         derivatives: list[str],
         num_threads: int,
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+@final
+class CrossSectionTable:
+    @staticmethod
+    def from_hitran(
+        paths: list[str | os.PathLike[str]], broadeners: list[str], references: list[int]
+    ) -> CrossSectionTable: ...
+    @staticmethod
+    def from_lblrtm(path: str | os.PathLike[str], molecule: str) -> CrossSectionTable: ...
+    @staticmethod
+    def from_bands(
+        bands: list[list[tuple[float, float, NDArray[np.float64], NDArray[np.float64]]]],
+    ) -> CrossSectionTable: ...
+    def molecule(self) -> str: ...
+    def bands(
+        self,
+    ) -> list[list[tuple[float, float, NDArray[np.float64], NDArray[np.float64]]]]: ...
+    def cross_section(
+        self,
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        derivatives: list[str],
+        num_threads: int,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def vjp(
+        self,
+        grad: NDArray[np.float64],
+        wavenumber: NDArray[np.float64],
+        temperature: NDArray[np.float64],
+        pressure: NDArray[np.float64],
+        vmr: NDArray[np.float64],
+        num_threads: int,
+    ) -> NDArray[np.float64]: ...
 
 @final
 class WaterContinuum:

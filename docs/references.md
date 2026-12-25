@@ -31,6 +31,9 @@
   approach to working with spectroscopic data,"
   *J. Quant. Spectrosc. Radiat. Transfer* **177**, 15–30 (2016).
   [doi:10.1016/j.jqsrt.2016.03.005](https://doi.org/10.1016/j.jqsrt.2016.03.005)
+- R. V. Kochanov et al., "Infrared absorption cross-sections in HITRAN2016 and beyond: Expansion for climate,
+  environment, and atmospheric applications," *J. Quant. Spectrosc. Radiat. Transfer* **230**, 172–221 (2019).
+  [doi:10.1016/j.jqsrt.2019.04.001](https://doi.org/10.1016/j.jqsrt.2019.04.001)
 - J. Lamouroux et al., "Updated database plus software for line-mixing in CO₂ infrared spectra and their test
   using laboratory spectra in the 1.5–2.3 μm region," *J. Quant. Spectrosc. Radiat. Transfer* **111**,
   2321–2331 (2010).

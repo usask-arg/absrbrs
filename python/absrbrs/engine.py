@@ -347,6 +347,37 @@ def _caller_order(
     return read_only(out)
 
 
+def _sorted_gradient(
+    grad: ArrayLike, shape: tuple[int, ...], nu: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """``grad``, checked to have the shape of the cross sections for conditions of ``shape`` on the
+    grid ``nu``, with the sorted grid as its last axis and flattened, and that grid."""
+    # As in cross_section: before grad (perhaps a broadcast view) or the conditions are copied at
+    # the broadcast shape.
+    total = math.prod(shape) * max(nu.size, 1)
+    if total > MAX_CROSS_SECTION_VALUES:
+        raise invalid_input(
+            f"the cross sections would hold {total} values, more than "
+            f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
+        )
+    g = numeric("grad", grad, "iuf", "real numbers")
+    if g.shape != (*shape, nu.size):
+        raise invalid_input(
+            f"grad has shape {g.shape}, but the cross sections have shape {(*shape, nu.size)}"
+        )
+    g = np.asarray(g, dtype=np.float64)
+    # Here, in the caller's order: the extension would name the value by its index in the sorted
+    # grid.
+    bad = np.flatnonzero(~np.isfinite(g))
+    if bad.size:
+        i = int(bad[0])
+        raise invalid_input(f"grad is not finite: {g.flat[i]} at index {i}")
+    grid, order = _sorted_grid(nu)
+    if order is not None:
+        g = g[..., order]
+    return np.ascontiguousarray(g.reshape(-1)), grid
+
+
 def _check_size(shape: tuple[int, ...], n_grid: int, n_states: int) -> None:
     """Checks the number of values of the cross sections and ``n_states`` derivatives, before
     anything is copied at the broadcast shape; max(..., 1) also bounds an empty grid with very
@@ -629,34 +660,9 @@ class LineByLine:
         nu = reals("wavenumber", "wavenumber", wavenumber)
         t, p, x = _conditions(temperature, pressure, vmr)
         threads = _threads(num_threads)
-        # As in cross_section: before grad (perhaps a broadcast view) or the conditions are
-        # copied at the broadcast shape.
-        total = math.prod(t.shape) * max(nu.size, 1)
-        if total > MAX_CROSS_SECTION_VALUES:
-            raise invalid_input(
-                f"the cross sections would hold {total} values, more than "
-                f"MAX_CROSS_SECTION_VALUES = {MAX_CROSS_SECTION_VALUES}"
-            )
-        g = numeric("grad", grad, "iuf", "real numbers")
-        shape = (*t.shape, nu.size)
-        if g.shape != shape:
-            raise invalid_input(
-                f"grad has shape {g.shape}, but the cross sections have shape {shape}"
-            )
-        g = np.asarray(g, dtype=np.float64)
-        # Here, in the caller's order: the extension would name the value by its index in the
-        # sorted grid.
-        bad = np.flatnonzero(~np.isfinite(g))
-        if bad.size:
-            i = int(bad[0])
-            raise invalid_input(f"grad is not finite: {g.flat[i]} at index {i}")
-        grid, order = _sorted_grid(nu)
-        if order is not None:
-            g = g[..., order]
+        g, grid = _sorted_gradient(grad, t.shape, nu)
         t, p, x = np.array(t), np.array(p), np.array(x)
-        fields, state = self._inner.vjp(
-            np.ascontiguousarray(g.reshape(-1)), grid, t.ravel(), p.ravel(), x.ravel(), threads
-        )
+        fields, state = self._inner.vjp(g, grid, t.ravel(), p.ravel(), x.ravel(), threads)
         state = state.reshape((*t.shape, 3))
         return LineGradient(
             {name: read_only(f) for name, f in zip(FIELDS, fields, strict=True)},

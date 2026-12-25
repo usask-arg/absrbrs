@@ -100,7 +100,8 @@ same formulas to 8 × 10⁻¹⁵ ({doc}`cross-sections`, "Accuracy").
   | | 4393–4854 | 0.73 (`N2-air`: 0.88) |
 
   Nothing in absrbrs has the visible and ultraviolet absorption of O₃, or that of O₂ above 36 000 cm⁻¹.
-- **Tabulated cross sections** of the heavy molecules, such as the CFCs.
+- **Broadening of the tabulated cross sections** of the heavy molecules, such as the CFCs, with the pressure of the layer.
+  absrbrs reads the same tables and interpolates them as they are ({doc}`tabulated`).
 - **Radiative transfer.** absrbrs computes cross sections only.
 
 Both leave out the speed dependence of the widths, and species-specific broadening (by H₂O or CO₂, for example) is not in

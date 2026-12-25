@@ -10,14 +10,16 @@ derivatives (phase 1c-i) and their line-parameter derivatives and adjoint (phase
 Fast tier, a faster, more accurate Accurate tier and the comparison with HAPI and sasktran2
 ({doc}`validation/comparison`) are done, and so is first-order line mixing with AER's line files
 (phase 2, part 1), the water-vapour continuum (part 2), collision-induced absorption (part 3),
-the CO₂ continuum (part 4) and the options that reproduce LBLRTM's lines (part 5, {doc}`theory/lblrtm`).
+the CO₂ continuum (part 4), the options that reproduce LBLRTM's lines (part 5, {doc}`theory/lblrtm`)
+and tabulated cross sections (part 6).
 It is not published on PyPI
 or crates.io; see {doc}`installation` to build it.
 ```
 
 absrbrs computes line-by-line absorption cross sections from spectroscopic line lists, with
 first-order line mixing where a list has its coefficients, the MT_CKD continua of water vapour and
-CO₂ from AER's coefficients, and collision-induced absorption (O₂, N₂ and others) from HITRAN's tables.
+CO₂ from AER's coefficients, collision-induced absorption (O₂, N₂ and others) from HITRAN's tables, and the
+cross sections of heavy molecules such as the CFCs from HITRAN's and LBLRTM's.
 Every cross section comes with its Jacobian: with respect to temperature, pressure and volume
 mixing ratio and, on request, with respect to the line parameters, or with the gradient of a
 scalar of the cross sections by the adjoint. The line-shape kernels have bounded accuracy,
@@ -51,6 +53,7 @@ theory/cross-sections
 theory/continuum
 theory/carbon-dioxide
 theory/collision-induced
+theory/tabulated
 theory/lblrtm
 ```
 

@@ -21,7 +21,8 @@ The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineB
 {data}`absrbrs.MAX_LINE_PARAMETER_ENTRIES`, {data}`absrbrs.MAX_THREADS`,
 {class}`absrbrs.LineList`, {class}`absrbrs.WaterContinuum`,
 {class}`absrbrs.CarbonDioxideContinuum`,
-{class}`absrbrs.CollisionInducedAbsorption`, the line-parameter constructors and classes of
+{class}`absrbrs.CollisionInducedAbsorption`, {class}`absrbrs.CrossSectionTable`,
+{class}`absrbrs.StateGradient`, the line-parameter constructors and classes of
 {mod}`absrbrs.line_derivatives` and the exceptions of {mod}`absrbrs.errors`, and provides
 {mod}`absrbrs.partition` and {mod}`absrbrs.special`.
 
@@ -118,6 +119,19 @@ The package also re-exports {func}`absrbrs.cross_section`, {class}`absrbrs.LineB
    :members:
 
 .. autoclass:: absrbrs.CollisionInducedAbsorption
+   :members:
+```
+
+## Tabulated cross sections
+
+```{eval-rst}
+.. automodule:: absrbrs.tabulated
+   :no-members:
+
+.. autoclass:: absrbrs.CrossSectionTable
+   :members:
+
+.. autoclass:: absrbrs.StateGradient
    :members:
 ```
 

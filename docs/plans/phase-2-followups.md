@@ -301,7 +301,58 @@ molecule needs, how close the results are to LBLRTM's and what is missing, in `d
 
 ### Later, for parity with LBLRTM
 
-- **Tabulated cross sections** (`.xsc`) for the CFCs and other heavy molecules, if wanted.
+- **Tabulated cross sections** (`.xsc`) for the CFCs and other heavy molecules: part 6.
 - **MT_CKD's O₃, O₂ and N₂ continua.** HITRAN's tables cover the bands of O₂ and N₂ with other values (compared in
   `docs/theory/lblrtm.md`); O₃'s, and O₂'s above 36 000 cm⁻¹, are not in absrbrs in any form.
 - **Species-specific broadening**, for example by H₂O, and **non-LTE** populations, if wanted.
+
+## Part 6: tabulated cross sections
+
+Follows `docs/plans/2026-12-25-phase-2-part6-tabulated.md`. The interpolation, its error, the rules of the readers and the comparison with
+LBLRTM are in `docs/theory/tabulated.md`.
+
+### Spec changes
+
+- **New** in `docs/specs/2026-10-14-absrbrs-design.md`'s terms: `absrbrs::tabulated` (`CrossSectionTable`, `CrossSectionDataSet`),
+  `absrbrs::io::read_hitran_xsc` and `read_lblrtm_xs`, `absrbrs.CrossSectionTable` and `absrbrs.StateGradient`. The spec had no tabulated
+  cross sections.
+
+### Decisions
+
+1. **Different experiments are not mixed unasked.** HITRAN's website offers all of a molecule's files together, and for most of the CFCs they
+   are of several experiments. The reader stops and names them. It does not choose: which one is best is not in the files.
+2. **Pressures in Pa** in the API and the data sets, as everywhere in absrbrs, although the files have torr; the cross sections in the data sets
+   keep the files' cm², as the coefficients of collision-induced absorption do.
+3. **ln(p + 1 torr) and linear in T**, by the experiment in the plan. The offset is a constant, not an option.
+4. **Linear beyond the temperatures, with a limit**, unlike collision-induced absorption, which is constant beyond its data. The hot bands of heavy molecules make σ
+   change by up to 8 % in 10 K, and the atmosphere is often colder than the data.
+5. **Temperatures less than 3 K apart are one**, if their pressures differ. The files have no nominal temperature.
+6. **`vmr` stays an argument** although nothing depends on it, as for the CO₂ continuum.
+7. **The adjoint is there from the start**, for the state only. The code for it takes any table (`continuum::state_vjp`), so the continua and
+   collision-induced absorption can have it with a few lines each.
+8. **LBLRTM's broadening of the tables is not copied**, nor its smoothing over neighbouring points.
+
+### Measured
+
+- **Speed**: 20 to 28 ns per value, 33 to 48 ns with the three state derivatives and 16 to 29 ns for the adjoint, in CPU time of one thread (Python, default
+  build, an Intel i9-7920X that was busy with other work), for LBLRTM's CFC-11 and SF₆ and a made-up band of 30 data sets. LBLRTM's tables of
+  CFC-11 (12 files) are read in 3 ms.
+- **All 43 molecules of LBLRTM's index** are read. The tables have headers with fields that touch, are shifted or have a space inside a number, one with HITRAN's layout, and
+  one file that ends with a DOS end-of-file mark.
+- **Against LBLRTM 12.17**: the figures in `docs/theory/tabulated.md`. Of the 43 molecules it rejects five by name, and a sixth's band
+  above 3881 cm⁻¹ (CH₃CN) for a shifted header.
+- **Collision-induced absorption is bitwise unchanged** (values and derivatives, 29 files) by the code that it now shares with the tables
+  (`continuum::piecewise`).
+- **HITRAN's own files are little tested**: its downloads need an account, so only one real file was at hand (HCFC-124 at 287 K). The format of the
+  others is from HITRAN's definition, and what a series contains from its public list of the data sets.
+
+### Later
+
+- **Broadening a table that was measured at a low pressure** to the pressure of the layer, as LBLRTM does (18 % rms for CFC-12 at 1 atm). It is
+  physical, and with one width for all molecules it removes most of the error (`docs/theory/tabulated.md`, "Tables measured at a low pressure"). It belongs above
+  the highest pressure measured at a temperature, where σ is constant now. Between the pressures of a series the interpolation is better, unless the
+  molecule's own width is known.
+- **The adjoint for the continua and collision-induced absorption** (decision 7).
+- **For sasktran2**, which will use absrbrs: its reader takes the two nearest temperatures from all the bands of a gas together, so it is wrong
+  for the 21 of LBLRTM's gases that have several bands, and it compares torr with Pa. Both go away with this one.
+- **Species-specific broadening, MT_CKD's O₃, O₂ and N₂ continua, and non-LTE**: as in part 5. Non-LTE stays in sasktran2.

@@ -51,6 +51,9 @@ The same holds for collision-induced absorption by a pair A–B ({doc}`theory/co
 sections are per molecule of A. Its VMR is that of the partner B, and the argument is called
 `partner_vmr`.
 
+Tabulated cross sections ({doc}`theory/tabulated`) are m² per molecule too. The tables given to `from_arrays` have the
+unit of HITRAN's files, cm² per molecule, but their pressures are in Pa.
+
 ## Partial pressures
 
 For an absorber with volume mixing ratio VMR at total pressure p, the self-broadening partial

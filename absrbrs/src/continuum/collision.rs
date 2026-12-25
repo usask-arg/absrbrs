@@ -11,6 +11,7 @@
 
 use rayon::ThreadPool;
 
+use super::piecewise::{Piecewise, check_table};
 use super::{Sigma, cross_sections};
 use crate::state::K_B;
 use crate::{Condition, Error, Result, State};
@@ -155,61 +156,11 @@ impl CollisionInducedAbsorption {
 
 /// What is wrong with a data set, if anything.
 fn check(set: &CiaDataSet) -> std::result::Result<(), String> {
-    let (nu, k) = (&set.wavenumber, &set.coefficient);
     if !(set.temperature.is_finite() && set.temperature > 0.0) {
         let t = set.temperature;
         return Err(format!("temperature {t} K must be finite and positive"));
     }
-    if nu.len() != k.len() {
-        let (n, m) = (nu.len(), k.len());
-        return Err(format!("{n} wavenumbers, but {m} coefficients"));
-    }
-    if nu.len() < 2 {
-        let n = nu.len();
-        return Err(format!("at least 2 wavenumbers are needed, not {n}"));
-    }
-    for (name, column) in [("wavenumber", nu), ("coefficient", k)] {
-        if let Some(i) = column.iter().position(|v| !v.is_finite()) {
-            let v = column[i];
-            return Err(format!("the {name} at index {i} is not finite: {v}"));
-        }
-    }
-    if let Some(i) = (1..nu.len()).find(|&i| nu[i] <= nu[i - 1]) {
-        let (a, b) = (nu[i - 1], nu[i]);
-        return Err(format!(
-            "the wavenumbers must increase, but {b} at index {i} follows {a}"
-        ));
-    }
-    Ok(())
-}
-
-/// A data set read at increasing wavenumbers.
-struct Reader<'a> {
-    set: &'a CiaDataSet,
-    /// The interval of the last wavenumber read: it starts at this index.
-    at: Option<usize>,
-}
-
-impl Reader<'_> {
-    fn covers(&self, nu: f64) -> bool {
-        let table = &self.set.wavenumber;
-        table[0] <= nu && nu <= table[table.len() - 1]
-    }
-
-    /// k at `nu`, which the set covers and which is not below the last one read.
-    fn read(&mut self, nu: f64) -> f64 {
-        let (table, k) = (&self.set.wavenumber, &self.set.coefficient);
-        // The interval whose upper end is the first wavenumber not below `nu`.
-        let mut i = self
-            .at
-            .unwrap_or_else(|| table.partition_point(|&v| v < nu).saturating_sub(1));
-        while table[i + 1] < nu {
-            i += 1;
-        }
-        self.at = Some(i);
-        let s = (nu - table[i]) / (table[i + 1] - table[i]);
-        (1.0 - s) * k[i] + s * k[i + 1]
-    }
+    check_table(&set.wavenumber, &set.coefficient, "coefficient")
 }
 
 /// σ and its derivatives at the points of `grid` that the band covers, for `condition`, into
@@ -229,20 +180,26 @@ fn evaluate(band: &[CiaDataSet], grid: &[f64], condition: &Condition, sigma: &mu
     }
     let (grid, sigma) = (&grid[start..end], &mut sigma[start..end]);
     let (t, p, vmr) = (condition.temperature, condition.pressure, condition.vmr);
-    let mut sets: Vec<Reader> = band.iter().map(|set| Reader { set, at: None }).collect();
+    let mut sets: Vec<(f64, Piecewise)> = band
+        .iter()
+        .map(|s| {
+            let table = Piecewise::new(&s.wavenumber, &s.coefficient);
+            (s.temperature, table)
+        })
+        .collect();
     let (colder, warmer) = sets.split_at_mut(band.partition_point(|s| s.temperature <= t));
     // The number density per unit of VMR and pressure, and the conversion from cm⁵ to m⁵.
     let density = 1e-10 / (K_B * t);
     for (&nu, point) in grid.iter().zip(sigma) {
         // The nearest temperatures on either side among the sets that cover ν.
-        let below = colder.iter_mut().rev().find(|s| s.covers(nu));
-        let above = warmer.iter_mut().find(|s| s.covers(nu));
+        let below = colder.iter_mut().rev().find(|s| s.1.covers(nu));
+        let above = warmer.iter_mut().find(|s| s.1.covers(nu));
         let (k, d_k) = match (below, above) {
             (None, None) => continue,
-            (Some(only), None) | (None, Some(only)) => (only.read(nu), 0.0),
+            (Some(only), None) | (None, Some(only)) => (only.1.read(nu), 0.0),
             (Some(a), Some(b)) => {
-                let (t_a, t_b) = (a.set.temperature, b.set.temperature);
-                let (k_a, k_b) = (a.read(nu), b.read(nu));
+                let (t_a, t_b) = (a.0, b.0);
+                let (k_a, k_b) = (a.1.read(nu), b.1.read(nu));
                 let s = (t - t_a) / (t_b - t_a);
                 ((1.0 - s) * k_a + s * k_b, (k_b - k_a) / (t_b - t_a))
             }
