@@ -14,9 +14,9 @@ Python) is complete, after phase 1c-i (cross sections and their temperature, pre
 derivatives). Phase 1d is under way: a faster Fast tier, a cheaper line core, a faster, more
 accurate Accurate tier and the
 [comparison with HAPI and sasktran2](https://usask-arg.github.io/absrbrs/validation/comparison.html)
-are complete, and so are parts 1 to 7 of phase 2: first-order line mixing with a reader for AER's line
+are complete, and so are parts 1 to 8 of phase 2: first-order line mixing with a reader for AER's line
 files, the MT_CKD water-vapour continuum with a reader for AER's coefficients, collision-induced
-absorption (O₂, N₂ and others) with a reader for HITRAN's files, the MT_CKD continuum of CO₂, the options that
+absorption (O₂, N₂ and others) with a reader for HITRAN's files, the MT_CKD continua of CO₂, N₂ and O₂, the options that
 [reproduce the lines of LBLRTM](https://usask-arg.github.io/absrbrs/theory/lblrtm.html), and
 [tabulated cross sections](https://usask-arg.github.io/absrbrs/theory/tabulated.html) (CFCs and other heavy
 molecules) with readers for HITRAN's and LBLRTM's files.
@@ -28,6 +28,6 @@ and [CONTRIBUTING.md](https://github.com/usask-arg/absrbrs/blob/main/CONTRIBUTIN
 
 absrbrs is MIT-licensed. It comes without line data, continuum coefficients or tables of cross sections, and the terms of the data you use with it are its
 source's. In particular, AER's line files (read by `LineList.from_aer`), its MT_CKD coefficients
-(read by `WaterContinuum.from_mt_ckd` and `CarbonDioxideContinuum.from_mt_ckd`) and LBLRTM's cross sections
+(read by the `from_mt_ckd` of `WaterContinuum`, `CarbonDioxideContinuum` and `CollisionInducedAbsorption`) and LBLRTM's cross sections
 (read by `CrossSectionTable.from_lblrtm`) are licensed for scientific and research purposes only. See
 [Line and continuum data](https://usask-arg.github.io/absrbrs/line-data.html).

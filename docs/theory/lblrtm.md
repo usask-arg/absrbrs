@@ -11,7 +11,7 @@ molecule, and how closely. Use them with the MT_CKD continua, or to compare with
 |---|---|---|
 | H₂O | `subtract_pedestal=True, van_vleck_huber=True` | {class}`absrbrs.WaterContinuum` ({doc}`continuum`) |
 | CO₂ | `taper=True, van_vleck_huber=True` | {class}`absrbrs.CarbonDioxideContinuum` ({doc}`carbon-dioxide`) |
-| O₂, N₂ | `subtract_pedestal=True, van_vleck_huber=True, self_in_air=True` | {class}`absrbrs.CollisionInducedAbsorption`, not LBLRTM's (below) |
+| O₂, N₂ | `subtract_pedestal=True, van_vleck_huber=True, self_in_air=True` | {meth}`absrbrs.CollisionInducedAbsorption.from_mt_ckd` ({doc}`collision-induced`), without one band of O₂ (below) |
 | O₃ | `subtract_pedestal=True, van_vleck_huber=True` | LBLRTM's is not in absrbrs (below) |
 | CH₄, N₂O, CO and the others | `subtract_pedestal=True, van_vleck_huber=True` | none |
 
@@ -84,8 +84,10 @@ same formulas to 8 × 10⁻¹⁵ ({doc}`cross-sections`, "Accuracy").
 
 ## What LBLRTM has that absrbrs does not
 
-- **MT_CKD's continua of O₃, O₂ and N₂.** For O₂ and N₂, HITRAN's collision-induced absorption
-  ({doc}`collision-induced`) covers the same bands. It is another data set, not a copy. The ratio of the integrals,
+- **MT_CKD's band of O₂ from 9100 to 11 000 cm⁻¹**, which is not in the file that absrbrs reads the others from. Take HITRAN's there
+  ({doc}`collision-induced`, "MT_CKD's N₂ and O₂").
+
+  HITRAN's collision-induced absorption covers the other bands of O₂ and N₂ too, as another data set. The ratio of the integrals,
   HITRAN's to MT_CKD 4.3's, in air at 296 K, with `O2-O2` and `O2-N2` for O₂ and with `N2-N2` for N₂ (or `N2-air`):
 
   | Molecule | Range, cm⁻¹ | HITRAN/MT_CKD |
@@ -99,7 +101,9 @@ same formulas to 8 × 10⁻¹⁵ ({doc}`cross-sections`, "Accuracy").
   | | 2044–2817 | 0.84 (`N2-air`: 1.03) |
   | | 4393–4854 | 0.73 (`N2-air`: 0.88) |
 
-  Nothing in absrbrs has the visible and ultraviolet absorption of O₃, or that of O₂ above 36 000 cm⁻¹.
+  0.76 for N₂ below 350 cm⁻¹ is mostly the N₂–O₂ that HITRAN lacks: for N₂–N₂ alone the ratio is 1.05.
+- **MT_CKD's continua of O₃, and of O₂ above 36 000 cm⁻¹.** absrbrs does not read them. Measured
+  cross sections in the visible and the ultraviolet can take their place, as a {class}`absrbrs.CrossSectionTable`.
 - **Radiative transfer.** absrbrs computes cross sections only.
 
 Both leave out the speed dependence of the widths, and species-specific broadening (by H₂O or CO₂, for example) is not in

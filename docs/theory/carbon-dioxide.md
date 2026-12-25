@@ -82,7 +82,8 @@ beyond the first and last (10 000 cm⁻¹) it is zero. The derivatives with resp
 AER publishes the coefficients of water vapour as a data file, but those of CO₂ only within the source code of
 its models. They have been the same since MT_CKD 2.5 (January 2010). GFDL's
 [pyLBL](https://github.com/GRIPS-code/pyLBL) has them in a netCDF file, `pyLBL/mt_ckd/mt-ckd.nc`, which
-`CarbonDioxideContinuum.from_mt_ckd` reads (it needs netCDF4: `pip install 'absrbrs[netcdf]'`).
+`CarbonDioxideContinuum.from_mt_ckd` reads (it needs netCDF4: `pip install 'absrbrs[netcdf]'`). MT_CKD's N₂ and O₂
+are in the same file ({doc}`collision-induced`).
 
 The file has three variables for CO₂: `bfco2`, the coefficient in 10⁻²⁰ cm²/(molecule cm⁻¹); `x_factor_co2`, a factor for
 2000 to 2998 cm⁻¹; and `tdep_bandhead`, an exponent for 2386 to 2434 cm⁻¹. It does not say how they combine. That
