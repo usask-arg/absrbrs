@@ -348,8 +348,10 @@ LBLRTM are in `docs/theory/tabulated.md`.
 
 ### Later
 
-- **Broadening a table that was measured at a low pressure** to the pressure of the layer, as LBLRTM does. It would matter for
-  LBLRTM's CFC tables (18 % rms for CFC-12 at 1 atm), not for HITRAN's series in air.
+- **Broadening a table that was measured at a low pressure** to the pressure of the layer, as LBLRTM does (18 % rms for CFC-12 at 1 atm). It is
+  physical, and with one width for all molecules it removes most of the error (`docs/theory/tabulated.md`, "Tables measured at a low pressure"). It belongs above
+  the highest pressure measured at a temperature, where σ is constant now. Between the pressures of a series the interpolation is better, unless the
+  molecule's own width is known.
 - **The adjoint for the continua and collision-induced absorption** (decision 7).
 - **For sasktran2**, which will use absrbrs: its reader takes the two nearest temperatures from all the bands of a gas together, so it is wrong
   for the 21 of LBLRTM's gases that have several bands, and it compares torr with Pa. Both go away with this one.

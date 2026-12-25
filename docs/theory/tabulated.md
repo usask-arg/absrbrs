@@ -131,9 +131,27 @@ It also does two things that absrbrs does not:
 
 - **It broadens the tables with the pressure of the layer** above some 200 hPa, unless told not to: at 1 atm, with a Lorentzian of about
   0.08 cm⁻¹ half width. That changes the shape of CFC-11's band at 850 cm⁻¹ by 4 % rms and of CFC-12's at 920 cm⁻¹ by 18 %, and their integrals
-  not at all. Its tables have one pressure per temperature, which is zero for most CFCs. With one of HITRAN's series in air
-  the measured pressure dependence takes the place of this.
+  not at all.
 - It goes on linearly beyond the temperatures without a limit.
+
+### Tables measured at a low pressure
+
+**Used at a higher pressure, such tables are too sharp.** Most of LBLRTM's are of this kind: one pressure per temperature, listed as 0 torr. The
+broadening is physical, not a convention: a convolution with a Lorentzian turns a spectrum at a low pressure into that at a higher one, exactly if
+all lines have one width and neither shift nor mix. absrbrs does not do it yet.
+
+The size of the effect, for seven molecules with line lists (SF₆, HNO₃, ClONO₂, CF₄, COF₂, HCOOH and CH₃Br), seen at a resolution of
+0.02 cm⁻¹ as the tables are: rms error in % of a table at p = 0 that is used at another pressure, at 296 and 220 K,
+
+| Pressure, torr | 40 | 100 | 200 | 380 | 760 |
+|---|---|---|---|---|---|
+| As it is | 4–26 | 7–44 | 11–56 | 15–65 | 22–92 |
+| Broadened by 0.08 cm⁻¹/atm | 0.1–8 | 0.2–13 | 0.2–16 | 0.3–17 | 0.4–18 |
+| By the molecule's own mean width | ≤ 1.2 | ≤ 1.7 | ≤ 2.2 | ≤ 2.9 | ≤ 3.4 |
+
+The last row is optimistic, since five of the lists give every line the same width, and none of this includes line mixing. The integral over a band does
+not change, so the effect does not matter for weak absorption at a low spectral resolution. HITRAN's series in air do not need it between their pressures:
+there, interpolation is closer than broadening by 0.08 cm⁻¹/atm.
 
 ## Checks
 

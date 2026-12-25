@@ -175,6 +175,8 @@ class CrossSectionTable:
 
         The data sets are sorted into bands and temperatures as by :meth:`from_hitran`. Unlike
         LBLRTM, which broadens them with the pressure of the layer, absrbrs uses them as they are.
+        Most were measured at a low pressure, so at a higher one they are too sharp; their integrals
+        are right.
 
         Parameters
         ----------
