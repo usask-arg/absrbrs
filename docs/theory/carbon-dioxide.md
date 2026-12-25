@@ -30,12 +30,15 @@ where = dict(
     derivatives=["temperature", "pressure"],
 )
 co2 = absrbrs.LineList.from_aer("line_files_By_Molecule/02_CO2/02_CO2")
-lines = absrbrs.cross_section(co2, taper=True, **where)
+lines = absrbrs.cross_section(co2, taper=True, van_vleck_huber=True, **where)
 continuum = absrbrs.CarbonDioxideContinuum.from_mt_ckd("mt-ckd.nc").cross_section(**where)
 
 sigma = lines.values + continuum.values
 d_temperature = lines.d("temperature") + continuum.d("temperature")
 ```
+
+(`van_vleck_huber=True` completes LBLRTM's treatment of the lines, {doc}`lblrtm`. It changes little for CO₂, whose bands are above
+500 cm⁻¹, and the tables below are without it.)
 
 Both are in m² per molecule of CO₂. Just beyond the head of the 4.3 µm band, up to about 2408 cm⁻¹, the tapered,
 mixed lines alone give a small negative sum; with the continuum the total is positive.
@@ -115,6 +118,9 @@ homogeneous layer with the same lines, from line file v3.8.1, and a VMR of 4 × 
   | | 220 K, 200 hPa | 3.3 × 10⁻³ | 1.6 × 10⁻² | 1.2 × 10⁻¹ | 1.2 × 10⁻² |
   | 6150–6400 | 296 K, 1 atm | 2.9 × 10⁻⁴ | 1.2 × 10⁻³ | 6.1 × 10⁻³ | 7.0 × 10⁻⁴ |
   | | 220 K, 200 hPa | 3.5 × 10⁻³ | 1.7 × 10⁻² | 4.1 × 10⁻² | 1.4 × 10⁻² |
+
+  With `van_vleck_huber=True` the median is 2.8 × 10⁻⁴ and the 95 % figure 1.8 × 10⁻³ from 520 to 880 cm⁻¹ at 1 atm, and the rest changes
+  by less.
 
   Where they differ most, two things in LBLRTM explain it. Its Voigt profile is itself interpolated, which shows
   where strongly mixed lines nearly cancel (the largest difference at 1 atm is in the Q branch at 597.6 cm⁻¹).

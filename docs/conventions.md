@@ -43,6 +43,10 @@ MT_CKD's continuum of CO₂ goes with another treatment of the lines, `taper=Tru
 zero at the cutoff, and with line mixing ({doc}`theory/carbon-dioxide`). Its cross sections are per molecule of
 CO₂ and do not depend on its VMR.
 
+By default a line is HITRAN's: its intensity is that at its centre over its whole profile, and it has no mirror image at
+negative wavenumbers. `van_vleck_huber=True` gives both, as in LBLRTM, for which the MT_CKD continua were made.
+{doc}`theory/lblrtm` lists the options that reproduce LBLRTM's lines, molecule by molecule.
+
 The same holds for collision-induced absorption by a pair A–B ({doc}`theory/collision-induced`): its cross
 sections are per molecule of A. Its VMR is that of the partner B, and the argument is called
 `partner_vmr`.
@@ -50,7 +54,9 @@ sections are per molecule of A. Its VMR is that of the partner B, and the argume
 ## Partial pressures
 
 For an absorber with volume mixing ratio VMR at total pressure p, the self-broadening partial
-pressure is p_self = VMR · p, and the air-broadening partial pressure is p_air = (1 − VMR) · p.
+pressure is p_self = VMR · p, and the air-broadening partial pressure is p_air = (1 − VMR) · p. For O₂ and N₂ this counts part of
+the self-broadening twice, since γ_air already has the absorber's share of air; `self_in_air=True` counts it once
+({doc}`theory/cross-sections`, "The absorber's share of air").
 
 ## Wavenumber grids
 

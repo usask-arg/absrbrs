@@ -9,8 +9,8 @@ derivatives (phase 1c-i) and their line-parameter derivatives and adjoint (phase
 `line_derivatives=` and `LineByLine.vjp`) are complete, and phase 1d is under way: a faster
 Fast tier, a faster, more accurate Accurate tier and the comparison with HAPI and sasktran2
 ({doc}`validation/comparison`) are done, and so is first-order line mixing with AER's line files
-(phase 2, part 1), the water-vapour continuum (part 2), collision-induced absorption (part 3) and
-the CO₂ continuum (part 4).
+(phase 2, part 1), the water-vapour continuum (part 2), collision-induced absorption (part 3),
+the CO₂ continuum (part 4) and the options that reproduce LBLRTM's lines (part 5, {doc}`theory/lblrtm`).
 It is not published on PyPI
 or crates.io; see {doc}`installation` to build it.
 ```
@@ -51,6 +51,7 @@ theory/cross-sections
 theory/continuum
 theory/carbon-dioxide
 theory/collision-induced
+theory/lblrtm
 ```
 
 ```{toctree}

@@ -144,10 +144,9 @@ These amend `docs/specs/2026-10-14-absrbrs-design.md`:
 - **The other continua.** O₂ and N₂ are done, from HITRAN's files (part 3), and CO₂ is part 4. (This note said that
   CO₂'s lines need a χ factor and another form of the pedestal. Only the second is true: LBLRTM has not had
   a χ factor since version 11.1.)
-- **LBLRTM's line factor R(ν, T)/R(ν₀, T)** is not in absrbrs (HITRAN's definition has no such factor). The
-  continuum was fitted with it, so lines plus continuum differ from LBLRTM in the lines' wings, most at low
-  wavenumbers. Quantified in part 4: for H₂O the totals differ by a median of 1.4 × 10⁻³ from 400 to 600 cm⁻¹ and
-  1 to 8 × 10⁻⁴ above 800 cm⁻¹, everything included (`docs/theory/continuum.md`, "Checks"). No option for it.
+- **LBLRTM's line factor R(ν, T)/R(ν₀, T)** is not in HITRAN's definition, nor in absrbrs by default. The
+  continuum was fitted with it, so without it lines plus continuum differ from LBLRTM in the lines' wings, most at low
+  wavenumbers (`docs/theory/continuum.md`, "Checks"). It is an option since part 5 (`van_vleck_huber`).
 - **sasktran2's open pull request for MT_CKD** adds the continuum to lines whose pedestals are left in, because its
   `subtract_pedestal` flag has no effect. Using absrbrs settles it.
 
@@ -250,3 +249,59 @@ with LBLRTM are in `docs/theory/carbon-dioxide.md`; the taper is in `docs/theory
 - **The Python reader** takes one file, of one project. If AER publishes CO₂'s coefficients as it does those of water vapour, read
   that instead.
 - **MT_CKD's O₃, O₂ and N₂ continua** are in the same file. O₂ and N₂ are covered by HITRAN's tables (part 3); not compared.
+
+## Part 5: the lines of LBLRTM
+
+Follows `docs/plans/2026-12-24-phase-2-part5-lblrtm-lines.md`. The formulas are in `docs/theory/cross-sections.md`; which options each
+molecule needs, how close the results are to LBLRTM's and what is missing, in `docs/theory/lblrtm.md`.
+
+### Spec changes
+
+- **§5.2, §6.4 and §7.1** of `docs/specs/2026-10-14-absrbrs-design.md`: new options `Options::van_vleck_huber` and `Options::self_in_air`, with the
+  same names in Python.
+- **§6.4**: `subtract_pedestal` works with line mixing (part 2 made it an error, since the formula did not say what the pedestal
+  of L is).
+- **§8.1**: the Arb cross sections cover the three.
+
+### Decisions
+
+1. **The options stay separate**, one for each thing they change, and off by default. One switch for "LBLRTM" would have to know the
+   molecules, and hide that CO₂'s lines are treated in another way. The documentation has the table.
+2. **R(ν)/R(ν₀) and the mirror image are one option**, the Van Vleck–Huber shape: LBLRTM has both, and each alone is not a
+   known line shape. The image was not in what was agreed; it is 66 % of a line's absorption at worst, so the comparison at low wavenumbers
+   fails without it.
+3. **Negative wavenumbers are an error with that option.** The shape is even in ν, so they have no use, and the default allows them.
+4. **The share of air is given as other pressures** (p_self < 0 below the share) to an unchanged line state, instead of widths changed when the
+   calculator is built: the derivatives with respect to γ_air and γ_self then stay those of the fields in the list.
+5. **A negative width is an error, for the lines that reach the grid only.** O₂'s lines above 44 000 cm⁻¹ have γ_air = 0 in AER's file (0.04 in
+   HITRAN's, with γ_self of 0.19 and more), and a user who loads the whole file for another band should not have to remove them.
+6. **LBLRTM's weaker mixing at low pressure is still not copied** (part 4, decision 6). It is now known to be larger in the O₂ A band
+   than for CO₂: about half at 200 hPa.
+7. **Speed-dependent widths are left out**, as in LBLRTM.
+
+### Measured
+
+- **The time.** CPU time of one thread, Fast tier, default build, from Python, at four conditions, with AER's lines: O₂ from 12 950 to
+  13 170 cm⁻¹ on 10⁵ points, CH₄ (partly mixed) from 1290 to 1310 cm⁻¹ on 4000 points, and O₂ from 0 to 100 cm⁻¹ on 2 × 10⁴; the lower of two runs of
+  seven calls on an Intel i9-7920X (2026-12-24) that was busy with other work:
+
+  | | O₂ A band: no option | pedestals | and Van Vleck–Huber | CH₄: no option | pedestals | and V.V.H. | O₂ 0–100: no option | pedestals | and V.V.H. |
+  |---|---|---|---|---|---|---|---|---|---|
+  | values | 0.071 s | 0.097 s | 0.098 s | 0.36 s | 0.39 s | 0.42 s | 0.23 s | 0.28 s | 0.40 s |
+  | with three derivatives | 0.23 s | 0.36 s | 0.37 s | 1.40 s | 1.63 s | 1.70 s | 1.08 s | 1.31 s | 1.79 s |
+  | adjoint | 0.17 s | 0.26 s | 0.35 s | 1.18 s | 1.25 s | 1.70 s | 0.86 s | 0.91 s | 1.65 s |
+
+  The Van Vleck–Huber shape costs the images (the lines below 25 cm⁻¹, twice), nothing measurable otherwise in the forward calls, and about 40 % in the
+  adjoint, which needs σ for the temperature. `self_in_air` costs nothing measurable. In the first column of the A band the pedestals cost more than in
+  part 2's table because AER's lines there are mixed.
+- **Results without the options are bitwise those of `main`** (`7e4d66c`): values, state and line-field derivatives and the adjoint, both tiers,
+  plain, mixed, with the pedestals subtracted and tapered, on HITRAN's O₂, CO₂ and H₂O lines and AER's CO₂ lines; and so is the
+  water-vapour continuum. The timings of `speed.py`'s cases of part 4 are within 2 % of `main`'s, or faster.
+- **Against LBLRTM**: the tables in `docs/theory/lblrtm.md` and `docs/theory/continuum.md`.
+
+### Later, for parity with LBLRTM
+
+- **Tabulated cross sections** (`.xsc`) for the CFCs and other heavy molecules, if wanted.
+- **MT_CKD's O₃, O₂ and N₂ continua.** HITRAN's tables cover the bands of O₂ and N₂ with other values (compared in
+  `docs/theory/lblrtm.md`); O₃'s, and O₂'s above 36 000 cm⁻¹, are not in absrbrs in any form.
+- **Species-specific broadening**, for example by H₂O, and **non-LTE** populations, if wanted.
