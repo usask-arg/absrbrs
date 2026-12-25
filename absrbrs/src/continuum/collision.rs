@@ -86,7 +86,8 @@ impl CollisionInducedAbsorption {
         })
     }
 
-    pub(crate) fn with_pair(mut self, pair: String) -> CollisionInducedAbsorption {
+    /// The absorption with the name `pair` for its pair of molecules, A before B (`"O2-N2"`).
+    pub fn with_pair(mut self, pair: String) -> CollisionInducedAbsorption {
         self.pair = pair;
         self
     }
@@ -97,7 +98,7 @@ impl CollisionInducedAbsorption {
     }
 
     /// The pair of molecules that the file names, A before B (`"O2-N2"`); empty for data sets
-    /// given to [`new`](Self::new).
+    /// given to [`new`](Self::new), unless [`with_pair`](Self::with_pair) names it.
     pub fn pair(&self) -> &str {
         &self.pair
     }
