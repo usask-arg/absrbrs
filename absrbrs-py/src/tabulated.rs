@@ -75,6 +75,24 @@ impl PyCrossSectionTable {
         Ok(PyCrossSectionTable { inner })
     }
 
+    /// The table with other widths for the broadening above the highest measured pressure.
+    fn with_broadening(
+        &self,
+        py: Python<'_>,
+        gamma_air: f64,
+        n_air: f64,
+    ) -> PyResult<PyCrossSectionTable> {
+        let inner = py
+            .detach(|| self.inner.clone().with_broadening(gamma_air, n_air))
+            .map_err(|e| to_pyerr(py, e))?;
+        Ok(PyCrossSectionTable { inner })
+    }
+
+    /// γ_air (cm⁻¹/atm at 296 K) and n_air of that broadening.
+    fn broadening(&self) -> (f64, f64) {
+        (self.inner.gamma_air(), self.inner.n_air())
+    }
+
     /// The molecule that the files name, or the empty string.
     fn molecule(&self) -> &str {
         self.inner.molecule()

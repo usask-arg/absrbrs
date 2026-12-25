@@ -76,13 +76,20 @@ class CrossSectionTable:
     section is linear in the wavenumber, in ln(p + 1 torr) and in T: it is interpolated to p at
     the nearest temperatures on either side of T, and then to T. Outside the data:
 
-    - Below the lowest and above the highest pressure at a temperature it is constant.
+    - Above the highest pressure p' at a temperature, the table for p' is broadened to p: it is
+      convolved with a Lorentzian of the half width ``gamma_air`` (296 K / T)^``n_air`` (p - p').
+      Many tables were measured at a low pressure, and are too sharp for a higher one.
+    - Below the lowest pressure at a temperature it is constant.
     - Beyond the first and the last temperature it goes on linearly, by at most the range that the
       temperatures span, and is constant from there on. With one temperature it does not depend on
-      T.
+      T. Neither holds for the width of the broadening, which is always that at T.
     - Outside the bands it is zero.
 
     It does not depend on the VMR. Measured cross sections can be slightly negative, by their noise.
+
+    The width of the broadening is about that of many heavy molecules, 0.08 cm^-1/atm, unless
+    :meth:`with_broadening` gives the molecule's own, or 0 to turn the broadening off. It conserves
+    the integral over a table, which is continued beyond its ends by its mirror image.
 
     Build one with :meth:`from_hitran`, :meth:`from_lblrtm` or :meth:`from_arrays`; the constructor
     is not public. An instance is immutable.
@@ -173,10 +180,9 @@ class CrossSectionTable:
         they are a part of LBLRTM, which AER licenses for scientific and research purposes only,
         and not for use in a commercial product without its written consent.
 
-        The data sets are sorted into bands and temperatures as by :meth:`from_hitran`. Unlike
-        LBLRTM, which broadens them with the pressure of the layer, absrbrs uses them as they are.
-        Most were measured at a low pressure, so at a higher one they are too sharp; their integrals
-        are right.
+        The data sets are sorted into bands and temperatures as by :meth:`from_hitran`. Most were
+        measured at a low pressure, and are broadened for a higher one, as LBLRTM does; see
+        :meth:`with_broadening`.
 
         Parameters
         ----------
@@ -208,12 +214,12 @@ class CrossSectionTable:
         ----------
         bands : sequence of sequence of (float, float, array_like, array_like)
             For each band, its data sets, in any order: the temperature (K), the pressure (Pa, while
-            HITRAN's files have torr; 0 for one that is unknown or too low to matter), the
-            wavenumbers (cm^-1, at least two, strictly increasing) and the cross section at them
-            (cm^2/molecule, HITRAN's unit). The pressures need not be the same at each temperature,
-            and the data sets of a band may cover different ranges: at a wavenumber, those that
-            cover it are used. Where a band covers wavenumbers of an earlier one, it replaces it:
-            the bands are not added.
+            HITRAN's files have torr; 0 for one that is too low to matter), the wavenumbers (cm^-1,
+            at least two, strictly increasing) and the cross section at them (cm^2/molecule,
+            HITRAN's unit). The pressures need not be the same at each temperature, and the data
+            sets of a band may cover different ranges: at a wavenumber, those that cover it are
+            used. Where a band covers wavenumbers of an earlier one, it replaces it: the bands are
+            not added.
 
         Raises
         ------
@@ -247,6 +253,47 @@ class CrossSectionTable:
             checked.append(sets)
         return cls._wrap(_absrbrs.CrossSectionTable.from_bands(checked))
 
+    def with_broadening(self, gamma_air: float, n_air: float = 0.75) -> CrossSectionTable:
+        """This table with another broadening above the highest measured pressures.
+
+        The half width is a mean over the molecule's lines. The one that a table starts with is a
+        guess for a heavy molecule whose lines are not known.
+
+        Parameters
+        ----------
+        gamma_air : float
+            The half width at half maximum at 296 K, cm^-1/atm, as HITRAN's: finite and
+            non-negative. 0 turns the broadening off: the cross section is then constant above the
+            highest pressure.
+        n_air : float, optional
+            The exponent of its temperature dependence, as HITRAN's; finite.
+
+        Returns
+        -------
+        CrossSectionTable
+            A new table with the same data sets.
+
+        Raises
+        ------
+        TypeError
+            If an argument is not a number.
+        InvalidInputError
+            If an argument is out of range.
+        """
+        gamma, n = real("gamma_air", gamma_air), real("n_air", n_air)
+        return self._wrap(self._inner.with_broadening(gamma, n))
+
+    @property
+    def gamma_air(self) -> float:
+        """The half width of the broadening above the highest measured pressures, cm^-1/atm at
+        296 K; see :meth:`with_broadening`."""
+        return self._inner.broadening()[0]
+
+    @property
+    def n_air(self) -> float:
+        """The temperature exponent of :attr:`gamma_air`."""
+        return self._inner.broadening()[1]
+
     @property
     def molecule(self) -> str:
         """The molecule as the files name it, such as "CCl3F" ("" without a file)."""
@@ -259,7 +306,7 @@ class CrossSectionTable:
         """The data sets of each band, as :meth:`from_arrays` takes them, by increasing temperature
         and, at a temperature, by increasing pressure.
 
-        The arrays are fresh read-only copies.
+        The arrays are fresh read-only copies, of the data as they were given: without broadening.
         """
         return tuple(
             tuple((t, p, read_only(nu), read_only(sigma)) for t, p, nu, sigma in band)
@@ -293,7 +340,8 @@ class CrossSectionTable:
             takes part in the shape of the result, but the values do not depend on it, and its
             derivative is zero. At a temperature or a pressure of the tables, the derivatives are
             those of the interval above, except at the last temperature. The pressure derivative
-            is zero below the lowest pressure of the tables and from the highest on.
+            is zero below the lowest pressure of the tables, and that of the broadening from the
+            highest on.
 
         Returns
         -------
