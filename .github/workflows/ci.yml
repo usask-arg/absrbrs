@@ -83,17 +83,23 @@ jobs:
         run: uvx --from actionlint-py==1.7.12.25 actionlint
 
   rust-test:
-    name: Rust tests (${{ matrix.os }}${{ matrix.rustflags && ', x86-64-v3' || '' }})
+    name: Rust tests (${{ matrix.os }}${{ matrix.build && format(', {0}', matrix.build) || '' }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        rustflags: [""] # the target's baseline
+        rustflags: [""] # the target's baseline; on x86-64 with AVX2 and FMA where the CPU has them
         include:
-          # As the x86-64 wheels are built (release.yml): the Fast tier then uses fused
-          # multiply-adds. (Replacing the "" makes this an extra job.)
+          # As the x86-64 wheels are built (release.yml). (Replacing the "" makes this an extra
+          # job.)
           - os: ubuntu-latest
+            build: x86-64-v3
             rustflags: "-C target-cpu=x86-64-v3"
+          # What a build for the baseline runs on a CPU without AVX2 and FMA (absrbrs/src/cpu.rs).
+          # Not a later Ubuntu, as in release.yml: its C library does not run on the emulated CPU.
+          - os: ubuntu-24.04
+            build: without AVX2
+            rustflags: "--cfg absrbrs_target_only"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -113,6 +119,16 @@ jobs:
       # absrbrs-py has no Rust tests (test = false); it is tested from Python below.
       - name: Run the tests
         run: cargo test --workspace --locked -- --nocapture
+      # The plain build, which has the loops for AVX2 as well, must see that it cannot use them.
+      - name: Run a plain build on a CPU without AVX2 (emulated)
+        if: matrix.build == 'without AVX2'
+        env:
+          RUSTFLAGS: ""
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu Westmere
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends qemu-user
+          cargo test -p absrbrs --locked --test engine
 
   vectorised:
     name: Vectorised loops (${{ matrix.name }})

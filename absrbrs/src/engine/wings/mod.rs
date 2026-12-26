@@ -26,6 +26,7 @@ use super::adjoint::{Contribution, Part};
 use super::line::LineCondition;
 use super::tile::{Call, Task, pick};
 use super::{LineByLine, State, run};
+use crate::cpu::{Cpu, cpu_fn};
 use crate::faddeeva::Tier;
 use crate::profile::{CONSTANT, Coefficients, LineProfile};
 use cells::{Cells, LEAF, Layout, Nodes, Sums, with_nodes};
@@ -88,24 +89,9 @@ impl Dense {
     /// Adds the sums to `sums`, at the places of `list`, whose length they have. Most parts of a
     /// list are the P nodes of a cell.
     fn give<const P: usize>(&self, list: &List, sums: &mut Sums) {
-        fn add(to: &mut [f64], from: &[f64]) {
-            for (t, f) in to.iter_mut().zip(from) {
-                *t += f;
-            }
-        }
         list.for_parts(|place, range| sums.write(place, range.len()));
         for (from, to) in self.0.iter().zip(&mut sums.values) {
-            list.for_parts(|place, range| {
-                let to = &mut to[place..place + range.len()];
-                let from = &from[range];
-                match (
-                    <&mut [f64; P]>::try_from(&mut *to),
-                    <&[f64; P]>::try_from(from),
-                ) {
-                    (Ok(to), Ok(from)) => add(to, from),
-                    _ => add(to, from),
-                }
-            });
+            add_parts::<P>(&list.parts, from, to);
         }
     }
 
@@ -114,6 +100,29 @@ impl Dense {
         for v in &mut self.0 {
             v.clear();
             v.resize(len, 0.0);
+        }
+    }
+}
+
+cpu_fn! {
+    /// Adds the sums `from` at the points of a list to those at the places of its parts in `to`.
+    fn add_parts<C>[const P: usize][P](parts: &[(usize, usize)], from: &[f64], to: &mut [f64]) {
+        let mut at = 0;
+        for &(place, len) in parts {
+            let (to, from) = (&mut to[place..place + len], &from[at..at + len]);
+            at += len;
+            if let (Ok(to), Ok(from)) = (
+                <&mut [f64; P]>::try_from(&mut *to),
+                <&[f64; P]>::try_from(from),
+            ) {
+                for k in 0..P {
+                    to[k] += from[k];
+                }
+            } else {
+                for (t, f) in to.iter_mut().zip(from) {
+                    *t += f;
+                }
+            }
         }
     }
 }
@@ -337,7 +346,7 @@ impl LineByLine {
         };
         with_nodes!(wings.cells.p, |nodes| {
             let one = |(first, mut rows): (usize, Outputs<'_, N>)| {
-                self.finish(&at, (&wings.cells, nodes), states, first, &mut rows)
+                finish(self, &at, &wings.cells, nodes, states, first, &mut rows)
             };
             if threads == 1 {
                 one((leaves.start, rows));
@@ -353,7 +362,8 @@ impl LineByLine {
 
     /// Gives the sums of the leaves from `first` on, those of `rows`, to the rows of the call, with
     /// the radiation term.
-    fn finish<const N: usize, const P: usize>(
+    #[inline(always)]
+    fn finish<C: Cpu, const N: usize, const P: usize>(
         &self,
         at: &LineCondition<'_>,
         (cells, nodes): (&Cells<'_>, &Nodes<P>),
@@ -364,17 +374,15 @@ impl LineByLine {
         let points = rows.out.to.len();
         for (i, start) in (0..points).step_by(LEAF).enumerate() {
             let leaf = start..points.min(start + LEAF);
-            let mut one = |row: &mut Leaves<'_>| {
-                cells.leaf_sums(
+            for row in std::iter::once(&mut rows.out).chain(&mut rows.jac) {
+                cells.leaf_sums::<C, P>(
                     nodes,
                     first + i,
                     &mut row.at_nodes[i * P..(i + 1) * P],
                     &mut row.at_points[leaf.clone()],
                     &mut row.to[leaf.clone()],
                 );
-            };
-            one(&mut rows.out);
-            rows.jac.iter_mut().for_each(&mut one);
+            }
             if let Some(radiation) = at.radiation {
                 let grid = &cells.grid[cells.leaf(first + i)];
                 let mut jac = rows.jac.each_mut().map(|row| &mut row.to[leaf.clone()]);
@@ -680,5 +688,20 @@ impl LineByLine {
         } else {
             p
         }
+    }
+}
+
+cpu_fn! {
+    /// [`LineByLine::finish`].
+    fn finish<C>[const N: usize, const P: usize][N, P](
+        lines: &LineByLine,
+        at: &LineCondition<'_>,
+        cells: &Cells<'_>,
+        nodes: &Nodes<P>,
+        states: &[State; N],
+        first: usize,
+        rows: &mut Outputs<'_, N>,
+    ) {
+        lines.finish::<C, N, P>(at, (cells, nodes), states, first, rows);
     }
 }

@@ -7,7 +7,8 @@
 use num_complex::Complex64;
 
 use super::form_coefficients::{B, K_1, K_3, L_0, L_2, P, Q};
-use crate::faddeeva::composite::{Form, fma};
+use crate::cpu::Cpu;
+use crate::faddeeva::composite::Form;
 
 /// The powers of s = y − ix in Q, and their number in Q.
 const N: usize = Q.len();
@@ -36,11 +37,11 @@ static Q_SHIFTS: [[f64; N]; N] = shifts(&Q);
 
 /// The coefficients of c(y + t) in t, from the [`shifts`] of c.
 #[inline(always)]
-fn shift<const M: usize>(table: &[[f64; M]; M], y: f64) -> [f64; M] {
+fn shift<C: Cpu, const M: usize>(table: &[[f64; M]; M], y: f64) -> [f64; M] {
     let mut c = table[M - 1];
     for row in table[..M - 1].iter().rev() {
         for (c, r) in c.iter_mut().zip(row) {
-            *c = fma(*c, y, *r);
+            *c = C::fma(*c, y, *r);
         }
     }
     c
@@ -60,15 +61,23 @@ fn derivative<const M: usize>(c: &[f64; M]) -> [f64; M] {
 
 /// (E, O) with Σ cₖ tᵏ = E + t O at t = −ix, from u = t² = −x²: both are real.
 #[inline(always)]
-fn halves<const M: usize>(c: &[f64; M], u: f64) -> (f64, f64) {
+fn halves<C: Cpu, const M: usize>(c: &[f64; M], u: f64) -> (f64, f64) {
     let (mut even, mut odd) = (0.0, 0.0);
     let mut k = M;
     while k > 0 {
         k -= 1;
         if k % 2 == 0 {
-            even = if k + 2 < M { fma(even, u, c[k]) } else { c[k] };
+            even = if k + 2 < M {
+                C::fma(even, u, c[k])
+            } else {
+                c[k]
+            };
         } else {
-            odd = if k + 2 < M { fma(odd, u, c[k]) } else { c[k] };
+            odd = if k + 2 < M {
+                C::fma(odd, u, c[k])
+            } else {
+                c[k]
+            };
         }
     }
     (even, odd)
@@ -87,36 +96,40 @@ pub(crate) struct Core {
 
 impl Core {
     #[inline(always)]
-    pub(super) fn new(y: f64) -> Core {
+    pub(super) fn new<C: Cpu>(y: f64) -> Core {
         Core {
-            p: shift(&P_SHIFTS, y),
-            q: shift(&Q_SHIFTS, y),
+            p: shift::<C, { N - 1 }>(&P_SHIFTS, y),
+            q: shift::<C, N>(&Q_SHIFTS, y),
         }
     }
 }
 
+/// (a − i x b) times the conjugate of qe − i x qo.
+#[inline(always)]
+fn times<C: Cpu>([a, b]: [f64; 2], [qe, qo]: [f64; 2], x: f64) -> (f64, f64) {
+    (C::fma(a, qe, x * x * b * qo), x * (a * qo - b * qe))
+}
+
 impl Form for Core {
     #[inline(always)]
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
         let xx = x * x;
-        let (pe, po) = halves(&self.p, -xx);
-        let (qe, qo) = halves(&self.q, -xx);
-        // (a − i x b) times the conjugate of Q = qe − i x qo.
-        let times = |a: f64, b: f64| (fma(a, qe, xx * b * qo), x * (a * qo - b * qe));
-        let inverse = 1.0 / fma(qe, qe, xx * qo * qo);
-        let (re, im) = times(pe, po);
+        let (pe, po) = halves::<C, { N - 1 }>(&self.p, -xx);
+        let (qe, qo) = halves::<C, N>(&self.q, -xx);
+        let inverse = 1.0 / C::fma(qe, qe, xx * qo * qo);
+        let (re, im) = times::<C>([pe, po], [qe, qo], x);
         let w = Complex64::new(re * inverse, im * inverse);
         if !DERIVATIVE {
             return (w, Complex64::new(0.0, 0.0));
         }
         // w′ = −i d(P/Q)/ds = −i (P′ − w Q′)/Q.
-        let (dpe, dpo) = halves(&derivative(&self.p), -xx);
-        let (dqe, dqo) = halves(&derivative(&self.q), -xx);
+        let (dpe, dpo) = halves::<C, { N - 1 }>(&derivative(&self.p), -xx);
+        let (dqe, dqo) = halves::<C, N>(&derivative(&self.q), -xx);
         // w Q′ = (K + i x l)(Q′ₑ − i x Q′ₒ), with Im w = x l.
         let l = (pe * qo - po * qe) * inverse;
-        let a = dpe - fma(w.re, dqe, xx * l * dqo);
-        let b = dpo - fma(w.re, dqo, -(l * dqe));
-        let (re, im) = times(a, b);
+        let a = dpe - C::fma(w.re, dqe, xx * l * dqo);
+        let b = dpo - C::fma(w.re, dqo, -(l * dqe));
+        let (re, im) = times::<C>([a, b], [qe, qo], x);
         (w, Complex64::new(im * inverse, -(re * inverse)))
     }
 }
@@ -140,39 +153,35 @@ pub(crate) struct Strip {
 
 impl Strip {
     #[inline(always)]
-    pub(super) fn new(y: f64) -> Strip {
+    pub(super) fn new<C: Cpu>(y: f64) -> Strip {
         let yy = y * y;
-        Strip {
+        let mut form = Strip {
             y,
-            k: std::array::from_fn(|i| y * fma(yy, K_3[i], K_1[i])),
-            k_y: std::array::from_fn(|i| fma(3.0 * yy, K_3[i], K_1[i])),
-            l: std::array::from_fn(|i| fma(yy, L_2[i], L_0[i])),
+            k: K_1,
+            k_y: K_1,
+            l: L_0,
+        };
+        for i in 0..N - 1 {
+            form.k[i] = y * C::fma(yy, K_3[i], K_1[i]);
+            form.k_y[i] = C::fma(3.0 * yy, K_3[i], K_1[i]);
+            form.l[i] = C::fma(yy, L_2[i], L_0[i]);
         }
+        form
     }
-}
-
-/// Σ cₖ tᵏ.
-#[inline(always)]
-fn horner<const M: usize>(c: &[f64; M], t: f64) -> f64 {
-    let mut p = c[M - 1];
-    for c in c[..M - 1].iter().rev() {
-        p = fma(p, t, *c);
-    }
-    p
 }
 
 /// exp(a) for a ≤ 1, to 8 × 10⁻⁹ of it (and to the rounding of numbers below 2 × 10⁻³⁰⁸). In plain
 /// arithmetic, so that the loops around it vectorise.
 #[inline(always)]
-fn exp(a: f64) -> f64 {
+fn exp<C: Cpu>(a: f64) -> f64 {
     // 3·2⁵¹: a sum with it has the nearest integer in its low bits.
     const SHIFT: f64 = 6_755_399_441_055_744.0;
     /// 2⁻⁶⁴.
     const SMALL: f64 = f64::from_bits((1023 - 64) << 52);
     // exp(−746) rounds to 0.
     let a = if a > -746.0 { a } else { -746.0 };
-    let n = fma(a, std::f64::consts::LOG2_E, SHIFT);
-    let r = fma(n - SHIFT, -std::f64::consts::LN_2, a);
+    let n = C::fma(a, std::f64::consts::LOG2_E, SHIFT);
+    let r = C::fma(n - SHIFT, -std::f64::consts::LN_2, a);
     let series = [
         1.0,
         1.0,
@@ -183,32 +192,32 @@ fn exp(a: f64) -> f64 {
         1.0 / 720.0,
         1.0 / 5040.0,
     ];
-    let p = horner(&series, r);
+    let p = C::horner(&series, r);
     // p 2ⁿ⁺⁶⁴ 2⁻⁶⁴: the first product, in the bits of p, stays a normal number.
     f64::from_bits(p.to_bits().wrapping_add(n.to_bits().wrapping_add(64) << 52)) * SMALL
 }
 
 impl Form for Strip {
     #[inline(always)]
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
         let (xx, y) = (x * x, self.y);
-        let g = exp(fma(y, y, -xx));
+        let g = exp::<C>(C::fma(y, y, -xx));
         // cos and sin of 2xy, at most 0.55 where exp(−x²) is not 0.
         let t = 2.0 * x * y;
         let tt = if t * t < 1.0 { t * t } else { 1.0 };
-        let cos = horner(&[1.0, -1.0 / 2.0, 1.0 / 24.0, -1.0 / 720.0], tt);
-        let sin = t * horner(&[1.0, -1.0 / 6.0, 1.0 / 120.0, -1.0 / 5040.0], tt);
+        let cos = C::horner(&[1.0, -1.0 / 2.0, 1.0 / 24.0, -1.0 / 720.0], tt);
+        let sin = t * C::horner(&[1.0, -1.0 / 6.0, 1.0 / 120.0, -1.0 / 5040.0], tt);
         let (gc, gs) = (g * cos, g * sin);
-        let inverse = 1.0 / horner(&B, xx);
-        let k = horner(&self.k, xx) * inverse;
-        let w = Complex64::new(gc + k, x * horner(&self.l, xx) * inverse - gs);
+        let inverse = 1.0 / C::horner(&B, xx);
+        let k = C::horner(&self.k, xx) * inverse;
+        let w = Complex64::new(gc + k, x * C::horner(&self.l, xx) * inverse - gs);
         if !DERIVATIVE {
             return (w, Complex64::new(0.0, 0.0));
         }
         // d(k/B)/dX = (k′ − (k/B) B′)/B.
-        let slope = horner(&derivative(&self.k), xx) - k * horner(&derivative(&B), xx);
+        let slope = C::horner(&derivative(&self.k), xx) - k * C::horner(&derivative(&B), xx);
         let k_x = 2.0 * (x * slope * inverse - (x * gc + y * gs));
-        let k_y = 2.0 * (y * gc - x * gs) + horner(&self.k_y, xx) * inverse;
+        let k_y = 2.0 * (y * gc - x * gs) + C::horner(&self.k_y, xx) * inverse;
         (w, Complex64::new(k_x, -k_y))
     }
 }
@@ -216,6 +225,7 @@ impl Form for Strip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Target;
     use crate::faddeeva::{self, Tier};
 
     /// The largest errors of K, relative to it, and of w′, relative to |w′|, of the form `at(y)`
@@ -229,8 +239,8 @@ mod tests {
         for &y in ys {
             let form = at(y);
             for &x in &xs {
-                let (w, dw) = form.w::<true>(x);
-                assert_eq!(w.re, form.w::<false>(x).0.re, "({x}, {y})");
+                let (w, dw) = form.w::<Target, true>(x);
+                assert_eq!(w.re, form.w::<Target, false>(x).0.re, "({x}, {y})");
                 let (wa, dwa) = faddeeva::w(Complex64::new(x, y), Tier::Accurate);
                 if wa.re < f64::MIN_POSITIVE {
                     continue;
@@ -256,7 +266,7 @@ mod tests {
         let ys: Vec<f64> = (0..=60)
             .map(|i| 0.01 * 1.75e5f64.powf(f64::from(i) / 60.0))
             .collect();
-        let [k, l, dw] = errors(Core::new, &ys);
+        let [k, l, dw] = errors(Core::new::<Target>, &ys);
         eprintln!("core: K {k:?}, Im w {l:?}, w′ {dw:?}");
         assert!(k.0 <= 2.5e-7, "K: {k:?}");
         assert!(l.0 <= 2.5e-7, "Im w: {l:?}");
@@ -269,7 +279,7 @@ mod tests {
             .map(|i| 0.01 * 1e-12f64.powf(f64::from(i) / 60.0))
             .collect();
         ys.extend([0.0, 5e-324, 1e-300, 1e-30]);
-        let [k, l, dw] = errors(Strip::new, &ys);
+        let [k, l, dw] = errors(Strip::new::<Target>, &ys);
         eprintln!("strip: K {k:?}, Im w {l:?}, w′ {dw:?}");
         assert!(k.0 <= 1e-7, "K: {k:?}");
         assert!(l.0 <= 1e-7, "Im w: {l:?}");
@@ -278,7 +288,7 @@ mod tests {
 
     #[test]
     fn the_strip_is_exactly_1_at_the_origin() {
-        let (w, dw) = Strip::new(0.0).w::<true>(0.0);
+        let (w, dw) = Strip::new::<Target>(0.0).w::<Target, true>(0.0);
         assert_eq!(w, Complex64::new(1.0, 0.0));
         assert_eq!(dw.re, 0.0);
     }
@@ -287,11 +297,11 @@ mod tests {
     fn the_exponential_is_within_its_bound() {
         for i in 0..=70_900 {
             let a = 1.0 - 0.01 * f64::from(i);
-            assert!((exp(a) - a.exp()).abs() <= 8e-9 * a.exp(), "{a}");
+            assert!((exp::<Target>(a) - a.exp()).abs() <= 8e-9 * a.exp(), "{a}");
         }
         for a in [-709.0f64, -720.5, -744.0, -745.9, -1e4, -1e300] {
             let e = a.exp();
-            assert!((exp(a) - e).abs() <= 8e-9 * e + 5e-324, "{a}");
+            assert!((exp::<Target>(a) - e).abs() <= 8e-9 * e + 5e-324, "{a}");
         }
     }
 }

@@ -33,5 +33,9 @@ name = "engine"
 harness = false
 
 [lints.rust]
-# Set by tools/check_vectorised.py: the hot loops out of line, for the check (profile/mod.rs).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(absrbrs_check_vectorised)"] }
+# absrbrs_check_vectorised: set by tools/check_vectorised.py, the hot loops out of line, for the
+# check (profile/mod.rs). absrbrs_target_only: no copy of the loops for AVX2 (cpu.rs).
+unexpected_cfgs = { level = "warn", check-cfg = [
+    "cfg(absrbrs_check_vectorised)",
+    "cfg(absrbrs_target_only)",
+] }

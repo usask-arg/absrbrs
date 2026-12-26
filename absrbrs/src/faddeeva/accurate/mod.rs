@@ -5,11 +5,14 @@
 pub(crate) mod taylor_coefficients;
 mod weideman;
 
+use std::marker::PhantomData;
+
 use num_complex::Complex64;
 
 use super::cf::laplace_cf;
 use super::composite::{Composite, Form, Region};
 use super::{Tier, taylor};
+use crate::cpu::{Cpu, Target};
 use taylor_coefficients::{COEFFICIENTS, PATCHES, TERMS};
 
 /// The Accurate tier's composite.
@@ -20,10 +23,12 @@ use taylor_coefficients::{COEFFICIENTS, PATCHES, TERMS};
 ///
 /// Y_GAUSS: at x = 9.5 the bands lack exp(−90.25) = 6.4 × 10⁻⁴⁰ against K ≈ y/(√π x²), which is
 /// 10⁻¹⁵ of K at y = 10⁻²². Only (nearly) zero pressure is below it.
-pub(crate) enum Accurate {}
+pub(crate) struct Accurate<C = Target>(PhantomData<C>);
 
-impl Composite for Accurate {
+impl<C: Cpu> Composite for Accurate<C> {
     const TIER: Tier = Tier::Accurate;
+    type Cpu = C;
+    type With<D: Cpu> = Accurate<D>;
     const Y_STRIP: f64 = 0.25;
     const X_TAYLOR: f64 = 9.5;
     const Y_GAUSS: f64 = 1e-22;
@@ -65,8 +70,8 @@ pub(crate) struct Patches {
 
 impl Form for Patches {
     #[inline(always)]
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
-        taylor::w::<DERIVATIVE, TERMS, PATCHES>(&COEFFICIENTS, x, self.y)
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+        taylor::w::<C, DERIVATIVE, TERMS, PATCHES>(&COEFFICIENTS, x, self.y)
     }
 }
 
@@ -78,7 +83,7 @@ pub(crate) struct Gauss {
 
 impl Form for Gauss {
     #[inline(always)]
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
         gauss::<DERIVATIVE>(x, self.y)
     }
 }
@@ -91,7 +96,7 @@ pub(crate) struct Weideman {
 
 impl Form for Weideman {
     #[inline(always)]
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
         weideman::w::<DERIVATIVE>(Complex64::new(x, self.y))
     }
 }

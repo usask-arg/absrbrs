@@ -149,6 +149,10 @@ All notable changes to absrbrs are recorded here. The format follows
 
 ### Changed
 
+- A build for the baseline of x86-64, such as `pip install .` or a program with the crate, uses AVX2 and FMA where the CPU has them, and is then 1.5 times as fast as before for values and 1.7 times
+  with the state derivatives (one thread, an Intel i9-7920X). Its last bits are then those of a build for x86-64-v3, and depend on the CPU. Builds for x86-64-v3 and for other
+  architectures are bitwise unchanged. (Phase 2, part 11.)
+- `absrbrs::Condition` is `#[non_exhaustive]`, so that fields can be added: use `Condition::new` in place of a struct literal.
 - Interpolated wings (phase 2, part 10). Away from its centre, a line is evaluated at a few nodes of cells of the grid whose size grows with the
   distance, and lines that are close together share a series, instead of every line at every grid point within the cutoff. Values, state derivatives and the
   adjoint, on both tiers and with every option, within the same bounds. On one thread, 50 cm⁻¹ through a whole atmosphere on
@@ -207,7 +211,7 @@ All notable changes to absrbrs are recorded here. The format follows
 - The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; Intel processors from about 2013,
   AMD from about 2015), about twice as fast as the baseline x86-64 target. On an older processor
   `import absrbrs` raises an `ImportError` that says how to build from source. Source builds
-  still target the baseline.
+  still target the baseline (but see the first entry above).
 - `PartitionFunction` is implemented for `&P` and `Arc<P>` for every `P: PartitionFunction`
   (including `dyn PartitionFunction`), so `tips2021()` (a `&'static Tips2021`) can be passed
   to `LineByLine::new` as is. A downstream impl of the trait for a reference or an `Arc` of

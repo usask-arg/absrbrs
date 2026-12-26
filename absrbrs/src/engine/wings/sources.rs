@@ -19,8 +19,8 @@ use std::ops::Range;
 
 use super::cells::{Cells, Cover, LEAF, Layout, Nodes, Sums};
 use super::list::Cursor;
+use crate::cpu::{Cpu, cpu_fn};
 use crate::faddeeva::Tier;
-use crate::faddeeva::composite::fma;
 use crate::profile::{CONSTANT, LineProfile, Origin, Series};
 
 /// The lines that a source of the lowest level holds, about: with fewer it costs more to evaluate
@@ -69,6 +69,13 @@ impl Source {
         };
         let [[a, b], [c, d]] = [side(0), side(1)];
         [a, b, c, d]
+    }
+
+    /// The parts of [`served`](Self::served): cells, and leaves near to the source.
+    fn parts(&self, cells: &Cells<'_>, parent: Option<&Source>) -> impl Iterator<Item = Cover> {
+        let ends = [self.low, self.high];
+        let served = self.served(parent).into_iter();
+        served.flat_map(move |leaves| cells.cover(leaves, ends, 0.0))
     }
 }
 
@@ -262,6 +269,16 @@ impl<'c, 'a, const K: usize> Sources<'c, 'a, K> {
     /// Evaluates the series of the last source of `level` where it serves, into `sums`, and adds it
     /// to that of its parent. It is zero then.
     pub fn give<const P: usize>(&mut self, nodes: &Nodes<P>, level: usize, sums: &mut Sums) {
+        give(self, nodes, level, sums);
+    }
+
+    #[inline(always)]
+    fn give_with<C: Cpu, const P: usize>(
+        &mut self,
+        nodes: &Nodes<P>,
+        level: usize,
+        sums: &mut Sums,
+    ) {
         let index = level - self.lowest;
         let (lower, upper) = self.levels.split_at_mut(index + 1);
         let own = &mut lower[index];
@@ -274,34 +291,36 @@ impl<'c, 'a, const K: usize> Sources<'c, 'a, K> {
         });
         let origin = source.origin();
         let first = self.first;
-        for_served(
-            self.cells,
-            nodes,
-            source,
-            parent.as_ref().map(|p| &p.0),
-            |part| match part {
-                Part::Nodes(level, c, d) => {
+        for part in source.parts(self.cells, parent.as_ref().map(|p| &p.0)) {
+            match part {
+                Cover::Cell(level, c) => {
+                    let d = self.cells.nodes_from::<C, P>(nodes, level, c, origin.at);
                     let place = sums.layout.cell(level, c);
                     sums.write(place, P);
                     for (series, to) in own.series.iter().zip(&mut sums.values) {
                         let to = (&mut to[place..place + P]).try_into().expect("P nodes");
-                        evaluate_series::<K, P>(series, first, origin.length, &d, to);
+                        evaluate_series::<C, K, P>(series, first, origin.length, &d, to);
                     }
                 }
-                Part::Point(i, d) => {
-                    let place = i - sums.layout.fine.start;
-                    sums.write(place, 1);
-                    for (series, to) in own.series.iter().zip(&mut sums.values) {
-                        let to = (&mut to[place..place + 1]).try_into().expect("one point");
-                        evaluate_series::<K, 1>(series, first, origin.length, &[d], to);
+                Cover::Leaf(q) => {
+                    let points = self.cells.leaf(q);
+                    let place = points.start - sums.layout.fine.start;
+                    sums.write(place, points.len());
+                    for (i, nu) in self.cells.grid[points].iter().enumerate() {
+                        let d = [nu - origin.at];
+                        for (series, to) in own.series.iter().zip(&mut sums.values) {
+                            let to = &mut to[place + i..place + i + 1];
+                            let to = to.try_into().expect("one point");
+                            evaluate_series::<C, K, 1>(series, first, origin.length, &d, to);
+                        }
                     }
                 }
-            },
-        );
+            }
+        }
         if let Some((source, level)) = parent {
             let shift = Shift::<K>::new(origin, source.origin(), first);
             for (from, to) in own.series.iter().zip(&mut level.series) {
-                shift.add(from, to);
+                shift.add::<C>(from, to);
             }
             level.filled = true;
         }
@@ -333,78 +352,79 @@ impl<'c, 'a, const K: usize> Sources<'c, 'a, K> {
     ) -> &Series<K> {
         let index = level - self.lowest;
         if !self.levels[index].filled {
+            gather(self, nodes, level, layout, weights);
+        }
+        &self.levels[index].series[0]
+    }
+
+    /// The sums of [`gather`](Self::gather), which are not there yet.
+    #[inline(always)]
+    fn gather_with<C: Cpu, const P: usize>(
+        &mut self,
+        nodes: &Nodes<P>,
+        level: usize,
+        layout: &Layout,
+        weights: &[f64],
+    ) {
+        let index = level - self.lowest;
+        {
             let mut sums = [0.0; K];
             let above = self.levels.get(index + 1).and_then(|l| l.source.as_ref());
             let parent = above.filter(|s| s.serves()).cloned();
             if let Some(source) = &self.levels[index].source {
                 let origin = source.origin();
                 let first = self.first;
-                for_served(
-                    self.cells,
-                    nodes,
-                    source,
-                    parent.as_ref(),
-                    |part| match part {
-                        Part::Nodes(level, c, d) => {
+                for part in source.parts(self.cells, parent.as_ref()) {
+                    match part {
+                        Cover::Cell(level, c) => {
+                            let d = self.cells.nodes_from::<C, P>(nodes, level, c, origin.at);
                             let place = layout.cell(level, c);
                             let g = weights[place..place + P].try_into().expect("P nodes");
                             add_powers::<K, P>(g, first, origin.length, &d, &mut sums);
                         }
-                        Part::Point(i, d) => {
-                            let g = [weights[i - layout.fine.start]];
-                            add_powers::<K, 1>(&g, first, origin.length, &[d], &mut sums);
+                        Cover::Leaf(q) => {
+                            for i in self.cells.leaf(q) {
+                                let d = [self.cells.grid[i] - origin.at];
+                                let g = [weights[i - layout.fine.start]];
+                                add_powers::<K, 1>(&g, first, origin.length, &d, &mut sums);
+                            }
                         }
-                    },
-                );
+                    }
+                }
                 if let Some(parent) = &parent {
                     let shift = Shift::<K>::new(origin, parent.origin(), first);
                     let from = self.gather(nodes, level + 1, layout, weights);
-                    shift.add_transposed(from, &mut sums);
+                    shift.add_transposed::<C>(from, &mut sums);
                 }
             }
             self.levels[index].series[0] = sums;
             self.levels[index].filled = true;
         }
-        &self.levels[index].series[0]
     }
 }
 
-/// A part of what a source serves.
-enum Part<const P: usize> {
-    /// The nodes of the cell with this level and index, and their distances from the source's
-    /// middle.
-    Nodes(usize, usize, [f64; P]),
-    /// A grid point, by its index, and its distance.
-    Point(usize, f64),
+cpu_fn! {
+    /// [`Sources::give`].
+    fn give<C>[const K: usize, const P: usize][K, P](
+        sources: &mut Sources<'_, '_, K>,
+        nodes: &Nodes<P>,
+        level: usize,
+        sums: &mut Sums,
+    ) {
+        sources.give_with::<C, P>(nodes, level, sums);
+    }
 }
 
-/// Calls `f` for each part of what `source` serves and its parent `parent` does not.
-#[inline(always)]
-fn for_served<const P: usize>(
-    cells: &Cells<'_>,
-    nodes: &Nodes<P>,
-    source: &Source,
-    parent: Option<&Source>,
-    mut f: impl FnMut(Part<P>),
-) {
-    let middle = source.origin().at;
-    for leaves in source.served(parent) {
-        cells.cover(leaves, [source.low, source.high], 0.0, |part| match part {
-            Cover::Cell(level, c) => {
-                let (mid, half) = cells.cell(level, c);
-                let at = mid - middle;
-                f(Part::Nodes(
-                    level,
-                    c,
-                    std::array::from_fn(|k| fma(half, nodes.t[k], at)),
-                ));
-            }
-            Cover::Leaf(q) => {
-                for i in cells.leaf(q) {
-                    f(Part::Point(i, cells.grid[i] - middle));
-                }
-            }
-        });
+cpu_fn! {
+    /// The sums of [`Sources::gather`], which are not there yet.
+    fn gather<C>[const K: usize, const P: usize][K, P](
+        sources: &mut Sources<'_, '_, K>,
+        nodes: &Nodes<P>,
+        level: usize,
+        layout: &Layout,
+        weights: &[f64],
+    ) {
+        sources.gather_with::<C, P>(nodes, level, layout, weights);
     }
 }
 
@@ -412,30 +432,33 @@ fn for_served<const P: usize>(
 /// origin to `out`.
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-fn evaluate_series<const K: usize, const P: usize>(
+fn evaluate_series<C: Cpu, const K: usize, const P: usize>(
     s: &Series<K>,
     first: usize,
     length: f64,
     d: &[f64; P],
     out: &mut [f64; P],
 ) {
-    let r: [f64; P] = std::array::from_fn(|i| length / d[i]);
+    let mut r = [0.0; P];
+    for k in 0..P {
+        r[k] = length / d[k];
+    }
     let mut sum = [s[K - 1]; P];
     // Down to (H/D)¹ for lines alone, and to (H/D)⁻³ otherwise.
     let last = if first > CONSTANT { CONSTANT + 1 } else { 0 };
     for i in (last..K - 1).rev() {
         for k in 0..P {
-            sum[k] = fma(sum[k], r[k], s[i]);
+            sum[k] = C::fma(sum[k], r[k], s[i]);
         }
     }
     if last > 0 {
         for k in 0..P {
-            out[k] = fma(sum[k], r[k], out[k]);
+            out[k] = C::fma(sum[k], r[k], out[k]);
         }
     } else {
         for k in 0..P {
             let x = d[k] / length;
-            out[k] = fma(sum[k], x * x * x, out[k]);
+            out[k] = C::fma(sum[k], x * x * x, out[k]);
         }
     }
 }
@@ -450,12 +473,16 @@ fn add_powers<const K: usize, const P: usize>(
     d: &[f64; P],
     sums: &mut Series<K>,
 ) {
-    let r: [f64; P] = std::array::from_fn(|i| length / d[i]);
+    let mut r = [0.0; P];
+    for k in 0..P {
+        r[k] = length / d[k];
+    }
     let last = if first > CONSTANT { CONSTANT + 1 } else { 0 };
-    let mut power: [f64; P] = std::array::from_fn(|k| {
+    let mut power = [0.0; P];
+    for k in 0..P {
         let x = d[k] / length;
-        g[k] * if last > 0 { r[k] } else { x * x * x }
-    });
+        power[k] = g[k] * if last > 0 { r[k] } else { x * x * x };
+    }
     for sum in &mut sums[last..] {
         for k in 0..P {
             *sum += power[k];
@@ -513,15 +540,19 @@ impl<const K: usize> Shift<K> {
     }
 
     /// Adds the series `from`, shifted, to `to`.
-    fn add(&self, from: &Series<K>, to: &mut Series<K>) {
+    #[inline(always)]
+    fn add<C: Cpu>(&self, from: &Series<K>, to: &mut Series<K>) {
         let table = const { &Self::BINOMIALS };
-        let from: Series<K> = std::array::from_fn(|i| self.scale[i] * from[i]);
+        let mut from = *from;
+        for (from, scale) in from.iter_mut().zip(&self.scale) {
+            *from *= scale;
+        }
         // At the index of m, C(m − 1, k) aₘ₋ₖ.
         let mut sum = [0.0; K];
         for k in (0..K - CONSTANT - 1).rev() {
             let row = &table[k][k..];
             for ((s, c), a) in sum[k..].iter_mut().zip(row).zip(&from) {
-                *s = fma(*s, self.delta, c * a);
+                *s = C::fma(*s, self.delta, c * a);
             }
         }
         for (t, s) in to.iter_mut().zip(&sum).skip(CONSTANT + 1) {
@@ -531,7 +562,7 @@ impl<const K: usize> Shift<K> {
             let mut p = from;
             for i in (1..=CONSTANT).rev() {
                 for j in 0..i {
-                    p[j + 1] = fma(-self.delta, p[j], p[j + 1]);
+                    p[j + 1] = C::fma(-self.delta, p[j], p[j + 1]);
                 }
             }
             for (t, p) in to.iter_mut().zip(&p).take(CONSTANT + 1) {
@@ -541,7 +572,8 @@ impl<const K: usize> Shift<K> {
     }
 
     /// The transpose of [`add`](Self::add).
-    fn add_transposed(&self, from: &Series<K>, to: &mut Series<K>) {
+    #[inline(always)]
+    fn add_transposed<C: Cpu>(&self, from: &Series<K>, to: &mut Series<K>) {
         let table = const { &Self::BINOMIALS };
         let mut sum = [0.0; K];
         for k in (0..K - CONSTANT - 1).rev() {
@@ -551,19 +583,19 @@ impl<const K: usize> Shift<K> {
                 } else {
                     0.0
                 };
-                *s = fma(*s, self.delta, term);
+                *s = C::fma(*s, self.delta, term);
             }
         }
         if self.polynomial {
             sum[..=CONSTANT].copy_from_slice(&from[..=CONSTANT]);
             for i in 1..=CONSTANT {
                 for j in (0..i).rev() {
-                    sum[j] = fma(-self.delta, sum[j + 1], sum[j]);
+                    sum[j] = C::fma(-self.delta, sum[j + 1], sum[j]);
                 }
             }
         }
         for ((t, s), scale) in to.iter_mut().zip(&sum).zip(&self.scale) {
-            *t = fma(*scale, *s, *t);
+            *t = C::fma(*scale, *s, *t);
         }
     }
 }
@@ -571,12 +603,13 @@ impl<const K: usize> Shift<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Target;
 
     const K: usize = 20;
 
     fn value(s: &Series<K>, origin: Origin, nu: f64) -> f64 {
         let mut out = [0.0];
-        evaluate_series::<K, 1>(s, 0, origin.length, &[nu - origin.at], &mut out);
+        evaluate_series::<Target, K, 1>(s, 0, origin.length, &[nu - origin.at], &mut out);
         out[0]
     }
 
@@ -598,7 +631,7 @@ mod tests {
             let series: Series<K> =
                 std::array::from_fn(|i| if i < first { 0.0 } else { series[i] });
             let mut shifted = [0.0; K];
-            Shift::new(from, to, first).add(&series, &mut shifted);
+            Shift::new(from, to, first).add::<Target>(&series, &mut shifted);
             for nu in [2.0, 3.5, 16.0, 40.0] {
                 let (a, b) = (value(&series, from, nu), value(&shifted, to, nu));
                 assert!((a - b).abs() <= 1e-10 * a.abs(), "{nu}: {a} {b}");
@@ -630,8 +663,8 @@ mod tests {
             let b: Series<K> = std::array::from_fn(|i| if i < first { 0.0 } else { random() });
             let shift = Shift::new(from, to, first);
             let (mut forward, mut back) = ([0.0; K], [0.0; K]);
-            shift.add(&a, &mut forward);
-            shift.add_transposed(&b, &mut back);
+            shift.add::<Target>(&a, &mut forward);
+            shift.add_transposed::<Target>(&b, &mut back);
             let dot =
                 |a: &Series<K>, b: &Series<K>| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
             let (x, y) = (dot(&forward, &b), dot(&a, &back));
@@ -643,7 +676,7 @@ mod tests {
             let g: [f64; 3] = std::array::from_fn(|_| random());
             let d = [2.5, -3.0, 7.0];
             let (mut values, mut sums) = ([0.0; 3], [0.0; K]);
-            evaluate_series::<K, 3>(&a, first, 0.5, &d, &mut values);
+            evaluate_series::<Target, K, 3>(&a, first, 0.5, &d, &mut values);
             add_powers::<K, 3>(&g, first, 0.5, &d, &mut sums);
             let (x, y) = (dot3(&values, &g), dot(&a, &sums));
             assert!((x - y).abs() <= 1e-10, "powers from {first}: {x} {y}");

@@ -4,8 +4,11 @@
 mod form_coefficients;
 mod forms;
 
+use std::marker::PhantomData;
+
 use super::Tier;
 use super::composite::{Composite, Region};
+use crate::cpu::{Cpu, Target};
 use forms::{Core, Strip};
 
 /// The Fast tier's composite.
@@ -16,10 +19,12 @@ use forms::{Core, Strip};
 ///
 /// R_HUGE: in the rational form of depth 0, 1/B² underflows (the derivative loses precision)
 /// near |z| = 10⁷⁷, and X overflows near 10¹⁵⁴.
-pub(crate) enum Fast {}
+pub(crate) struct Fast<C = Target>(PhantomData<C>);
 
-impl Composite for Fast {
+impl<C: Cpu> Composite for Fast<C> {
     const TIER: Tier = Tier::Fast;
+    type Cpu = C;
+    type With<D: Cpu> = Fast<D>;
     const Y_STRIP: f64 = 0.01;
     const X_TAYLOR: f64 = 6.0;
     const Y_GAUSS: f64 = 1e-6;
@@ -40,17 +45,17 @@ impl Composite for Fast {
 
     #[inline(always)]
     fn strip(y: f64) -> Strip {
-        Strip::new(y)
+        Strip::new::<C>(y)
     }
 
     #[inline(always)]
     fn gauss(y: f64) -> Strip {
-        Strip::new(y)
+        Strip::new::<C>(y)
     }
 
     #[inline(always)]
     fn core(y: f64) -> Core {
-        Core::new(y)
+        Core::new::<C>(y)
     }
 }
 
@@ -95,9 +100,9 @@ mod tests {
         let mut xs: Vec<f64> = (0..=4200)
             .map(|i| 6.0 + 21.0 * f64::from(i) / 4200.0)
             .collect();
-        let r_2 = Fast::BANDS[2].0;
+        let r_2 = <Fast>::BANDS[2].0;
         xs.extend((-4..=4).map(|k| f64::from_bits(r_2.to_bits().wrapping_add_signed(k))));
-        xs.retain(|&x| x < Fast::X_GAUSS_MAX);
+        xs.retain(|&x| x < <Fast>::X_GAUSS_MAX);
         let ys = (0..=40).map(|k| 10f64.powf(-7.0 + 5.0 * f64::from(k) / 40.0));
         let (mut worst_k, mut worst_d) = ((0.0f64, 0.0, 0.0), (0.0f64, 0.0, 0.0));
         for y in ys {
@@ -106,7 +111,7 @@ mod tests {
                     Fast,
                     composite::band::<Fast>(x, y),
                     y,
-                    |r| r.w::<true>(x),
+                    |r| r.w::<Target, true>(x),
                     unreachable!()
                 );
                 let (wa, dwa) = crate::faddeeva::w(Complex64::new(x, y), Tier::Accurate);

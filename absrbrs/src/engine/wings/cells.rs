@@ -16,7 +16,7 @@ use std::ops::Range;
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
-use crate::faddeeva::composite::fma;
+use crate::cpu::{Cpu, cpu_fn};
 
 /// The grid points of a leaf. A line is evaluated at the points of about three leaves around its
 /// centre and of the two that its window cuts, and at P nodes in each of its far cells: from 16 to
@@ -79,14 +79,24 @@ impl<const P: usize> Nodes<P> {
         }
     }
 
+    /// Where the nodes are in the interval of half the width `half` about `middle`.
+    #[inline(always)]
+    fn places<C: Cpu>(&self, middle: f64, half: f64) -> [f64; P] {
+        let mut places = self.t;
+        for t in &mut places {
+            *t = C::fma(half, *t, middle);
+        }
+        places
+    }
+
     /// The coefficients of the polynomial with the values `values` at the nodes.
     #[inline(always)]
-    fn coefficients(&self, values: &[f64; P]) -> [f64; P] {
+    fn coefficients<C: Cpu>(&self, values: &[f64; P]) -> [f64; P] {
         // Σ_k by the columns k of the matrix would read it across its rows: in rows, with one lane
         // per node, the sum is over the lanes at the end.
         let mut c = [0.0; P];
         for (c, row) in c.iter_mut().zip(&self.to_coefficients) {
-            *c = dot(row, values);
+            *c = dot::<C, P>(row, values);
         }
         c
     }
@@ -94,11 +104,11 @@ impl<const P: usize> Nodes<P> {
     /// The transpose of [`coefficients`](Self::coefficients): the weights of the nodes, added to
     /// `weights`, from those of the coefficients.
     #[inline(always)]
-    fn add_transposed(&self, moments: &[f64; P], weights: &mut [f64]) {
+    fn add_transposed<C: Cpu>(&self, moments: &[f64; P], weights: &mut [f64]) {
         let weights = &mut weights[..P];
         for (m, row) in moments.iter().zip(&self.to_coefficients) {
             for (w, r) in weights.iter_mut().zip(row) {
-                *w = fma(*m, *r, *w);
+                *w = C::fma(*m, *r, *w);
             }
         }
     }
@@ -106,11 +116,11 @@ impl<const P: usize> Nodes<P> {
 
 /// Σ aₖ bₖ in four interleaved partial sums, so that the loop vectorises.
 #[inline(always)]
-fn dot<const P: usize>(a: &[f64; P], b: &[f64; P]) -> f64 {
+fn dot<C: Cpu, const P: usize>(a: &[f64; P], b: &[f64; P]) -> f64 {
     let mut lanes = [0.0; 4];
     for (a, b) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
         for i in 0..4 {
-            lanes[i] = fma(a[i], b[i], lanes[i]);
+            lanes[i] = C::fma(a[i], b[i], lanes[i]);
         }
     }
     (lanes[0] + lanes[1]) + (lanes[2] + lanes[3])
@@ -121,7 +131,7 @@ fn dot<const P: usize>(a: &[f64; P], b: &[f64; P]) -> f64 {
 /// beyond.
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-fn add_polynomial<const P: usize, const LANES: usize>(
+fn add_polynomial<C: Cpu, const P: usize, const LANES: usize>(
     c: &[f64; P],
     t: &[f64; LANES],
     out: &mut [f64; LANES],
@@ -130,7 +140,7 @@ fn add_polynomial<const P: usize, const LANES: usize>(
         let mut sum = [c[P - 1]; LANES];
         for c in c[..P - 1].iter().rev() {
             for i in 0..LANES {
-                sum[i] = fma(sum[i], t[i], *c);
+                sum[i] = C::fma(sum[i], t[i], *c);
             }
         }
         for i in 0..LANES {
@@ -141,20 +151,20 @@ fn add_polynomial<const P: usize, const LANES: usize>(
     let (mut b1, mut b2) = ([0.0; LANES], [0.0; LANES]);
     for j in (1..P).rev() {
         for i in 0..LANES {
-            let b0 = fma(2.0 * t[i], b1[i], c[j] - b2[i]);
+            let b0 = C::fma(2.0 * t[i], b1[i], c[j] - b2[i]);
             b2[i] = b1[i];
             b1[i] = b0;
         }
     }
     for i in 0..LANES {
-        out[i] += fma(t[i], b1[i], c[0] - b2[i]);
+        out[i] += C::fma(t[i], b1[i], c[0] - b2[i]);
     }
 }
 
 /// Adds Σᵢ gᵢ tᵢʲ (or gᵢ T_j(tᵢ)) to `moments[j]`: the transpose of [`add_polynomial`].
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-fn add_moments<const P: usize, const LANES: usize>(
+fn add_moments<C: Cpu, const P: usize, const LANES: usize>(
     g: &[f64; LANES],
     t: &[f64; LANES],
     moments: &mut [f64; P],
@@ -191,7 +201,7 @@ fn add_moments<const P: usize, const LANES: usize>(
     for m in moments.iter_mut() {
         *m += sum(&a);
         for i in 0..LANES {
-            let next = fma(2.0 * t[i], b[i], -a[i]);
+            let next = C::fma(2.0 * t[i], b[i], -a[i]);
             a[i] = b[i];
             b[i] = next;
         }
@@ -313,19 +323,16 @@ impl<'a> Cells<'a> {
         q * LEAF..self.grid.len().min((q + 1) * LEAF)
     }
 
-    /// Covers the leaves `leaves` with the largest cells whose width is at most `smooth`, or their
-    /// distance from the interval `low`..`high`; and calls `f` for each, and for each leaf that is
-    /// in none, in order.
-    #[inline]
+    /// The largest cells in the leaves `leaves` whose width is at most `smooth`, or their distance
+    /// from the interval `low`..`high`; and the leaves that are in none, all in order.
     pub fn cover(
         &self,
         leaves: Range<usize>,
         [low, high]: [f64; 2],
         smooth: f64,
-        mut f: impl FnMut(Cover),
-    ) {
+    ) -> impl Iterator<Item = Cover> {
         let to_end = leaves.end == self.n_leaves();
-        let fits = |level: usize, q: usize| {
+        let fits = move |level: usize, q: usize| {
             let size = 1usize << level;
             if q & (size - 1) != 0 || (q + size > leaves.end && !to_end) {
                 return false;
@@ -335,7 +342,10 @@ impl<'a> Cells<'a> {
             2.0 * half <= distance.max(smooth)
         };
         let (mut q, mut level) = (leaves.start, 0);
-        while q < leaves.end {
+        std::iter::from_fn(move || {
+            if q >= leaves.end {
+                return None;
+            }
             // If a cell fits, so does its first half: the largest one is found from the last.
             if fits(level, q) {
                 while level < self.top() && fits(level + 1, q) {
@@ -350,18 +360,31 @@ impl<'a> Cells<'a> {
                 }
                 // The last leaf can have fewer points than nodes.
                 if level == 0 && !(fits(0, q) && self.leaf(q).len() > self.p) {
-                    f(Cover::Leaf(q));
                     q += 1;
-                    continue;
+                    return Some(Cover::Leaf(q - 1));
                 }
             }
-            if level == 0 && self.leaf(q).len() <= self.p {
-                f(Cover::Leaf(q));
+            let part = if level == 0 && self.leaf(q).len() <= self.p {
+                Cover::Leaf(q)
             } else {
-                f(Cover::Cell(level, q >> level));
-            }
+                Cover::Cell(level, q >> level)
+            };
             q += 1 << level;
-        }
+            Some(part)
+        })
+    }
+
+    /// The nodes of the cell `c` of `level`, relative to `origin`.
+    #[inline(always)]
+    pub fn nodes_from<C: Cpu, const P: usize>(
+        &self,
+        nodes: &Nodes<P>,
+        level: usize,
+        c: usize,
+        origin: f64,
+    ) -> [f64; P] {
+        let (mid, half) = self.cell(level, c);
+        nodes.places::<C>(mid - origin, half)
     }
 
     /// The layout of sums that hold the grid points `points` and more.
@@ -412,13 +435,7 @@ impl<'a> Cells<'a> {
             let lower = &mut lower[*below..*below + children.len() * P];
             let work = |(i, (parent, out)): (usize, (&mut [f64], &mut [f64]))| {
                 let c = cells.start + i;
-                let coefficients = nodes.coefficients((&*parent).try_into().expect("P nodes"));
-                parent.fill(0.0);
-                for (k, out) in out.chunks_exact_mut(P).enumerate() {
-                    let t = self.places(nodes, level, c, 2 * c + k);
-                    let out = out.try_into().expect("P nodes");
-                    add_polynomial::<P, P>(&coefficients, &t, out);
-                }
+                cell_down(self, nodes, level, c, parent, out);
             };
             if parallel {
                 let pairs = parents.par_chunks_mut(P).zip(lower.par_chunks_mut(2 * P));
@@ -433,7 +450,7 @@ impl<'a> Cells<'a> {
     /// The sums of a leaf at its grid points: those there, `fine`, plus the polynomial of the sums
     /// at its P nodes, `at_nodes`, into `out`. Both are zero then.
     #[inline(always)]
-    pub fn leaf_sums<const P: usize>(
+    pub fn leaf_sums<C: Cpu, const P: usize>(
         &self,
         nodes: &Nodes<P>,
         q: usize,
@@ -441,7 +458,7 @@ impl<'a> Cells<'a> {
         fine: &mut [f64],
         out: &mut [f64],
     ) {
-        let coefficients = nodes.coefficients((&*at_nodes).try_into().expect("P nodes"));
+        let coefficients = nodes.coefficients::<C>((&*at_nodes).try_into().expect("P nodes"));
         at_nodes.fill(0.0);
         let place = self.leaf_places(q);
         let grid = &self.grid[self.leaf(q)];
@@ -454,12 +471,12 @@ impl<'a> Cells<'a> {
             let t = grid.map(place);
             *out = *fine;
             *fine = [0.0; LEAF];
-            add_polynomial(&coefficients, &t, out);
+            add_polynomial::<C, P, LEAF>(&coefficients, &t, out);
             return;
         }
         for ((nu, fine), out) in grid.iter().zip(fine).zip(out) {
             let mut sum = [*fine];
-            add_polynomial(&coefficients, &[place(*nu)], &mut sum);
+            add_polynomial::<C, P, 1>(&coefficients, &[place(*nu)], &mut sum);
             (*out, *fine) = (sum[0], 0.0);
         }
     }
@@ -468,10 +485,16 @@ impl<'a> Cells<'a> {
     /// those of the grid points at the start of `weights`, laid out by `layout`. Those of the nodes
     /// must be zero.
     pub fn up(&self, layout: &Layout, weights: &mut [f64]) {
-        with_nodes!(self.p, |nodes| self.up_with(nodes, layout, weights))
+        with_nodes!(self.p, |nodes| up(self, nodes, layout, weights))
     }
 
-    fn up_with<const P: usize>(&self, nodes: &Nodes<P>, layout: &Layout, weights: &mut [f64]) {
+    #[inline(always)]
+    fn up_with<C: Cpu, const P: usize>(
+        &self,
+        nodes: &Nodes<P>,
+        layout: &Layout,
+        weights: &mut [f64],
+    ) {
         let (cells, base) = &layout.levels[0];
         let (fine, upper) = weights.split_at_mut(*base);
         let fine = &fine[..layout.fine.len()];
@@ -486,9 +509,9 @@ impl<'a> Cells<'a> {
                     t[i] = place(nu);
                     weights[i] = g;
                 }
-                add_moments(&weights, &t, &mut moments);
+                add_moments::<C, P, LEAF>(&weights, &t, &mut moments);
             }
-            nodes.add_transposed(&moments, out);
+            nodes.add_transposed::<C>(&moments, out);
         }
         for level in 1..=self.top() {
             let (cells, base) = &layout.levels[level];
@@ -499,10 +522,11 @@ impl<'a> Cells<'a> {
             for ((c, out), halves) in cells.clone().zip(parents).zip(lower.chunks(2 * P)) {
                 let mut moments = [0.0; P];
                 for (k, g) in halves.chunks_exact(P).enumerate() {
-                    let t = self.places(nodes, level, c, 2 * c + k);
-                    add_moments::<P, P>(g.try_into().expect("P nodes"), &t, &mut moments);
+                    let t = self.places::<C, P>(nodes, level, c, 2 * c + k);
+                    let g = g.try_into().expect("P nodes");
+                    add_moments::<C, P, P>(g, &t, &mut moments);
                 }
-                nodes.add_transposed(&moments, out);
+                nodes.add_transposed::<C>(&moments, out);
             }
         }
     }
@@ -510,7 +534,7 @@ impl<'a> Cells<'a> {
     /// The places of the nodes of the cell `child` of level `level` − 1 in the cell `c` of `level`,
     /// −1 to 1.
     #[inline(always)]
-    fn places<const P: usize>(
+    fn places<C: Cpu, const P: usize>(
         &self,
         nodes: &Nodes<P>,
         level: usize,
@@ -522,7 +546,7 @@ impl<'a> Cells<'a> {
         // A cell above the leaves has two points at least, unless it is a leaf alone.
         let inverse = if half > 0.0 { 1.0 / half } else { 0.0 };
         let (at, scale) = ((child_mid - mid) * inverse, child_half * inverse);
-        std::array::from_fn(|k| fma(scale, nodes.t[k], at))
+        nodes.places::<C>(at, scale)
     }
 
     /// The place of a grid point in the leaf `q`, −1 to 1 (0 in a leaf of one point).
@@ -531,6 +555,48 @@ impl<'a> Cells<'a> {
         let (mid, half) = self.cell(0, q);
         let inverse = if half > 0.0 { 1.0 / half } else { 0.0 };
         move |nu| (nu - mid) * inverse
+    }
+}
+
+cpu_fn! {
+    /// Adds the polynomial of the cell `c` of `level`, whose sums at its nodes are `parent`, to the
+    /// sums at the nodes of its halves, `out`. The parent's are zero then.
+    fn cell_down<C>[const P: usize][P](
+        cells: &Cells<'_>,
+        nodes: &Nodes<P>,
+        level: usize,
+        c: usize,
+        parent: &mut [f64],
+        out: &mut [f64],
+    ) {
+        let coefficients = nodes.coefficients::<C>((&*parent).try_into().expect("P nodes"));
+        parent.fill(0.0);
+        for (k, out) in out.chunks_exact_mut(P).enumerate() {
+            let t = cells.places::<C, P>(nodes, level, c, 2 * c + k);
+            let out = out.try_into().expect("P nodes");
+            add_polynomial::<C, P, P>(&coefficients, &t, out);
+        }
+    }
+}
+
+cpu_fn! {
+    /// [`Cells::up`] for P nodes.
+    fn up<C>[const P: usize][P](
+        cells: &Cells<'_>,
+        nodes: &Nodes<P>,
+        layout: &Layout,
+        weights: &mut [f64],
+    ) {
+        cells.up_with::<C, P>(nodes, layout, weights);
+    }
+}
+
+cpu_fn! {
+    /// Adds each of `from` to that of `to`.
+    pub(super) fn add_all<C>(to: &mut [f64], from: &[f64]) {
+        for (t, f) in to.iter_mut().zip(from) {
+            *t += f;
+        }
     }
 }
 
@@ -705,10 +771,9 @@ impl Sums {
                 for (whole, part) in self.values.iter_mut().zip(&mut part.values) {
                     for (run, to) in &runs {
                         let whole = &mut whole[*to..to + run.len()];
-                        for (w, p) in whole.iter_mut().zip(&mut part[run.clone()]) {
-                            *w += *p;
-                            *p = 0.0;
-                        }
+                        let part = &mut part[run.clone()];
+                        add_all(whole, part);
+                        part.fill(0.0);
                     }
                 }
             }
@@ -724,9 +789,7 @@ impl Sums {
                     for (run, to) in runs[first..].iter().take_while(|(_, to)| *to < end) {
                         let (a, b) = (start.max(*to), end.min(to + run.len()));
                         let from = &part.values[k][run.start + (a - to)..run.start + (b - to)];
-                        for (w, p) in piece[a - start..b - start].iter_mut().zip(from) {
-                            *w += p;
-                        }
+                        add_all(&mut piece[a - start..b - start], from);
                     }
                 }
             });

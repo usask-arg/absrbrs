@@ -8,6 +8,7 @@
 //! of A·K_W is a·K_W + c·x_W·K_x(x_W, y) + d·K_y(x_W, y).
 
 use super::{Coefficients, LineProfile};
+use crate::cpu::cpu_fn;
 use crate::faddeeva::{self, Tier};
 
 /// The pedestal of one line at one condition.
@@ -72,24 +73,28 @@ impl Pedestal {
     }
 }
 
-/// Σ gᵢ, in eight interleaved partial sums, so that the loop vectorises: an in-order sum does not
-/// on x86-64.
-pub(crate) fn sum(g: &[f64]) -> f64 {
-    let blocks = g.chunks_exact(8);
-    let rest = blocks.remainder();
-    let mut lanes = [0.0; 8];
-    for block in blocks {
-        for (lane, g) in lanes.iter_mut().zip(block) {
-            *lane += g;
+cpu_fn! {
+    /// Σ gᵢ, in eight interleaved partial sums, so that the loop vectorises: an in-order sum does
+    /// not on x86-64.
+    pub(crate) fn sum<C>(g: &[f64]) -> f64 {
+        let blocks = g.chunks_exact(8);
+        let rest = blocks.remainder();
+        let mut lanes = [0.0; 8];
+        for block in blocks {
+            for (lane, g) in lanes.iter_mut().zip(block) {
+                *lane += g;
+            }
         }
+        lanes.iter().chain(rest).sum()
     }
-    lanes.iter().chain(rest).sum()
 }
 
-/// Subtracts `constant` from every value.
-pub(crate) fn subtract(values: &mut [f64], constant: f64) {
-    for v in values {
-        *v -= constant;
+cpu_fn! {
+    /// Subtracts `constant` from every value.
+    pub(crate) fn subtract<C>(values: &mut [f64], constant: f64) {
+        for v in values {
+            *v -= constant;
+        }
     }
 }
 
