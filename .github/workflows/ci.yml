@@ -76,7 +76,9 @@ jobs:
       - name: The generated rational forms are up to date
         run: uv run --locked tools/fast_rational.py --check
       - name: The generated Taylor patches are up to date
-        run: uv run --locked tools/fast_taylor.py --check
+        run: uv run --locked tools/taylor_patches.py --check
+      - name: The Fast tier's fitted forms are within their bounds
+        run: uv run --locked tools/fast_forms.py
       - name: Lint the workflows
         run: uvx --from actionlint-py==1.7.12.25 actionlint
 

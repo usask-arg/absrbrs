@@ -1,5 +1,5 @@
-"""Weideman's (1994) rational approximation of w(z) with N = 24 terms (the Fast tier) and N = 40
-(the Accurate tier): the constant L and coefficients aₙ.
+"""Weideman's (1994) rational approximation of w(z) with N = 40 terms (the Accurate tier): the
+constant L and coefficients aₙ.
 
 w(z) ≈ 2 Σₙ aₙ Zⁿ⁻¹/(L − iz)² + 1/(√π (L − iz)), Z = (L + iz)/(L − iz), L = √(N/√2).
 
@@ -14,7 +14,7 @@ from flint import arb, ctx
 
 from absrbrs_reference.records import record
 
-TERMS = (24, 40)
+TERMS = (40,)
 PRECISION_BITS = 256
 
 

@@ -1,15 +1,12 @@
 //! The Fast tier (spec §6.3): the composite chosen in phase 0 (docs/plans/phase-0-followups.md),
 //! with the continued-fraction bands of phase 1d (docs/theory/faddeeva.md).
 
-pub(crate) mod taylor_coefficients;
-mod weideman;
+mod form_coefficients;
+mod forms;
 
-use num_complex::Complex64;
-
-use super::cf::gauss_cf;
+use super::Tier;
 use super::composite::{Composite, Region};
-use super::{Tier, taylor};
-use taylor_coefficients::{COEFFICIENTS, PATCHES, TERMS};
+use forms::{Core, Strip};
 
 /// The Fast tier's composite.
 ///
@@ -35,24 +32,32 @@ impl Composite for Fast {
     ];
     const R_HUGE: f64 = 1e50;
 
+    const ONE_FORM_TO: f64 = 1750.0;
+
+    type Strip = Strip;
+    type Gauss = Strip;
+    type Core = Core;
+
     #[inline(always)]
-    fn taylor<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
-        taylor::w::<DERIVATIVE, TERMS, PATCHES>(&COEFFICIENTS, x, y)
+    fn strip(y: f64) -> Strip {
+        Strip::new(y)
     }
 
     #[inline(always)]
-    fn gauss<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
-        gauss_cf::<DERIVATIVE>(Complex64::new(x, y), 5)
+    fn gauss(y: f64) -> Strip {
+        Strip::new(y)
     }
 
     #[inline(always)]
-    fn weideman<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
-        weideman::w::<DERIVATIVE>(z)
+    fn core(y: f64) -> Core {
+        Core::new(y)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use num_complex::Complex64;
+
     use super::*;
     use crate::faddeeva::composite::{self, with_rational};
 
@@ -71,9 +76,9 @@ mod tests {
             ((10.0, 5.0), Cf5),
             ((6.0, 5.5), Cf5),
             ((5.0, 3.2), Cf5),
-            ((2.0, 0.001), Taylor),
-            ((5.9, 0.005), Taylor),
-            ((2.0, 1.0), Weideman),
+            ((2.0, 0.001), Strip),
+            ((5.9, 0.005), Strip),
+            ((2.0, 1.0), Core),
         ] {
             assert_eq!(composite::region::<Fast>(x, y), want, "({x}, {y})");
         }

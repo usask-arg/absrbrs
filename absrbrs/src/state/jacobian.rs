@@ -8,7 +8,7 @@
 
 use super::{
     ATM, C2, FRAC_1E4_SQRT_PI, LineConstants, LineParameters, LineShape, StateCondition, T_REF,
-    line_shape_and_intensity,
+    line_shape_and_factors,
 };
 use crate::lines::LineField;
 
@@ -53,10 +53,11 @@ struct Intermediates {
     p_atm: f64,
     p_air: f64,
     p_self: f64,
-    ratio: f64,
     ln_ratio: f64,
     n_self: f64,
     delta_self: f64,
+    by_air: f64,
+    by_self: f64,
     g_air: f64,
     g_self: f64,
     shift_air: f64,
@@ -71,24 +72,24 @@ impl Intermediates {
         k: &LineConstants<f64>,
         p: PartitionRatio,
     ) -> Self {
-        let (q, intensity) = line_shape_and_intensity(c, l, k, p.log_q_ratio);
+        let (q, factors) = line_shape_and_factors(c, l, k, p.log_q_ratio);
         let t = c.temperature;
         let p_atm = c.pressure / ATM;
-        let ratio = T_REF / t;
         let n_self = l.n_self.unwrap_or(l.n_air);
         Intermediates {
             q,
-            intensity,
+            intensity: factors.intensity,
             t,
             p_atm,
             p_air: (1.0 - c.vmr) * p_atm,
             p_self: c.vmr * p_atm,
-            ratio,
-            ln_ratio: ratio.ln(),
+            ln_ratio: (T_REF / t).ln(),
             n_self,
             delta_self: l.delta_self.unwrap_or(l.delta_air),
-            g_air: ratio.powf(l.n_air) * l.gamma_air,
-            g_self: ratio.powf(n_self) * l.gamma_self,
+            by_air: factors.by_air,
+            by_self: factors.by_self,
+            g_air: factors.by_air * l.gamma_air,
+            g_self: factors.by_self * l.gamma_self,
             shift_air: l.delta_air + l.deltap_air * (t - T_REF),
             u: C2 * l.nu / t,
             u_r: C2 * l.nu / T_REF,
@@ -220,8 +221,8 @@ fn line_jacobian(
             ),
             LineField::SRef => (unit_amplitude, 0.0, 0.0, 0.0),
             LineField::ELower => (-q.amplitude * C2 * (1.0 / t - 1.0 / T_REF), 0.0, 0.0, 0.0),
-            LineField::GammaAir => (0.0, 0.0, 0.0, im.ratio.powf(l.n_air) * im.p_air),
-            LineField::GammaSelf => (0.0, 0.0, 0.0, im.ratio.powf(im.n_self) * im.p_self),
+            LineField::GammaAir => (0.0, 0.0, 0.0, im.by_air * im.p_air),
+            LineField::GammaSelf => (0.0, 0.0, 0.0, im.by_self * im.p_self),
             LineField::NAir => {
                 let own = im.ln_ratio * im.g_air * im.p_air;
                 let through_default = if n_self_tied {

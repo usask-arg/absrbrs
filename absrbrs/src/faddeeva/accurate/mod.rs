@@ -8,7 +8,7 @@ mod weideman;
 use num_complex::Complex64;
 
 use super::cf::laplace_cf;
-use super::composite::{Composite, Region};
+use super::composite::{Composite, Form, Region};
 use super::{Tier, taylor};
 use taylor_coefficients::{COEFFICIENTS, PATCHES, TERMS};
 
@@ -35,20 +35,64 @@ impl Composite for Accurate {
         (9.5, Region::Cf9),
     ];
     const R_HUGE: f64 = 1e20;
+    const ONE_FORM_TO: f64 = 0.0;
+
+    type Strip = Patches;
+    type Gauss = Gauss;
+    type Core = Weideman;
 
     #[inline(always)]
-    fn taylor<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
-        taylor::w::<DERIVATIVE, TERMS, PATCHES>(&COEFFICIENTS, x, y)
+    fn strip(y: f64) -> Patches {
+        Patches { y }
     }
 
     #[inline(always)]
-    fn gauss<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64) {
-        gauss::<DERIVATIVE>(x, y)
+    fn gauss(y: f64) -> Gauss {
+        Gauss { y }
     }
 
     #[inline(always)]
-    fn weideman<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
-        weideman::w::<DERIVATIVE>(z)
+    fn core(y: f64) -> Weideman {
+        Weideman { y }
+    }
+}
+
+/// The Taylor patches at y.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Patches {
+    y: f64,
+}
+
+impl Form for Patches {
+    #[inline(always)]
+    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+        taylor::w::<DERIVATIVE, TERMS, PATCHES>(&COEFFICIENTS, x, self.y)
+    }
+}
+
+/// [`gauss`] at y.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Gauss {
+    y: f64,
+}
+
+impl Form for Gauss {
+    #[inline(always)]
+    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+        gauss::<DERIVATIVE>(x, self.y)
+    }
+}
+
+/// Weideman's approximation at y.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Weideman {
+    y: f64,
+}
+
+impl Form for Weideman {
+    #[inline(always)]
+    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+        weideman::w::<DERIVATIVE>(Complex64::new(x, self.y))
     }
 }
 
@@ -98,10 +142,10 @@ mod tests {
             ((100.0, 20.0), Cf3),
             ((20.0, 20.0), Cf5),
             ((8.0, 8.0), Cf9),
-            ((2.0, 0.001), Taylor),
-            ((9.4, 0.25), Taylor),
-            ((9.4, 0.26), Weideman),
-            ((2.0, 1.0), Weideman),
+            ((2.0, 0.001), Strip),
+            ((9.4, 0.25), Strip),
+            ((9.4, 0.26), Core),
+            ((2.0, 1.0), Core),
         ] {
             assert_eq!(composite::region::<Accurate>(x, y), want, "({x}, {y})");
         }

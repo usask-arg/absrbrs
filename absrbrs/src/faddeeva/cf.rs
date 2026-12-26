@@ -1,7 +1,7 @@
-//! The Laplace continued fraction for w(z), and exp(−z²) plus it, each with the derivative of
-//! its own formula (forward differentiation of the recurrence).
+//! The Laplace continued fraction for w(z), with the derivative of its own formula (forward
+//! differentiation of the recurrence).
 //!
-//! Each formula has one implementation, generic over `DERIVATIVE`: with `false` it returns w
+//! It has one implementation, generic over `DERIVATIVE`: with `false` it returns w
 //! and a zero derivative, and the compiler drops the derivative's arithmetic. The value is
 //! computed by the same code in both instantiations, so the value-only K is bitwise equal to
 //! the full kernel's by construction.
@@ -40,20 +40,6 @@ pub(crate) fn laplace_cf<const DERIVATIVE: bool>(
     (w, -I * FRAC_1_SQRT_PI * fp * inv * inv)
 }
 
-/// exp(−z²) plus the continued fraction, and (when `DERIVATIVE`; otherwise 0) its derivative:
-/// keeps the Gaussian core that the asymptotic expansion lacks. exp(−z²) overflows for y above
-/// about 26.6: small y only.
-#[inline]
-pub(crate) fn gauss_cf<const DERIVATIVE: bool>(z: Complex64, depth: u32) -> (Complex64, Complex64) {
-    let g = (-(z * z)).exp();
-    let (w, dw) = laplace_cf::<DERIVATIVE>(z, depth);
-    if !DERIVATIVE {
-        return (w + g, ZERO);
-    }
-    // z·g first: for |x| ≥ 2^1023, 2z overflows while g underflows to 0, and (2z)·g is ∞·0 = NaN.
-    (w + g, dw - 2.0 * (z * g))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,17 +67,6 @@ mod tests {
                 / (2.0 * h);
             let dw = laplace_cf::<true>(z, depth).1;
             assert!((fd - dw).norm() <= 1e-8 * dw.norm());
-            let fd =
-                (gauss_cf::<true>(z + h, depth).0 - gauss_cf::<true>(z - h, depth).0) / (2.0 * h);
-            let dw = gauss_cf::<true>(z, depth).1;
-            assert!((fd - dw).norm() <= 1e-8 * dw.norm());
         }
-    }
-
-    /// The derivative stays finite where 2z overflows and exp(−z²) underflows.
-    #[test]
-    fn gauss_cf_derivative_is_finite_for_huge_x() {
-        let dw = gauss_cf::<true>(Complex64::new(1e308, 0.0), 16).1;
-        assert!(dw.re.is_finite() && dw.im.is_finite(), "{dw}");
     }
 }

@@ -17,8 +17,8 @@
 //! b·F·∂T/∂x. Each block's K, L, K_x and K_y are multiplied by T once ([`WBlock::taper`]), before
 //! the loops over the derivatives.
 //!
-//! With the pedestals subtracted (`Options::subtract_pedestal`) a line with mixing contributes
-//! A r (K − K_W) + A m L (1 − u²). The first part is a line without mixing whose amplitude is A r, on
+//! With the pedestals subtracted (`Options::subtract_pedestal`) a line with mixing contributes A r
+//! (K − K_W) + A m L (1 − u²). The first part is a line without mixing whose amplitude is A r, on
 //! the paths of those; the second one is here, with r = 0 (`Mixing::dispersion`) and T = 1 − u²
 //! ([`Taper::Linear`]).
 
@@ -26,7 +26,7 @@ use std::marker::PhantomData;
 
 use super::{BLOCK, Coefficients, LineProfile, for_ranges};
 use crate::faddeeva::accurate::Accurate;
-use crate::faddeeva::composite::{self, Composite, fma, with_rational};
+use crate::faddeeva::composite::{self, Composite, LANES, fma, with_rational};
 use crate::faddeeva::fast::Fast;
 use crate::faddeeva::rational::Rational;
 use crate::faddeeva::{Complex64, Tier};
@@ -45,13 +45,13 @@ pub(crate) enum Taper {
 /// One line's profile with its mixing.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct MixedProfile {
-    line: LineProfile,
-    r: f64,
-    m: f64,
+    pub(super) line: LineProfile,
+    pub(super) r: f64,
+    pub(super) m: f64,
     /// A r and A m.
-    amplitudes: [f64; 2],
+    pub(super) amplitudes: [f64; 2],
     /// The taper, if there is one, with (σ_D/W)² in place of W: u² = x² (σ_D/W)².
-    taper: Option<Taper>,
+    pub(super) taper: Option<Taper>,
 }
 
 impl MixedProfile {
@@ -164,8 +164,8 @@ impl WBlock {
         }
     }
 
-    /// Tapers the block's points for the derivatives, if the line is tapered: K, L, K_x and K_y times
-    /// T, and F·∂T/∂x, with F = r K + m L before that.
+    /// Tapers the block's points for the derivatives, if the line is tapered: K, L, K_x and K_y
+    /// times T, and F·∂T/∂x, with F = r K + m L before that.
     #[inline(always)]
     fn taper(&mut self, p: &MixedProfile) {
         self.tapered = p.taper.is_some();
@@ -303,10 +303,13 @@ fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
             },
             {
                 for (start, grid) in blocks {
-                    let xs = grid.iter().map(|&nu| p.x_on::<T>(nu));
+                    let x = |nu| p.x_on::<T>(nu);
                     block.len = grid.len();
-                    composite::w_in_region::<T, DERIVATIVE>(region, y, xs, |i, x, w, dw| {
-                        block.set(i, x, w, dw)
+                    composite::w_in_region::<T, DERIVATIVE>(region, y, grid, x, |first, lanes| {
+                        for i in 0..(grid.len() - first).min(LANES) {
+                            let (x, w, dw) = lanes.at(i);
+                            block.set(first + i, x, w, dw);
+                        }
                     });
                     f(start, &mut block);
                 }

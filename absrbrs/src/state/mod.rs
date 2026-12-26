@@ -26,7 +26,7 @@ pub(crate) use jacobian::{
     LineJacobians, PartitionRatio, StateJacobian, line_shape_jacobians, line_shape_state_jacobian,
 };
 pub(crate) use mixing::{Mixing, MixingCondition};
-pub(crate) use radiation::{radiation, radiation_log_slopes};
+pub(crate) use radiation::{RadiationRun, radiation, radiation_log_slopes};
 pub(crate) use real::Real;
 
 use crate::lines::{LineField, LineList};
@@ -169,18 +169,27 @@ pub(crate) fn line_shape<R: Real>(
     k: &LineConstants<R>,
     log_q_ratio: R,
 ) -> LineShape<R> {
-    line_shape_and_intensity(c, l, k, log_q_ratio).0
+    line_shape_and_factors(c, l, k, log_q_ratio).0
 }
 
-/// [`line_shape`], and the intensity factor f = S(T)/S_ref it used: the S_ref derivative of
-/// A is 10⁻⁴ f/(√π σ_D), computed from f itself so that S_ref = 0 works, and taking f from
-/// here makes it the same f as in A.
-pub(crate) fn line_shape_and_intensity<R: Real>(
+/// The factors of a line's quantities that depend on the temperature.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Factors<R> {
+    /// The intensity factor f = S(T)/S_ref: the S_ref derivative of A is 10⁻⁴ f/(√π σ_D), computed
+    /// from f itself so that S_ref = 0 works.
+    pub intensity: R,
+    /// (T_ref/T)^n_air and (T_ref/T)^n_self.
+    pub by_air: R,
+    pub by_self: R,
+}
+
+/// [`line_shape`], and the factors that it used: for the derivatives, which so have the same ones.
+pub(crate) fn line_shape_and_factors<R: Real>(
     c: &StateCondition<R>,
     l: &LineParameters<R>,
     k: &LineConstants<R>,
     log_q_ratio: R,
-) -> (LineShape<R>, R) {
+) -> (LineShape<R>, Factors<R>) {
     let f = R::from_f64;
     let p = c.pressure / f(ATM);
     let p_self = c.vmr * p;
@@ -190,16 +199,21 @@ pub(crate) fn line_shape_and_intensity<R: Real>(
     let intensity = intensity_factor(t, l, k, log_q_ratio);
     let sigma_d = k.doppler * t.sqrt();
     let ratio = tr / t;
-    let n_self = l.n_self.unwrap_or(l.n_air);
-    let gamma =
-        ratio.powf(l.n_air) * l.gamma_air * p_air + ratio.powf(n_self) * l.gamma_self * p_self;
+    let by_air = ratio.powf(l.n_air);
+    let by_self = l.n_self.map_or(by_air, |n_self| ratio.powf(n_self));
+    let gamma = by_air * l.gamma_air * p_air + by_self * l.gamma_self * p_self;
     let q = LineShape {
         amplitude: f(FRAC_1E4_SQRT_PI) * l.s_ref * intensity / sigma_d,
         centre: l.nu + line_shift(c, l),
         doppler_width: sigma_d,
         y: gamma / sigma_d,
     };
-    (q, intensity)
+    let factors = Factors {
+        intensity,
+        by_air,
+        by_self,
+    };
+    (q, factors)
 }
 
 /// The pressure shift ν₀′ − ν₀ = (δ_air + δ′_air (T − T_ref)) p_air + δ_self p_self, cm⁻¹.

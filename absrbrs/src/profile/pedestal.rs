@@ -19,15 +19,32 @@ pub(crate) struct Pedestal {
     factors: [f64; 3],
 }
 
+impl LineProfile {
+    /// The profile with what its pedestal needs, so that [`Pedestal::new`] with the same arguments
+    /// evaluates the kernel no more: for a line that is evaluated in parts.
+    pub(crate) fn with_pedestal(self, cutoff: f64, tier: Tier) -> LineProfile {
+        LineProfile {
+            pedestal: Some(Pedestal::factors(&self, cutoff, tier)),
+            ..self
+        }
+    }
+}
+
 impl Pedestal {
     /// The pedestal of the line `p` with the cutoff `cutoff` (cm⁻¹), with the kernel of `tier`.
     pub(crate) fn new(p: &LineProfile, cutoff: f64, tier: Tier) -> Pedestal {
+        let factors = (p.pedestal).unwrap_or_else(|| Pedestal::factors(p, cutoff, tier));
+        Pedestal {
+            value: p.amplitude * factors[0],
+            factors,
+        }
+    }
+
+    /// K_W, x_W·K_x(x_W, y) and K_y(x_W, y).
+    fn factors(p: &LineProfile, cutoff: f64, tier: Tier) -> [f64; 3] {
         let x = cutoff * p.inv_width;
         let k = faddeeva::kernel(x, p.y, tier);
-        Pedestal {
-            value: p.amplitude * k.k,
-            factors: [k.k, x * k.k_x, k.k_y],
-        }
+        [k.k, x * k.k_x, k.k_y]
     }
 
     /// A·K_W, m²/molecule.
@@ -42,10 +59,9 @@ impl Pedestal {
     }
 
     /// The adjoint sums of the line with its pedestal subtracted, from those without
-    /// ([`super::adjoint_sums`]) and the weights `g` of its window: G₀ − K_W Σ gᵢ,
-    /// G₁, G₂ − x_W K_x Σ gᵢ and G₃ − K_y Σ gᵢ.
-    pub(crate) fn adjoint_sums(&self, sums: [f64; 4], g: &[f64]) -> [f64; 4] {
-        let total = sum(g);
+    /// ([`super::adjoint_sums`]) and the sum `total` = Σ gᵢ of the weights of its window ([`sum`]):
+    /// G₀ − K_W Σ gᵢ, G₁, G₂ − x_W K_x Σ gᵢ and G₃ − K_y Σ gᵢ.
+    pub(crate) fn adjoint_sums(&self, sums: [f64; 4], total: f64) -> [f64; 4] {
         let [k, x_k_x, k_y] = self.factors;
         [
             sums[0] - k * total,
@@ -56,9 +72,9 @@ impl Pedestal {
     }
 }
 
-/// Σ gᵢ, in eight interleaved partial sums, so that the loop vectorises: an in-order sum does not on
-/// x86-64.
-fn sum(g: &[f64]) -> f64 {
+/// Σ gᵢ, in eight interleaved partial sums, so that the loop vectorises: an in-order sum does not
+/// on x86-64.
+pub(crate) fn sum(g: &[f64]) -> f64 {
     let blocks = g.chunks_exact(8);
     let rest = blocks.remainder();
     let mut lanes = [0.0; 8];
@@ -119,7 +135,7 @@ mod tests {
             let cutoff = 3.0;
             for tier in TIERS {
                 let pedestal = Pedestal::new(&p, cutoff, tier);
-                let sums = pedestal.adjoint_sums(adjoint_sums(&grid, &g, &p, tier), &g);
+                let sums = pedestal.adjoint_sums(adjoint_sums(&grid, &g, &p, tier), sum(&g));
                 let c = Coefficients::with(0.7, 1.9, -1.3, 0.4, p.y);
                 let (mut out, mut row) = (vec![0.0; grid.len()], vec![0.0; grid.len()]);
                 add_values_and_derivatives(&grid, &p, &[c], tier, &mut out, &mut [&mut row], ());
@@ -155,6 +171,8 @@ mod tests {
             inv_width: 500.0,
             amplitude: 2.0,
             y: 30.0,
+            points: crate::profile::Points::Window,
+            pedestal: None,
         };
         let grid: Vec<f64> = (0..50).map(|i| 990.0 + 0.4 * i as f64).collect();
         let mut plain = vec![0.0; grid.len()];

@@ -143,6 +143,55 @@ def test_cull_below_and_len():
     assert len(LineByLine(lines(), cull_below=1e-21)) == 2
 
 
+def random_lines(n=300):
+    rng = np.random.default_rng(3)
+    return LineList.from_arrays(
+        molecule=[2] * n,
+        isotopologue=[1] * n,
+        nu=rng.uniform(980.0, 1060.0, n),
+        s_ref=10 ** rng.uniform(-26.0, -20.0, n),
+        e_lower=rng.uniform(0.0, 2000.0, n),
+        gamma_air=rng.uniform(0.05, 0.1, n),
+        gamma_self=rng.uniform(0.06, 0.12, n),
+        n_air=rng.uniform(0.5, 0.8, n),
+        delta_air=rng.uniform(-0.005, 0.005, n),
+    )
+
+
+@pytest.mark.parametrize(
+    ("tier", "rtol", "rtol_derivatives"), [("fast", 1e-6, 1e-5), ("accurate", 1e-13, 1e-12)]
+)
+def test_interpolated_wings_are_within_the_bounds_of_the_tier(tier, rtol, rtol_derivatives):
+    nu = np.linspace(1000.0, 1040.0, 20_001)
+    kw = dict(wavenumber=nu, temperature=[210.0, 290.0], pressure=[50.0, 9e4], vmr=0.01)
+    exact = cross_section(
+        random_lines(), tier="accurate", interpolate_wings=False, derivatives=STATES, **kw
+    )
+    default = LineByLine(random_lines(), tier=tier)
+    on = LineByLine(random_lines(), tier=tier, interpolate_wings=True)
+    result = default.cross_section(derivatives=STATES, **kw)
+    np.testing.assert_array_equal(result.values, on.cross_section(**kw).values)
+    assert np.any(result.values != exact.values)
+    np.testing.assert_allclose(result.values, exact.values, rtol=rtol, atol=0)
+    for name in STATES:
+        # The derivatives change sign: an error is relative to the largest near it.
+        size = np.abs(exact.d(name)).reshape(2, -1)[:, :20_000].reshape(2, 100, -1).max(-1)
+        error = np.abs(result.d(name) - exact.d(name))[:, :20_000].reshape(2, 100, -1).max(-1)
+        assert np.all(error <= rtol_derivatives * size), name
+    # The adjoint is the transpose of these derivatives.
+    g = np.cos(np.arange(result.values.size)).reshape(result.values.shape) / result.values.max()
+    gradient = default.vjp(g, **kw)
+    for name in STATES:
+        terms = g * result.d(name)
+        error = np.abs(getattr(gradient, name) - terms.sum(-1))
+        assert np.all(error <= 1e-12 * np.abs(terms).sum(-1)), name
+
+
+def test_interpolate_wings_is_a_bool():
+    with pytest.raises(TypeError, match="interpolate_wings must be a bool"):
+        LineByLine(lines(), interpolate_wings=1)
+
+
 def test_errors_map_to_the_exception_classes():
     kw = dict(wavenumber=GRID, temperature=296.0, pressure=1e5, vmr=0.0)
     with pytest.raises(absrbrs.InvalidInputError, match="tier"):

@@ -69,8 +69,8 @@
       "generator": "weideman",
       "precision_bits": 256,
       "python_flint": "0.9.0",
-      "records": 2,
-      "sha256": "125fcda3bedfb7fa50204ef7ab65c1819b78589ea6f2e3df9dfa60fce2110317"
+      "records": 1,
+      "sha256": "d93a7851f98d8ffe4837d43fc7cc217c8a3c7c2824f6e3fab3f402570eaf03ff"
     }
   },
   "format_version": 2
