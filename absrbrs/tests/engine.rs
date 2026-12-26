@@ -68,14 +68,8 @@ fn options_default_and_builders() {
         (o.tier, o.cutoff, o.cull_below),
         (Tier::Accurate, 10.0, Some(1e-25))
     );
-    assert_eq!(
-        Condition::new(250.0, 1e4, 0.1),
-        Condition {
-            temperature: 250.0,
-            pressure: 1e4,
-            vmr: 0.1
-        }
-    );
+    let c = Condition::new(250.0, 1e4, 0.1);
+    assert_eq!((c.temperature, c.pressure, c.vmr), (250.0, 1e4, 0.1));
 }
 
 #[test]
