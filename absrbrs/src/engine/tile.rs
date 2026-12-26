@@ -659,7 +659,7 @@ impl Radiation {
     }
 
     /// [`multiply`](Self::multiply) in runs of [`RUN`] points from the first of `grid` on, each
-    /// with one `tanh` ([`RadiationRun`]) where its points are near enough. The results depend on
+    /// with one `tanh` ([`run`](Self::run)) where its points are near enough. The results depend on
     /// where the runs start.
     pub(super) fn multiply_in_runs<const N: usize>(
         &self,
