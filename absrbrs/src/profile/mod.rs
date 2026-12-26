@@ -19,13 +19,17 @@ mod mixing;
 mod pedestal;
 mod series;
 
+use std::hint::black_box;
 use std::marker::PhantomData;
 use std::ops::Range;
 
+use crate::cpu::{Cpu, cpu_fn};
 #[cfg(test)]
 use crate::faddeeva;
 use crate::faddeeva::accurate::Accurate;
-use crate::faddeeva::composite::{self, Composite, LANES, Region, fma, with_rational};
+use crate::faddeeva::composite::{
+    self, Composite, LANES, Region, form_values, form_w, with_form, with_rational,
+};
 use crate::faddeeva::fast::Fast;
 use crate::faddeeva::rational::{Parts, Rational, scales};
 use crate::faddeeva::{FRAC_1_SQRT_PI, Kernel, Tier};
@@ -145,8 +149,8 @@ impl LineProfile {
     /// with ν₀ ≥ 2W, and correctly rounded otherwise; the compiler hoists −shift/σ_D out of the
     /// loops). Non-decreasing in ν, as the region ranges need.
     #[inline(always)]
-    pub(crate) fn x_fast(&self, nu: f64) -> f64 {
-        fma(
+    pub(crate) fn x_fast<C: Cpu>(&self, nu: f64) -> f64 {
+        C::fma(
             nu - self.nu0,
             self.inv_width,
             -(self.shift * self.inv_width),
@@ -157,8 +161,8 @@ impl LineProfile {
     #[cfg(test)]
     pub(crate) fn x_of(&self, nu: f64, tier: Tier) -> f64 {
         match tier {
-            Tier::Fast => self.x_on::<Fast>(nu),
-            Tier::Accurate => self.x_on::<Accurate>(nu),
+            Tier::Fast => fast_x(self, nu),
+            Tier::Accurate => self.x(nu),
         }
     }
 
@@ -166,24 +170,45 @@ impl LineProfile {
     #[inline(always)]
     pub(crate) fn x_on<T: Composite>(&self, nu: f64) -> f64 {
         match T::TIER {
-            Tier::Fast => self.x_fast(nu),
+            Tier::Fast => self.x_fast::<T::Cpu>(nu),
             Tier::Accurate => self.x(nu),
         }
     }
+
+    /// x at each point of `grid` (at most [`LANES`]), and the last one again after them.
+    #[inline(always)]
+    fn lanes<T: Composite>(&self, grid: &[f64]) -> [f64; LANES] {
+        let mut x = [0.0; LANES];
+        if let Ok(grid) = <&[f64; LANES]>::try_from(grid) {
+            for i in 0..LANES {
+                x[i] = self.x_on::<T>(grid[i]);
+            }
+            return x;
+        }
+        if let Some(last) = grid.last() {
+            x = [self.x_on::<T>(*last); LANES];
+        }
+        for (x, nu) in x.iter_mut().zip(grid) {
+            *x = self.x_on::<T>(*nu);
+        }
+        x
+    }
 }
 
-/// The ranges of `grid` (a line's window, in order) over which the region of `T`'s composite does
-/// not change, with `f(region, range)` called for each, in grid order ([`region_ranges`]). All of
-/// it is one range where the points are in the line's wings ([`LineProfile::in_wings`]) or near its
-/// centre ([`LineProfile::near`]).
+cpu_fn! {
+    /// [`LineProfile::x_fast`], for the tests.
+    #[cfg(test)]
+    fn fast_x<C>(p: &LineProfile, nu: f64) -> f64 {
+        p.x_fast::<C>(nu)
+    }
+}
+
+/// The one region of all of `grid` (a line's window, in order) in `T`'s composite, where the points
+/// are known to be in the line's wings ([`LineProfile::in_wings`]) or near its centre
+/// ([`LineProfile::near`]).
 #[inline(always)]
-fn for_ranges<T: Composite>(
-    grid: &[f64],
-    p: &LineProfile,
-    y: f64,
-    mut f: impl FnMut(Region, Range<usize>),
-) {
-    let one = match (p.points, grid) {
+fn one_region<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Option<Region> {
+    match (p.points, grid) {
         (Points::Wings(x), _) => {
             Some(composite::band::<T>(x, y)).filter(|band| composite::has_band::<T>(*band))
         }
@@ -192,22 +217,66 @@ fn for_ranges<T: Composite>(
             composite::one_form::<T>(farthest, y)
         }
         _ => None,
-    };
-    if let Some(region) = one {
-        f(region, 0..grid.len());
-        return;
     }
-    let ranges = region_ranges::<T>(grid, p, y);
-    for &(region, start, end) in &ranges.items[..ranges.len] {
-        f(region, start..end);
+}
+
+/// The ranges of `grid` (a line's window, in order) over which the region of `T`'s composite does
+/// not change, in grid order: one range ([`one_region`]), or those of [`region_ranges`].
+#[inline(always)]
+fn ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
+    match one_region::<T>(grid, p, y) {
+        Some(region) => {
+            let mut ranges = Ranges::new();
+            ranges.push(region, grid.len());
+            ranges
+        }
+        None => region_ranges_on::<T>(grid, p, y),
     }
 }
 
 /// The region ranges of a window: at most 6 on each side of the line centre (one per region the
 /// side crosses; `composite::x_edges` has at most 5 edges).
 struct Ranges {
-    items: [(Region, usize, usize); 12],
+    regions: [Region; 12],
+    /// Where each range ends: the next one starts there.
+    ends: [usize; 12],
     len: usize,
+}
+
+impl Ranges {
+    #[inline(always)]
+    fn new() -> Ranges {
+        Ranges {
+            regions: [Region::Core; 12],
+            ends: [0; 12],
+            len: 0,
+        }
+    }
+
+    /// Adds the range from the end of the last one to `end`.
+    #[inline(always)]
+    fn push(&mut self, region: Region, end: usize) {
+        self.regions[self.len] = region;
+        self.ends[self.len] = end;
+        self.len += 1;
+    }
+
+    /// The range `i` < `len` for a line at y: its region, its points, and y. The y is one that the
+    /// compiler does not know to be the same for each range. It would compute what every form needs
+    /// of it before a loop over the ranges, and most windows have few regions.
+    #[inline(always)]
+    fn get(&self, i: usize, y: f64) -> (Region, Range<usize>, f64) {
+        let start = if i > 0 { self.ends[i - 1] } else { 0 };
+        (self.regions[i], start..self.ends[i], black_box(y))
+    }
+}
+
+cpu_fn! {
+    /// [`region_ranges`], out of line, so that the profile loops around its one call site are
+    /// compiled on their own.
+    fn region_ranges_on<C>[T: Composite][T](grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
+        region_ranges::<T::With<C>>(grid, p, y)
+    }
 }
 
 /// The region ranges of `grid` (a line's window, in order) for the line `p` at y. The region
@@ -225,14 +294,9 @@ struct Ranges {
 /// 1/σ_D, fused or not). `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at
 /// every edge, and `tests::galloping_ranges_equal_the_binary_search` checks the ranges against a
 /// binary search.
-///
-/// Out of line, so that the profile loops around its one call site are compiled on their own.
-#[inline(never)]
+#[inline(always)]
 fn region_ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
-    let mut ranges = Ranges {
-        items: [(Region::Core, 0, 0); 12],
-        len: 0,
-    };
+    let mut ranges = Ranges::new();
     let n = grid.len();
     if n == 0 {
         return ranges;
@@ -275,8 +339,7 @@ fn region_ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges 
             }),
             None => centre,
         };
-        ranges.items[ranges.len] = (region, i, end);
-        ranges.len += 1;
+        ranges.push(region, end);
         i = end;
     }
     // From the centre on, |x| rises: a range ends where |x| reaches the smallest edge > |xᵢ|.
@@ -289,8 +352,7 @@ fn region_ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges 
             }),
             None => n,
         };
-        ranges.items[ranges.len] = (region, i, end);
-        ranges.len += 1;
+        ranges.push(region, end);
         i = end;
     }
     ranges
@@ -374,10 +436,10 @@ impl LineProfile {
     /// (`Rational::with_factor`) and the addition fused with the last multiplication. Every
     /// path builds the point's parts from the form with that factor, so σ agrees bitwise.
     #[inline(always)]
-    fn add_value_at(&self, point: &Point, acc: f64) -> f64 {
+    fn add_value_at<C: Cpu>(&self, point: &Point, acc: f64) -> f64 {
         match point {
             Point::Triplet(k) => self.add_k(k.k, acc),
-            Point::Rational(parts) => fma(parts.sa, parts.inv, acc),
+            Point::Rational(parts) => C::fma(parts.sa, parts.inv, acc),
         }
     }
 }
@@ -386,20 +448,9 @@ impl LineProfile {
 /// range loops compute there.
 #[cfg(test)]
 fn point(p: &LineProfile, x: f64, tier: Tier) -> Point {
-    fn on<T: Composite>(p: &LineProfile, x: f64) -> Point {
-        let y = p.y + 0.0;
-        let region = composite::region::<T>(if x < 0.0 { -x } else { x }, y);
-        with_rational!(
-            T,
-            region,
-            y,
-            |r| Point::Rational(r.with_factor(p.factor()).parts(x)),
-            Point::Triplet(faddeeva::kernel(x, p.y, T::TIER))
-        )
-    }
     match tier {
-        Tier::Fast => on::<Fast>(p, x),
-        Tier::Accurate => on::<Accurate>(p, x),
+        Tier::Fast => point_on::<Fast>(p, x),
+        Tier::Accurate => point_on::<Accurate>(p, x),
     }
 }
 
@@ -407,7 +458,7 @@ fn point(p: &LineProfile, x: f64, tier: Tier) -> Point {
 /// path computes there ([`LineProfile::add_value_at`]). The tests' reference.
 #[cfg(test)]
 pub(crate) fn add_value(p: &LineProfile, nu: f64, tier: Tier, acc: f64) -> f64 {
-    p.add_value_at(&point(p, p.x_of(nu, tier), tier), acc)
+    point_value(p, &point(p, p.x_of(nu, tier), tier), acc)
 }
 
 /// `acc` plus this line's term of the state derivative with coefficients `c` at the grid point
@@ -421,7 +472,7 @@ pub(crate) fn add_derivative(
     acc: f64,
 ) -> f64 {
     let x = p.x_of(nu, tier);
-    c.add_term_at(x, &point(p, x, tier), acc)
+    point_derivative(c, x, &point(p, x, tier), acc)
 }
 
 /// This line's term of a line parameter's derivative with coefficients `c` at the grid point
@@ -429,11 +480,47 @@ pub(crate) fn add_derivative(
 #[cfg(test)]
 pub(crate) fn derivative_term(p: &LineProfile, c: &Coefficients, nu: f64, tier: Tier) -> f64 {
     let x = p.x_of(nu, tier);
-    c.term_at(x, &point(p, x, tier))
+    point_term(c, x, &point(p, x, tier))
+}
+
+cpu_fn! {
+    #[cfg(test)]
+    fn point_on<C>[T: Composite][T](p: &LineProfile, x: f64) -> Point {
+        let y = p.y + 0.0;
+        let region = composite::region::<T>(if x < 0.0 { -x } else { x }, y);
+        with_rational!(
+            T::With<C>,
+            region,
+            y,
+            |r| Point::Rational(r.with_factor(p.factor()).parts::<C>(x)),
+            Point::Triplet(faddeeva::kernel(x, p.y, T::TIER))
+        )
+    }
+}
+
+cpu_fn! {
+    #[cfg(test)]
+    fn point_value<C>(p: &LineProfile, point: &Point, acc: f64) -> f64 {
+        p.add_value_at::<C>(point, acc)
+    }
+}
+
+cpu_fn! {
+    #[cfg(test)]
+    fn point_derivative<C>(c: &Coefficients, x: f64, point: &Point, acc: f64) -> f64 {
+        c.add_term_at::<C>(x, point, acc)
+    }
+}
+
+cpu_fn! {
+    #[cfg(test)]
+    fn point_term<C>(c: &Coefficients, x: f64, point: &Point) -> f64 {
+        c.term_at::<C>(x, point)
+    }
 }
 
 /// Adds A·K(xᵢ, y) to `out[i]` for each grid point `grid[i]` (the two slices have the same
-/// length: the line's window within a tile), in one loop per region range ([`for_ranges`]). σ is
+/// length: the line's window within a tile), in one loop per region range ([`Ranges`]). σ is
 /// bitwise that of [`add_values_and_derivatives`], by construction: in the rational regions
 /// each point is [`LineProfile::add_value_at`] (the loop still vectorises, its per-line factor
 /// hoisted), elsewhere `LineProfile::add_k` with the value-only kernel, which is bitwise the
@@ -445,29 +532,80 @@ pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f
     }
 }
 
-/// [`add_values`] on the tier of `T`. Never inlined, so that each tier's loops are compiled in a
-/// function of their own: with both tiers' in one, the Fast tier's CO₂ values took about 3% longer
-/// on the baseline x86-64 target.
-#[inline(never)]
-fn add_values_on<T: Composite>(grid: &[f64], p: &LineProfile, out: &mut [f64]) {
-    let y = p.y + 0.0;
-    for_ranges::<T>(grid, p, y, |region, range| {
-        let (grid, out) = (&grid[range.clone()], &mut out[range]);
-        with_rational!(
-            T,
-            region,
-            y,
-            |r| rational_values(&r.with_factor(p.factor()), p, grid, out, PhantomData::<T>),
-            {
-                let x = |nu| p.x_on::<T>(nu);
-                composite::values_in_region::<T>(region, y, grid, x, |start, k| {
-                    for (o, k) in out[start..].iter_mut().zip(k) {
-                        *o = p.add_k(*k, *o);
+cpu_fn! {
+    /// [`add_values`] on the tier of `T`.
+    fn add_values_on<C>[T: Composite][T](grid: &[f64], p: &LineProfile, out: &mut [f64]) {
+        let y = p.y + 0.0;
+        if let Some(region) = one_region::<T::With<C>>(grid, p, y) {
+            add_values_in_region::<T>(region, y, grid, p, out);
+            return;
+        }
+        let ranges = region_ranges_on::<T>(grid, p, y);
+        for i in 0..ranges.len {
+            let (region, range, y) = ranges.get(i, y);
+            add_values_in_region::<T>(region, y, &grid[range.clone()], p, &mut out[range]);
+        }
+    }
+}
+
+cpu_fn! {
+    /// [`add_values`] on the tier of `T`, for points that are all in `region` at y. A function by
+    /// itself, and so are those of the other tier and of the search for the regions: the loops are
+    /// slower when compiled together with either.
+    fn add_values_in_region<C>[T: Composite][T](
+        region: Region,
+        y: f64,
+        grid: &[f64],
+        p: &LineProfile,
+        out: &mut [f64],
+    ) {
+        add_values_in_region_with::<T::With<C>>(region, y, grid, p, out);
+    }
+}
+
+/// [`add_values_in_region`] for the composite `T`.
+#[inline(always)]
+fn add_values_in_region_with<T: Composite>(
+    region: Region,
+    y: f64,
+    grid: &[f64],
+    p: &LineProfile,
+    out: &mut [f64],
+) {
+    with_rational!(
+        T,
+        region,
+        y,
+        |r| rational_values(&r.with_factor(p.factor()), p, grid, out, PhantomData::<T>),
+        with_form!(T, region, y, |form| {
+            let n = grid.len();
+            let mut i = 0;
+            while i < n {
+                // The last block starts early enough to be a whole one, if there are enough points:
+                // it evaluates some of them again, which is faster than to fill up a part of one.
+                let start = if n < LANES { 0 } else { i.min(n - LANES) };
+                let end = n.min(start + LANES);
+                let k = form_values::<_, T::Cpu>(&form, &p.lanes::<T>(&grid[start..end]));
+                // `black_box` keeps K in memory. Without it LLVM unrolls both loops and has no use
+                // for the array, and on aarch64 it then computes the eight K one by one. The copy
+                // is one that the compiler knows `out` not to overlap.
+                let k = *black_box(&k);
+                match <&mut [f64; LANES]>::try_from(&mut out[i..end]) {
+                    Ok(out) => {
+                        for i in 0..LANES {
+                            out[i] = p.add_k(k[i], out[i]);
+                        }
                     }
-                });
+                    Err(_) => {
+                        for (o, k) in out[i..end].iter_mut().zip(&k[i - start..]) {
+                            *o = p.add_k(*k, *o);
+                        }
+                    }
+                }
+                i = end;
             }
-        )
-    });
+        })
+    );
 }
 
 /// The coefficients of one line's derivative with respect to one direction θ (spec §6.4; the
@@ -542,16 +680,16 @@ impl Coefficients {
     /// does not depend on the other directions of the call. The state rows (every path) use
     /// this.
     #[inline(always)]
-    pub(crate) fn add_term_at(&self, x: f64, point: &Point, acc: f64) -> f64 {
+    pub(crate) fn add_term_at<C: Cpu>(&self, x: f64, point: &Point, acc: f64) -> f64 {
         match point {
             Point::Triplet(k) => acc + self.term(x, *k),
             Point::Rational(p) => {
                 let [fa, fb, fc, fd] = self.folded;
-                let tail = fma(fb, p.xn, fma(fd, p.ny, acc));
+                let tail = C::fma(fb, p.xn, C::fma(fd, p.ny, acc));
                 if self.lean {
                     tail
                 } else {
-                    fma(fa, p.k, fma(fc, p.xxn, tail))
+                    C::fma(fa, p.k, C::fma(fc, p.xxn, tail))
                 }
             }
         }
@@ -562,12 +700,13 @@ impl Coefficients {
     /// The line parameters (every path) add this term to their sums, so that the sum over the
     /// lines of an offset is the sum of the single lines' terms.
     #[inline(always)]
-    pub(crate) fn term_at(&self, x: f64, point: &Point) -> f64 {
+    pub(crate) fn term_at<C: Cpu>(&self, x: f64, point: &Point) -> f64 {
         match point {
             Point::Triplet(k) => self.term(x, *k),
             Point::Rational(p) => {
                 let [fa, fb, fc, fd] = self.folded;
-                fma(fa, p.k, fma(fc, p.xxn, fma(fb, p.xn, fd * p.ny)))
+                let tail = C::fma(fb, p.xn, fd * p.ny);
+                C::fma(fa, p.k, C::fma(fc, p.xxn, tail))
             }
         }
     }
@@ -601,14 +740,27 @@ pub(crate) fn adjoint_sums(grid: &[f64], g: &[f64], p: &LineProfile, tier: Tier)
     }
 }
 
-/// [`adjoint_sums`] on the tier of `T`; a function of its own, as for [`add_values_on`].
-#[inline(never)]
-fn adjoint_sums_on<T: Composite>(grid: &[f64], g: &[f64], p: &LineProfile) -> [f64; 4] {
+cpu_fn! {
+    /// [`adjoint_sums`] on the tier of `T`; a function of its own, as for [`add_values_on`].
+    fn adjoint_sums_on<C>[T: Composite][T](
+        grid: &[f64],
+        g: &[f64],
+        p: &LineProfile,
+    ) -> [f64; 4] {
+        adjoint_sums_with::<T::With<C>>(grid, g, p)
+    }
+}
+
+/// [`adjoint_sums`] for the composite `T`.
+#[inline(always)]
+fn adjoint_sums_with<T: Composite>(grid: &[f64], g: &[f64], p: &LineProfile) -> [f64; 4] {
     let mut sums = [0.0; 4];
     let y = p.y + 0.0;
     let (cy, c2y) = scales(y);
     let mut terms: AdjointTerms = [[0.0; BLOCK]; 4];
-    for_ranges::<T>(grid, p, y, |region, range| {
+    let ranges = ranges::<T>(grid, p, y);
+    for i in 0..ranges.len {
+        let (region, range, y) = ranges.get(i, y);
         let (grid, g) = (&grid[range.clone()], &g[range]);
         with_rational!(
             T,
@@ -618,19 +770,19 @@ fn adjoint_sums_on<T: Composite>(grid: &[f64], g: &[f64], p: &LineProfile) -> [f
                 let s = rational_adjoint(&r, p, grid, g, &mut terms, PhantomData::<T>);
                 let factors = [cy, c2y, c2y, FRAC_1_SQRT_PI];
                 for j in 0..4 {
-                    sums[j] = fma(factors[j], s[j], sums[j]);
+                    sums[j] = T::Cpu::fma(factors[j], s[j], sums[j]);
                 }
             },
-            {
-                let x = |nu| p.x_on::<T>(nu);
-                composite::w_in_region::<T, true>(region, y, grid, x, |first, lanes| {
-                    for (i, g) in g[first..].iter().take(LANES).enumerate() {
+            with_form!(T, region, y, |form| {
+                for (grid, g) in grid.chunks(LANES).zip(g.chunks(LANES)) {
+                    let lanes = form_w::<_, T::Cpu, true>(&form, &p.lanes::<T>(grid));
+                    for (i, g) in g.iter().enumerate() {
                         add_triplet(&mut sums, *g, lanes.x[i], lanes.triplet(i));
                     }
-                });
-            }
-        )
-    });
+                }
+            })
+        );
+    }
     sums
 }
 
@@ -660,11 +812,11 @@ pub(crate) trait LineTerms {
     fn part(&mut self, range: &Range<usize>) -> impl LineTerms;
 
     /// Adds the terms at the window's point `i`, at x.
-    fn add_at(&mut self, i: usize, x: f64, point: &Point);
+    fn add_at<C: Cpu>(&mut self, i: usize, x: f64, point: &Point);
 
     /// Adds the terms at the points of `block`, the window's points from `start` on: bitwise
     /// [`add_at`](Self::add_at) at each.
-    fn add_block(&mut self, start: usize, block: &Block);
+    fn add_block<C: Cpu>(&mut self, start: usize, block: &Block);
 }
 
 impl LineTerms for () {
@@ -674,16 +826,16 @@ impl LineTerms for () {
     fn part(&mut self, _: &Range<usize>) -> impl LineTerms {}
 
     #[inline(always)]
-    fn add_at(&mut self, _: usize, _: f64, _: &Point) {}
+    fn add_at<C: Cpu>(&mut self, _: usize, _: f64, _: &Point) {}
 
-    fn add_block(&mut self, _: usize, _: &Block) {}
+    fn add_block<C: Cpu>(&mut self, _: usize, _: &Block) {}
 }
 
 /// Adds this line's σ term to `out[i]` ([`LineProfile::add_value_at`]), and its derivative
 /// terms to `jac[k][i]` for each of the N directions ([`Coefficients::add_term_at`]), at each
 /// grid point `grid[i]` (every slice has the length of `grid`), and the line parameters' terms
 /// (`more`, or nothing). The directions are independent, so the result for one direction does
-/// not depend on N or on `more`. There is one loop per region range ([`for_ranges`]), or in a
+/// not depend on N or on `more`. There is one loop per region range ([`Ranges`]), or in a
 /// rational range one per block and output ([`LineTerms::BLOCKS_FROM`]). Each way, each point's
 /// [`Point`] is bitwise that of `point`, one point at a time.
 pub(crate) fn add_values_and_derivatives<const N: usize, M: LineTerms>(
@@ -705,10 +857,24 @@ pub(crate) fn add_values_and_derivatives<const N: usize, M: LineTerms>(
     }
 }
 
-/// [`add_values_and_derivatives`] on the tier of `T`; a function of its own, as for
-/// [`add_values_on`].
-#[inline(never)]
-fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
+cpu_fn! {
+    /// [`add_values_and_derivatives`] on the tier of `T`; a function of its own, as for
+    /// [`add_values_on`].
+    fn add_values_and_derivatives_on<C>[T: Composite, const N: usize, M: LineTerms][T, N, M](
+        grid: &[f64],
+        p: &LineProfile,
+        coefficients: &[Coefficients; N],
+        out: &mut [f64],
+        jac: &mut [&mut [f64]; N],
+        more: M,
+    ) {
+        add_values_and_derivatives_with::<T::With<C>, N, M>(grid, p, coefficients, out, jac, more);
+    }
+}
+
+/// [`add_values_and_derivatives`] for the composite `T`.
+#[inline(always)]
+fn add_values_and_derivatives_with<T: Composite, const N: usize, M: LineTerms>(
     grid: &[f64],
     p: &LineProfile,
     coefficients: &[Coefficients; N],
@@ -718,7 +884,9 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
 ) {
     let y = p.y + 0.0;
     let mut block = Block::new();
-    for_ranges::<T>(grid, p, y, |region, range| {
+    let ranges = ranges::<T>(grid, p, y);
+    for i in 0..ranges.len {
+        let (region, range, y) = ranges.get(i, y);
         let mut more = more.part(&range);
         // Every slice cut to the range's length n, so that the indexing below needs no check.
         let (grid, out) = (&grid[range.clone()], &mut out[range.clone()]);
@@ -731,37 +899,37 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
             y,
             |r| {
                 let r = r.with_factor(p.factor());
+                let rows = &mut rows;
                 if N >= M::BLOCKS_FROM {
-                    let more = |i, block: &Block| more.add_block(i, block);
                     rational_derivatives_in_blocks(
                         &r,
                         p,
                         coefficients,
                         grid,
                         out,
-                        &mut rows,
+                        rows,
                         more,
                         &mut block,
                         PhantomData::<T>,
                     );
                 } else {
-                    let more = move |i, x, point: &Point| more.add_at(i, x, point);
                     rational_derivatives(
                         &r,
                         p,
                         coefficients,
                         grid,
                         out,
-                        &mut rows,
+                        rows,
                         more,
                         PhantomData::<T>,
                     );
                 }
             },
-            {
-                let x = |nu| p.x_on::<T>(nu);
-                composite::w_in_region::<T, true>(region, y, grid, x, |first, lanes| {
-                    let n = (n - first).min(LANES);
+            with_form!(T, region, y, |form| {
+                for (b, grid) in grid.chunks(LANES).enumerate() {
+                    let lanes = form_w::<_, T::Cpu, true>(&form, &p.lanes::<T>(grid));
+                    let first = b * LANES;
+                    let n = grid.len();
                     for (o, k) in out[first..first + n].iter_mut().zip(&lanes.w[0]) {
                         *o = p.add_k(*k, *o);
                     }
@@ -772,12 +940,12 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
                     }
                     for i in 0..n {
                         let point = Point::Triplet(lanes.triplet(i));
-                        more.add_at(first + i, lanes.x[i], &point);
+                        more.add_at::<T::Cpu>(first + i, lanes.x[i], &point);
                     }
-                });
-            }
-        )
-    });
+                }
+            })
+        );
+    }
 }
 
 /// The loops of the rational regions (Cf0 to Cf9): the hot loops of both tiers, each a
@@ -809,7 +977,8 @@ fn rational_values<
     _: PhantomData<T>,
 ) {
     for (o, &nu) in out.iter_mut().zip(grid) {
-        *o = p.add_value_at(&Point::Rational(r.parts(p.x_on::<T>(nu))), *o);
+        let point = Point::Rational(r.parts::<T::Cpu>(p.x_on::<T>(nu)));
+        *o = p.add_value_at::<T::Cpu>(&point, *o);
     }
 }
 
@@ -869,7 +1038,7 @@ fn rational_sums<
 ) -> [f64; 4] {
     let mut s = [0.0; 4];
     for (&gi, &nu) in g.iter().zip(grid) {
-        let q = r.parts(p.x_on::<T>(nu));
+        let q = r.parts::<T::Cpu>(p.x_on::<T>(nu));
         s[0] += gi * q.k;
         s[1] += gi * q.xn;
         s[2] += gi * q.xxn;
@@ -933,7 +1102,7 @@ fn rational_terms<
     let (grid, g) = (&grid[..n], &g[..n]);
     let [t0, t1, t2, t3] = terms;
     for i in 0..n {
-        let q = r.parts(p.x_on::<T>(grid[i]));
+        let q = r.parts::<T::Cpu>(p.x_on::<T>(grid[i]));
         t0[i] = g[i] * q.k;
         t1[i] = g[i] * q.xn;
         t2[i] = g[i] * q.xxn;
@@ -942,7 +1111,7 @@ fn rational_terms<
 }
 
 /// [`add_values_and_derivatives`]' loop: σ into `out`, each direction's term into its row of
-/// `rows`, then `more(i, xᵢ, point)` (every slice has the length of `grid`).
+/// `rows`, then the terms of `more` (every slice has the length of `grid`).
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
@@ -960,7 +1129,7 @@ fn rational_derivatives<
     grid: &[f64],
     out: &mut [f64],
     rows: &mut [&mut [f64]; N],
-    mut more: impl FnMut(usize, f64, &Point),
+    mut more: impl LineTerms,
     _: PhantomData<T>,
 ) {
     // Every slice cut to the length n, so that the indexing below needs no check. The line's
@@ -973,18 +1142,18 @@ fn rational_derivatives<
     let (p, coefficients) = (*p, *coefficients);
     for i in 0..n {
         let x = p.x_on::<T>(grid[i]);
-        let point = Point::Rational(r.parts(x));
-        out[i] = p.add_value_at(&point, out[i]);
+        let point = Point::Rational(r.parts::<T::Cpu>(x));
+        out[i] = p.add_value_at::<T::Cpu>(&point, out[i]);
         for (row, c) in rows.iter_mut().zip(&coefficients) {
-            row[i] = c.add_term_at(x, &point, row[i]);
+            row[i] = c.add_term_at::<T::Cpu>(x, &point, row[i]);
         }
-        more(i, x, &point);
+        more.add_at::<T::Cpu>(i, x, &point);
     }
 }
 
 /// [`rational_derivatives`] in blocks of points, with a loop per output: each block's points
 /// into `block` (overwritten), then σ, each direction's row and the line parameters' terms from
-/// it (`more(i, block)` for the block that starts at point i).
+/// it (`more`).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn rational_derivatives_in_blocks<
@@ -1001,18 +1170,18 @@ fn rational_derivatives_in_blocks<
     grid: &[f64],
     out: &mut [f64],
     rows: &mut [&mut [f64]; N],
-    mut more: impl FnMut(usize, &Block),
+    mut more: impl LineTerms,
     block: &mut Block,
     _: PhantomData<T>,
 ) {
     for (b, grid) in grid.chunks(BLOCK).enumerate() {
         let points = b * BLOCK..b * BLOCK + grid.len();
         rational_block(r, p, grid, block, PhantomData::<T>);
-        block.add_values(p, &mut out[points.clone()]);
+        block.add_values::<T::Cpu>(p, &mut out[points.clone()]);
         for (row, c) in rows.iter_mut().zip(coefficients) {
-            block.add_row(c, &mut row[points.clone()]);
+            block.add_row::<T::Cpu>(c, &mut row[points.clone()]);
         }
-        more(points.start, block);
+        more.add_block::<T::Cpu>(points.start, block);
     }
 }
 
@@ -1079,25 +1248,25 @@ impl Block {
 
     /// Adds the line's terms of σ ([`LineProfile::add_value_at`]).
     #[inline(always)]
-    fn add_values(&self, p: &LineProfile, out: &mut [f64]) {
+    fn add_values<C: Cpu>(&self, p: &LineProfile, out: &mut [f64]) {
         let p = *p;
-        self.block_update(out, move |_, point, acc| p.add_value_at(point, acc));
+        self.block_update(out, move |_, point, acc| p.add_value_at::<C>(point, acc));
     }
 
     /// Adds the line's terms of a state direction ([`Coefficients::add_term_at`]).
     #[inline(always)]
-    fn add_row(&self, c: &Coefficients, row: &mut [f64]) {
+    fn add_row<C: Cpu>(&self, c: &Coefficients, row: &mut [f64]) {
         let c = *c;
-        self.block_update(row, move |x, point, acc| c.add_term_at(x, point, acc));
+        self.block_update(row, move |x, point, acc| c.add_term_at::<C>(x, point, acc));
     }
 
     /// Adds the line's terms of a line parameter ([`Coefficients::term_at`]) to the block's
     /// points in `values`, which starts at the block's first point.
     #[inline(always)]
-    pub(crate) fn add_terms(&self, c: &Coefficients, values: &mut [f64]) {
+    pub(crate) fn add_terms<C: Cpu>(&self, c: &Coefficients, values: &mut [f64]) {
         let c = *c;
         self.block_update(&mut values[..self.len], move |x, point, acc| {
-            acc + c.term_at(x, point)
+            acc + c.term_at::<C>(x, point)
         });
     }
 }
@@ -1125,7 +1294,7 @@ fn rational_block<
     #[allow(clippy::needless_range_loop)]
     for i in 0..n {
         let x = p.x_on::<T>(grid[i]);
-        let q = r.parts(x);
+        let q = r.parts::<T::Cpu>(x);
         block.x[i] = x;
         block.inv[i] = q.inv;
         block.k[i] = q.k;
@@ -1139,6 +1308,7 @@ fn rational_block<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Target;
     use proptest::prelude::*;
 
     /// A line at 1000 cm⁻¹ with σ_D = 10^`width` cm⁻¹, y = 0 or 10^`y`, a small shift, and a
@@ -1184,15 +1354,15 @@ mod tests {
             }
         }
 
-        fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+        fn add_at<C: Cpu>(&mut self, i: usize, x: f64, point: &Point) {
             for (values, c) in self.values.iter_mut().zip(self.terms) {
-                values[i] += c.term_at(x, point);
+                values[i] += c.term_at::<C>(x, point);
             }
         }
 
-        fn add_block(&mut self, start: usize, block: &Block) {
+        fn add_block<C: Cpu>(&mut self, start: usize, block: &Block) {
             for (values, c) in self.values.iter_mut().zip(self.terms) {
-                block.add_terms(c, &mut values[start..]);
+                block.add_terms::<C>(c, &mut values[start..]);
             }
         }
     }
@@ -1390,6 +1560,14 @@ mod tests {
         out
     }
 
+    /// The regions of `ranges`, and the first and the last (not included) of the points of each.
+    fn all(ranges: &Ranges) -> Vec<(Region, usize, usize)> {
+        let range = |i| ranges.get(i, 0.0);
+        let all = (0..ranges.len).map(range);
+        all.map(|(region, points, _)| (region, points.start, points.end))
+            .collect()
+    }
+
     /// A window of `n` points from `lo` to `hi` (σ_D units about the centre), spaced uniformly,
     /// geometrically from the centre outwards, or in clusters.
     fn window(kind: u8, n: usize, lo: f64, hi: f64) -> Vec<f64> {
@@ -1450,10 +1628,10 @@ mod tests {
             let y = p.y + 0.0;
             let ranges = region_ranges::<Fast>(&grid, &p, y);
             let expected = ranges_by_bisection::<Fast>(&grid, &p, y);
-            prop_assert_eq!(ranges.items[..ranges.len].to_vec(), expected);
+            prop_assert_eq!(all(&ranges), expected);
             let ranges = region_ranges::<Accurate>(&grid, &p, y);
             let expected = ranges_by_bisection::<Accurate>(&grid, &p, y);
-            prop_assert_eq!(ranges.items[..ranges.len].to_vec(), expected);
+            prop_assert_eq!(all(&ranges), expected);
         }
     }
 
@@ -1484,21 +1662,18 @@ mod tests {
         let nearly = Coefficients::with(0.0, -1.7, 1e-300, 2.2, y);
         assert!(lean.lean && !nearly.lean);
         assert!(!Coefficients::with(1e-300, -1.7, 0.0, 2.2, y).lean);
-        let r = faddeeva::rational_coefficients::DEPTH_1.at(y);
+        let r = faddeeva::rational_coefficients::DEPTH_1.at::<Target>(y);
         for x in [-300.0, -51.0, 60.0, 900.0, 1700.0] {
-            let point = Point::Rational(r.parts(x));
+            let point = Point::Rational(r.parts::<Target>(x));
             let Point::Rational(parts) = point else {
                 unreachable!()
             };
             let [fa, fb, fc, fd] = lean.folded;
             for acc in [0.0, 1.0, -3e-3] {
-                let full = fma(
-                    fa,
-                    parts.k,
-                    fma(fc, parts.xxn, fma(fb, parts.xn, fma(fd, parts.ny, acc))),
-                );
+                let tail = Target::fma(fb, parts.xn, Target::fma(fd, parts.ny, acc));
+                let full = Target::fma(fa, parts.k, Target::fma(fc, parts.xxn, tail));
                 assert_eq!(
-                    lean.add_term_at(x, &point, acc),
+                    lean.add_term_at::<Target>(x, &point, acc),
                     full,
                     "x = {x}, acc = {acc}"
                 );

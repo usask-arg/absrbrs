@@ -24,9 +24,10 @@
 
 use std::marker::PhantomData;
 
-use super::{BLOCK, Coefficients, LineProfile, for_ranges};
+use super::{BLOCK, Coefficients, LineProfile, ranges};
+use crate::cpu::{Cpu, cpu_fn};
 use crate::faddeeva::accurate::Accurate;
-use crate::faddeeva::composite::{self, Composite, LANES, fma, with_rational};
+use crate::faddeeva::composite::{Composite, LANES, form_w, with_form, with_rational};
 use crate::faddeeva::fast::Fast;
 use crate::faddeeva::rational::Rational;
 use crate::faddeeva::{Complex64, Tier};
@@ -202,29 +203,34 @@ impl WBlock {
     /// Adds A·(r K + m L), tapered if the line is, to the block's points in `out`, which starts at
     /// the block's first point. The block must not be tapered yet ([`taper`](Self::taper)).
     #[inline(always)]
-    fn add_values(&self, p: &MixedProfile, out: &mut [f64]) {
+    fn add_values<C: Cpu>(&self, p: &MixedProfile, out: &mut [f64]) {
         match p.taper {
-            None => self.mixed_values::<0>(p.amplitudes, 0.0, out),
-            Some(Taper::Linear(scale)) => self.mixed_values::<1>(p.amplitudes, scale, out),
-            Some(Taper::Squared(scale)) => self.mixed_values::<2>(p.amplitudes, scale, out),
+            None => self.mixed_values::<C, 0>(p.amplitudes, 0.0, out),
+            Some(Taper::Linear(scale)) => self.mixed_values::<C, 1>(p.amplitudes, scale, out),
+            Some(Taper::Squared(scale)) => self.mixed_values::<C, 2>(p.amplitudes, scale, out),
         }
     }
 
     /// [`add_values`](Self::add_values) with T = (1 − u²)^`POWER` (0, 1 or 2) and u² = `scale`·x².
     #[cfg_attr(absrbrs_check_vectorised, inline(never))]
     #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-    fn mixed_values<const POWER: u8>(&self, [ar, am]: [f64; 2], scale: f64, out: &mut [f64]) {
+    fn mixed_values<C: Cpu, const POWER: u8>(
+        &self,
+        [ar, am]: [f64; 2],
+        scale: f64,
+        out: &mut [f64],
+    ) {
         // One bound for the slice and the arrays, so that the indexing below needs no check.
         let n = self.len.min(BLOCK);
         let out = &mut out[..n];
         #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             out[i] = if POWER == 0 {
-                fma(ar, self.k[i], fma(am, self.l[i], out[i]))
+                C::fma(ar, self.k[i], C::fma(am, self.l[i], out[i]))
             } else {
                 let rest = 1.0 - scale * self.x[i] * self.x[i];
                 let taper = if POWER == 1 { rest } else { rest * rest };
-                fma(taper, fma(ar, self.k[i], am * self.l[i]), out[i])
+                C::fma(taper, C::fma(ar, self.k[i], am * self.l[i]), out[i])
             };
         }
     }
@@ -232,31 +238,35 @@ impl WBlock {
     /// Adds the line's terms of a derivative to the block's points in `values`, which starts at
     /// the block's first point. A state row and a line parameter get the same terms, so that
     /// the sum over the lines of an offset is the sum of the single lines' terms.
-    #[inline(always)]
     pub(crate) fn add_terms(&self, c: &MixedCoefficients, values: &mut [f64]) {
+        add_block_terms(self, c, values);
+    }
+
+    #[inline(always)]
+    fn add_terms_with<C: Cpu>(&self, c: &MixedCoefficients, values: &mut [f64]) {
         if self.tapered {
-            self.mixed_terms::<true>(c, values);
+            self.mixed_terms::<C, true>(c, values);
         } else {
-            self.mixed_terms::<false>(c, values);
+            self.mixed_terms::<C, false>(c, values);
         }
     }
 
     /// [`add_terms`](Self::add_terms) for a block that is `TAPERED` or not.
     #[cfg_attr(absrbrs_check_vectorised, inline(never))]
     #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-    fn mixed_terms<const TAPERED: bool>(&self, c: &MixedCoefficients, values: &mut [f64]) {
+    fn mixed_terms<C: Cpu, const TAPERED: bool>(&self, c: &MixedCoefficients, values: &mut [f64]) {
         let c = *c;
         let n = self.len.min(BLOCK);
         let values = &mut values[..n];
         #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             let x = self.x[i];
-            let mut k_x = fma(c.k_x[1], x, c.k_x[0]) * self.k_x[i];
+            let mut k_x = C::fma(c.k_x[1], x, c.k_x[0]) * self.k_x[i];
             if TAPERED {
-                k_x = fma(c.f, self.f_t_x[i], k_x);
+                k_x = C::fma(c.f, self.f_t_x[i], k_x);
             }
-            let k_y = fma(fma(c.k_y[1], x, c.k_y[0]), self.k_y[i], k_x);
-            values[i] += fma(c.k, self.k[i], fma(c.l, self.l[i], k_y));
+            let k_y = C::fma(C::fma(c.k_y[1], x, c.k_y[0]), self.k_y[i], k_x);
+            values[i] += C::fma(c.k, self.k[i], C::fma(c.l, self.l[i], k_y));
         }
     }
 }
@@ -279,16 +289,29 @@ fn for_blocks<const DERIVATIVE: bool>(
     }
 }
 
-/// [`for_blocks`] on the tier of `T`; a function of its own, as for [`super::add_values_on`].
-#[inline(never)]
-fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
+cpu_fn! {
+    /// [`for_blocks`] on the tier of `T`; a function of its own, as for [`super::add_values_on`].
+    fn for_blocks_on<C>[T: Composite, const DERIVATIVE: bool][T, DERIVATIVE](
+        grid: &[f64],
+        p: &LineProfile,
+        f: &mut dyn FnMut(usize, &mut WBlock),
+    ) {
+        for_blocks_with::<T::With<C>, DERIVATIVE>(grid, p, f);
+    }
+}
+
+/// [`for_blocks`] for the composite `T`.
+#[inline(always)]
+fn for_blocks_with<T: Composite, const DERIVATIVE: bool>(
     grid: &[f64],
     p: &LineProfile,
     f: &mut dyn FnMut(usize, &mut WBlock),
 ) {
     let y = p.y + 0.0;
     let mut block = WBlock::new();
-    for_ranges::<T>(grid, p, y, |region, range| {
+    let ranges = ranges::<T>(grid, p, y);
+    for i in 0..ranges.len {
+        let (region, range, y) = ranges.get(i, y);
         let starts = range.clone().step_by(BLOCK);
         let blocks = starts.zip(grid[range].chunks(BLOCK));
         with_rational!(
@@ -301,21 +324,22 @@ fn for_blocks_on<T: Composite, const DERIVATIVE: bool>(
                     f(start, &mut block);
                 }
             },
-            {
+            with_form!(T, region, y, |form| {
                 for (start, grid) in blocks {
-                    let x = |nu| p.x_on::<T>(nu);
                     block.len = grid.len();
-                    composite::w_in_region::<T, DERIVATIVE>(region, y, grid, x, |first, lanes| {
-                        for i in 0..(grid.len() - first).min(LANES) {
+                    for (b, grid) in grid.chunks(LANES).enumerate() {
+                        let x = p.lanes::<T>(grid);
+                        let lanes = form_w::<_, T::Cpu, DERIVATIVE>(&form, &x);
+                        for i in 0..grid.len() {
                             let (x, w, dw) = lanes.at(i);
-                            block.set(first + i, x, w, dw);
+                            block.set(b * LANES + i, x, w, dw);
                         }
-                    });
+                    }
                     f(start, &mut block);
                 }
-            }
-        )
-    });
+            })
+        );
+    }
 }
 
 /// The tier and `DERIVATIVE` of a call of [`rational_w`], as an argument: the call infers the sizes
@@ -346,7 +370,7 @@ fn rational_w<
     #[allow(clippy::needless_range_loop)]
     for i in 0..n {
         let x = p.x_on::<T>(grid[i]);
-        let (w, dw) = r.w::<DERIVATIVE>(x);
+        let (w, dw) = r.w::<T::Cpu, DERIVATIVE>(x);
         block.set(i, x, w, dw);
     }
 }
@@ -354,7 +378,7 @@ fn rational_w<
 /// Adds the line's σ to `out` at each point of `grid` (the two have the same length).
 pub(crate) fn add_mixed_values(grid: &[f64], p: &MixedProfile, tier: Tier, out: &mut [f64]) {
     for_blocks::<false>(grid, &p.line, tier, &mut |start, block| {
-        block.add_values(p, &mut out[start..]);
+        add_block_values(block, p, &mut out[start..]);
     });
 }
 
@@ -371,11 +395,7 @@ pub(crate) fn add_mixed_values_and_derivatives<const N: usize>(
     mut more: impl FnMut(usize, &WBlock),
 ) {
     for_blocks::<true>(grid, &p.line, tier, &mut |start, block| {
-        block.add_values(p, &mut out[start..]);
-        block.taper(p);
-        for (row, c) in rows.iter_mut().zip(coefficients) {
-            block.add_terms(c, &mut row[start..]);
-        }
+        add_block_derivatives(block, p, coefficients, start, out, rows);
         more(start, block);
     });
 }
@@ -391,15 +411,58 @@ pub(crate) fn mixed_adjoint_sums(
 ) -> [f64; 7] {
     let mut s = [0.0; 7];
     for_blocks::<true>(grid, &p.line, tier, &mut |start, b| {
-        b.taper(p);
-        let g = &g[start..start + b.len];
-        if b.tapered {
-            b.add_sums::<true>(g, &mut s);
-        } else {
-            b.add_sums::<false>(g, &mut s);
-        }
+        add_block_sums(b, p, &g[start..start + b.len], &mut s);
     });
     s
+}
+
+// What the paths do with each block, in functions of their own: `for_blocks` calls its closure, so
+// that the closure has the target's instructions only.
+
+cpu_fn! {
+    /// [`WBlock::add_values`].
+    fn add_block_values<C>(block: &WBlock, p: &MixedProfile, out: &mut [f64]) {
+        block.add_values::<C>(p, out);
+    }
+}
+
+cpu_fn! {
+    /// [`WBlock::add_values`], and the terms of the derivatives in N directions, for the block that
+    /// starts at the point `start` of `out` and `rows`. The block is tapered after it, if the line
+    /// is.
+    fn add_block_derivatives<C>[const N: usize][N](
+        block: &mut WBlock,
+        p: &MixedProfile,
+        coefficients: &[MixedCoefficients; N],
+        start: usize,
+        out: &mut [f64],
+        rows: &mut [&mut [f64]; N],
+    ) {
+        block.add_values::<C>(p, &mut out[start..]);
+        block.taper(p);
+        for (row, c) in rows.iter_mut().zip(coefficients) {
+            block.add_terms_with::<C>(c, &mut row[start..]);
+        }
+    }
+}
+
+cpu_fn! {
+    /// [`WBlock::add_terms`].
+    fn add_block_terms<C>(block: &WBlock, c: &MixedCoefficients, values: &mut [f64]) {
+        block.add_terms_with::<C>(c, values);
+    }
+}
+
+cpu_fn! {
+    /// Tapers the block and adds its terms of the adjoint sums ([`WBlock::add_sums`]).
+    fn add_block_sums<C>(block: &mut WBlock, p: &MixedProfile, g: &[f64], s: &mut [f64; 7]) {
+        block.taper(p);
+        if block.tapered {
+            block.add_sums::<true>(g, s);
+        } else {
+            block.add_sums::<false>(g, s);
+        }
+    }
 }
 
 #[cfg(test)]

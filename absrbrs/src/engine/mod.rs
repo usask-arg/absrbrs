@@ -197,7 +197,11 @@ impl Options {
 /// An atmospheric condition: temperature T (K), total pressure p (Pa) and the volume mixing
 /// ratio of the absorber (dimensionless). Valid conditions have T > 0, p ≥ 0 and
 /// 0 ≤ VMR ≤ 1, all finite; p_self = VMR·p and p_air = (1 − VMR)·p.
+///
+/// [`Condition::new`] makes one. Later versions may add fields, such as the mixing ratio of a
+/// second gas that broadens the lines; `new` then leaves them out of the line shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Condition {
     /// Temperature T, K.
     pub temperature: f64,

@@ -6,9 +6,9 @@
 # the preflight checks pass. The extension is abi3-py312, so one wheel per platform, built
 # with Python 3.12, serves every later Python.
 #
-# The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; `rustflags` below), about twice as
-# fast as the baseline target. On an older CPU, `import absrbrs` raises an ImportError that says
-# so (python/absrbrs/_cpu.py); the sdist builds for the baseline.
+# The x86-64 wheels are compiled for x86-64-v3 (AVX2 and FMA; `rustflags` below). On an older CPU,
+# `import absrbrs` raises an ImportError that says so (python/absrbrs/_cpu.py). The sdist builds for
+# the baseline, which finds AVX2 and FMA at run time and is a few percent slower.
 #
 # Actions are pinned to commit SHAs (Dependabot updates them); no caches, so that nothing a
 # pull request wrote can reach a release build.

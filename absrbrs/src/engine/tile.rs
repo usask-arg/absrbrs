@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use super::line::{Pass, Radiation};
 use super::{Condition, LineByLine, LineJacobianLayout, State};
+use crate::cpu::Cpu;
 use crate::lines::LineField;
 use crate::profile::{
     self, Block, CONSTANT, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile,
@@ -661,6 +662,7 @@ impl Radiation {
     /// [`multiply`](Self::multiply) in runs of [`RUN`] points from the first of `grid` on, each
     /// with one `tanh` ([`run`](Self::run)) where its points are near enough. The results depend on
     /// where the runs start.
+    #[inline(always)]
     pub(super) fn multiply_in_runs<const N: usize>(
         &self,
         grid: &[f64],
@@ -763,12 +765,13 @@ impl LineTerms for OneTarget<'_> {
     }
 
     #[inline(always)]
-    fn add_at(&mut self, i: usize, x: f64, point: &Point) {
-        self.values[i] += self.c.term_at(x, point);
+    fn add_at<C: Cpu>(&mut self, i: usize, x: f64, point: &Point) {
+        self.values[i] += self.c.term_at::<C>(x, point);
     }
 
-    fn add_block(&mut self, start: usize, block: &Block) {
-        block.add_terms(&self.c, &mut self.values[start..]);
+    #[inline(always)]
+    fn add_block<C: Cpu>(&mut self, start: usize, block: &Block) {
+        block.add_terms::<C>(&self.c, &mut self.values[start..]);
     }
 }
 
@@ -793,17 +796,17 @@ impl LineTerms for EachTarget<'_, '_> {
     }
 
     #[inline(always)]
-    fn add_at(&mut self, i: usize, x: f64, point: &Point) {
+    fn add_at<C: Cpu>(&mut self, i: usize, x: f64, point: &Point) {
         for &(c, slice, offset) in self.targets {
-            self.lines[slice].values[offset + self.start + i] += c.term_at(x, point);
+            self.lines[slice].values[offset + self.start + i] += c.term_at::<C>(x, point);
         }
     }
 
     #[inline(always)]
-    fn add_block(&mut self, start: usize, block: &Block) {
+    fn add_block<C: Cpu>(&mut self, start: usize, block: &Block) {
         for (c, slice, offset) in self.targets {
             let first = offset + self.start + start;
-            block.add_terms(c, &mut self.lines[*slice].values[first..]);
+            block.add_terms::<C>(c, &mut self.lines[*slice].values[first..]);
         }
     }
 }

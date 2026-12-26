@@ -1,8 +1,9 @@
 """Refuses to load a build for x86-64-v3 on an x86-64 CPU without AVX2 and FMA.
 
-The x86-64 wheels are compiled for x86-64-v3, about twice as fast as the baseline target. On an
-older CPU the first such instruction would end the process ("Illegal instruction"), so `check`
-runs before the extension is imported. Builds from source target the baseline and run anywhere.
+The x86-64 wheels are compiled for x86-64-v3 only. On an older CPU the first such instruction would
+end the process ("Illegal instruction"), so `check` runs before the extension is imported. Builds
+from source target the baseline and run anywhere: they look for AVX2 and FMA at run time, and are a
+few percent slower.
 """
 
 import os

@@ -8,22 +8,7 @@
 use num_complex::Complex64;
 
 use super::{FRAC_1_SQRT_PI, Kernel, Tier};
-
-/// a·b + c: fused (one rounding) where the target has a fused multiply-add instruction (every
-/// aarch64 target, and x86-64 built with the `fma` target feature), a multiplication and an
-/// addition otherwise, where `f64::mul_add` would be a slow library call. The two kinds of
-/// target therefore give different last bits; on each, the results are deterministic.
-#[inline(always)]
-pub(crate) fn fma(a: f64, b: f64, c: f64) -> f64 {
-    #[cfg(any(target_arch = "aarch64", target_feature = "fma"))]
-    {
-        a.mul_add(b, c)
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_feature = "fma")))]
-    {
-        a * b + c
-    }
-}
+use crate::cpu::Cpu;
 
 /// The regions of a composite, each named after its method. A tier uses four of the continued
 /// fraction's depths ([`Composite::BANDS`]).
@@ -56,6 +41,9 @@ pub(crate) enum Region {
 pub(crate) trait Composite {
     /// The tier.
     const TIER: Tier;
+    /// The instructions that its loops are compiled for, and the same tier's composite for others.
+    type Cpu: Cpu;
+    type With<C: Cpu>: Composite;
     /// The height of the near-axis strip: y ≤ Y_STRIP and x < X_TAYLOR selects
     /// [`Region::Strip`].
     const Y_STRIP: f64;
@@ -94,33 +82,36 @@ pub(crate) trait Composite {
 pub(crate) trait Form: Copy {
     /// w(x + iy) and (when `DERIVATIVE`; otherwise 0) w′(x + iy), for x ≥ 0. The real part of w is
     /// bitwise the same in both.
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64);
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64);
 }
 
 /// Evaluates `$body` with `$form` bound to the [`Form`] of `$region` at y = `$y` for the tier
-/// `$tier`, one copy per region outside the bands.
+/// `$tier`, one copy per region outside the bands. `$region` is not one of the bands, whose points
+/// would get the core's form.
 macro_rules! with_form {
-    ($tier:ty, $region:expr, $y:expr, |$form:ident| $body:expr) => {
+    ($tier:ty, $region:expr, $y:expr, |$form:ident| $body:expr) => {{
+        use $crate::faddeeva::composite::{Composite, Lorentzian, Region};
         match $region {
             Region::Gauss => {
-                let $form = <$tier>::gauss($y);
+                let $form = <$tier as Composite>::gauss($y);
                 $body
             }
             Region::Strip => {
-                let $form = <$tier>::strip($y);
+                let $form = <$tier as Composite>::strip($y);
                 $body
             }
             Region::Lorentzian => {
-                let $form = Lorentzian { y: $y };
+                let $form = Lorentzian::new($y);
                 $body
             }
             _ => {
-                let $form = <$tier>::core($y);
+                let $form = <$tier as Composite>::core($y);
                 $body
             }
         }
-    };
+    }};
 }
+pub(crate) use with_form;
 
 /// Whether `T` has a band of `region`: false for every region that is not rational.
 pub(crate) const fn has_band<T: Composite>(region: Region) -> bool {
@@ -139,31 +130,31 @@ pub(crate) const fn has_band<T: Composite>(region: Region) -> bool {
 /// `$body` is monomorphized), or evaluates `$other` outside the tier's continued-fraction bands.
 macro_rules! with_rational {
     ($tier:ty, $region:expr, $y:expr, |$r:ident| $body:expr, $other:expr) => {{
-        use $crate::faddeeva::composite::{Region, has_band};
+        use $crate::faddeeva::composite::{Composite, Region, has_band};
         use $crate::faddeeva::rational_coefficients as forms;
         match $region {
             Region::Cf0 if const { has_band::<$tier>(Region::Cf0) } => {
-                let $r = forms::DEPTH_0.at($y);
+                let $r = forms::DEPTH_0.at::<<$tier as Composite>::Cpu>($y);
                 $body
             }
             Region::Cf1 if const { has_band::<$tier>(Region::Cf1) } => {
-                let $r = forms::DEPTH_1.at($y);
+                let $r = forms::DEPTH_1.at::<<$tier as Composite>::Cpu>($y);
                 $body
             }
             Region::Cf2 if const { has_band::<$tier>(Region::Cf2) } => {
-                let $r = forms::DEPTH_2.at($y);
+                let $r = forms::DEPTH_2.at::<<$tier as Composite>::Cpu>($y);
                 $body
             }
             Region::Cf3 if const { has_band::<$tier>(Region::Cf3) } => {
-                let $r = forms::DEPTH_3.at($y);
+                let $r = forms::DEPTH_3.at::<<$tier as Composite>::Cpu>($y);
                 $body
             }
             Region::Cf5 if const { has_band::<$tier>(Region::Cf5) } => {
-                let $r = forms::DEPTH_5.at($y);
+                let $r = forms::DEPTH_5.at::<<$tier as Composite>::Cpu>($y);
                 $body
             }
             Region::Cf9 if const { has_band::<$tier>(Region::Cf9) } => {
-                let $r = forms::DEPTH_9.at($y);
+                let $r = forms::DEPTH_9.at::<<$tier as Composite>::Cpu>($y);
                 $body
             }
             _ => $other,
@@ -259,7 +250,7 @@ pub(crate) fn x_edges<T: Composite>(y: f64) -> ([f64; 7], usize) {
 
 /// w(z) and (when `DERIVATIVE`; otherwise 0) w′(z) for Re z ≥ 0 and Im z ≥ 0, by the method of
 /// [`region`]. One implementation for both, so the value-only K is bitwise the full kernel's.
-#[inline]
+#[inline(always)]
 pub(crate) fn w<T: Composite, const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64) {
     let (x, y) = (z.re, z.im);
     let region = region::<T>(x, y);
@@ -267,8 +258,8 @@ pub(crate) fn w<T: Composite, const DERIVATIVE: bool>(z: Complex64) -> (Complex6
         T,
         region,
         y,
-        |r| r.w::<DERIVATIVE>(x),
-        with_form!(T, region, y, |form| form.w::<DERIVATIVE>(x))
+        |r| r.w::<T::Cpu, DERIVATIVE>(x),
+        with_form!(T, region, y, |form| form.w::<T::Cpu, DERIVATIVE>(x))
     )
 }
 
@@ -311,11 +302,11 @@ impl Lanes {
 /// K at each of `x`.
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-fn form_values<F: Form>(form: &F, x: &[f64; LANES]) -> [f64; LANES] {
+pub(crate) fn form_values<F: Form, C: Cpu>(form: &F, x: &[f64; LANES]) -> [f64; LANES] {
     let mut k = [0.0; LANES];
     for i in 0..LANES {
         let x = x[i];
-        k[i] = form.w::<false>(if x < 0.0 { -x } else { x }).0.re;
+        k[i] = form.w::<C, false>(if x < 0.0 { -x } else { x }).0.re;
     }
     k
 }
@@ -323,7 +314,7 @@ fn form_values<F: Form>(form: &F, x: &[f64; LANES]) -> [f64; LANES] {
 /// w and (when `DERIVATIVE`; otherwise 0) w′ at each of `x`.
 #[cfg_attr(absrbrs_check_vectorised, inline(never))]
 #[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
-fn form_w<F: Form, const DERIVATIVE: bool>(form: &F, x: &[f64; LANES]) -> Lanes {
+pub(crate) fn form_w<F: Form, C: Cpu, const DERIVATIVE: bool>(form: &F, x: &[f64; LANES]) -> Lanes {
     let zero = [[0.0; LANES]; 2];
     let mut lanes = Lanes {
         x: *x,
@@ -332,7 +323,7 @@ fn form_w<F: Form, const DERIVATIVE: bool>(form: &F, x: &[f64; LANES]) -> Lanes 
     };
     for i in 0..LANES {
         let x = x[i];
-        let (w, dw) = form.w::<DERIVATIVE>(if x < 0.0 { -x } else { x });
+        let (w, dw) = form.w::<C, DERIVATIVE>(if x < 0.0 { -x } else { x });
         // As `faddeeva::w`: w(−x + iy) = conj(w(x + iy)) negates Im w only, and
         // w′(−x + iy) = −conj(w′(x + iy)) Re w′ only.
         lanes.w[0][i] = w.re;
@@ -343,75 +334,22 @@ fn form_w<F: Form, const DERIVATIVE: bool>(form: &F, x: &[f64; LANES]) -> Lanes 
     lanes
 }
 
-/// The x of the points `grid` (at most [`LANES`]): the last one again after them.
-#[inline(always)]
-fn lanes(grid: &[f64], x: impl Fn(f64) -> f64) -> [f64; LANES] {
-    if let Ok(grid) = <&[f64; LANES]>::try_from(grid) {
-        return grid.map(x);
-    }
-    let last = grid.last().map_or(0.0, |nu| x(*nu));
-    let mut xs = [last; LANES];
-    for (to, nu) in xs.iter_mut().zip(grid) {
-        *to = x(*nu);
-    }
-    xs
-}
-
-/// Calls `f(start, K)` for the points of `grid` in blocks of [`LANES`] (the last one with fewer
-/// points, and something else after them), from the first point `start` on. The points are all in
-/// `region` at y, with x = `x(ν)` once reflected to |x|. K is by that region's formula without its
-/// derivative: bitwise equal to `faddeeva::kernel_value(x, y, T::TIER)` for y ≥ 0 (already `+
-/// 0.0`). `region` is not one of the tier's bands: the profile layer evaluates those from the
-/// rational forms' parts (`with_rational!`), so the formulas here are those of the other regions
-/// only (the bands would get the core's, not bitwise the kernel's: a debug assertion, on in the
-/// tests, and the profile layer's bitwise tests against point-by-point evaluation guard it).
-#[inline(always)]
-pub(crate) fn values_in_region<T: Composite>(
-    region: Region,
-    y: f64,
-    grid: &[f64],
-    x: impl Fn(f64) -> f64,
-    mut f: impl FnMut(usize, &[f64; LANES]),
-) {
-    debug_assert!(!has_band::<T>(region));
-    with_form!(T, region, y, |form| {
-        for (block, grid) in grid.chunks(LANES).enumerate() {
-            f(block * LANES, &form_values(&form, &lanes(grid, &x)));
-        }
-    });
-}
-
-/// [`values_in_region`] for w and (when `DERIVATIVE`; otherwise 0) w′ : bitwise equal to
-/// `faddeeva::w(x + iy, T::TIER)` for y ≥ 0 (already `+ 0.0`), with the signs of Im w and Re w′
-/// restored for x < 0.
-#[inline(always)]
-pub(crate) fn w_in_region<T: Composite, const DERIVATIVE: bool>(
-    region: Region,
-    y: f64,
-    grid: &[f64],
-    x: impl Fn(f64) -> f64,
-    mut f: impl FnMut(usize, &Lanes),
-) {
-    debug_assert!(!has_band::<T>(region));
-    with_form!(T, region, y, |form| {
-        for (block, grid) in grid.chunks(LANES).enumerate() {
-            f(
-                block * LANES,
-                &form_w::<_, DERIVATIVE>(&form, &lanes(grid, &x)),
-            );
-        }
-    });
-}
-
 /// [`lorentzian`] at y.
 #[derive(Clone, Copy, Debug)]
-struct Lorentzian {
+pub(crate) struct Lorentzian {
     y: f64,
+}
+
+impl Lorentzian {
+    #[inline(always)]
+    pub(crate) fn new(y: f64) -> Lorentzian {
+        Lorentzian { y }
+    }
 }
 
 impl Form for Lorentzian {
     #[inline(always)]
-    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+    fn w<C: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
         lorentzian::<DERIVATIVE>(x, self.y, x.hypot(self.y))
     }
 }

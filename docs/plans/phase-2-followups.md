@@ -493,3 +493,46 @@ One thread of an Intel i9-7920X without other work, x86-64-v3 build, unless note
 - **The derivatives of the combined call** (state and line parameters together) evaluate the lines with parameters twice, once for σ and once for their block.
 - **Several conditions in one pass.** The cells and the lists of a call do not depend on the condition, except through the shift and the width of the core, and could be shared.
 - **The continua and collision-induced absorption are now up to 6 % of a band's time**, and the tables up to 8 %.
+
+## Part 11: the CPU's instructions, found at run time
+
+Follows `docs/plans/2026-12-26-phase-2-part11-cpu-detection.md`. The rules for the code of the hot loops are in `CONTRIBUTING.md`, "Keeping the hot loops vectorised".
+
+### Spec changes
+
+- **§4, safety**: `#![deny(unsafe_code)]` instead of `#![forbid(unsafe_code)]`, with one exception: the macro `cpu_fn!`, which calls a function compiled for AVX2 and FMA after it has found that the CPU has them. This
+  replaces decision 7 of part 10 where it says that there is no `unsafe`, and what `docs/specs/2026-11-12-phase-1d-part2-design.md` says about dispatch at run time. There are still no SIMD intrinsics.
+- **The last bits of a plain x86-64 build depend on the CPU**: with AVX2 and FMA they are those of an x86-64-v3 build, without them those of the baseline, as before. On one machine they are the same from run
+  to run, for any number of threads.
+- **`Condition` is `#[non_exhaustive]`.** `Condition::new` makes one, and its fields stay public.
+
+### Decisions
+
+1. **FMA as well as AVX2.** AVX2 alone would have kept the baseline's bits, but is worth 1.4 times instead of 1.5 to 1.6.
+2. **No AVX-512.** It would be a third copy of every loop. Not measured.
+3. **The wheels stay x86-64-v3.** They are 6 to 8 % faster than a plain build for the values and 2 to 4 % with the derivatives. A plain wheel would run on older CPUs too, without the check at the import: possible now, if wanted.
+4. **No choice for the user**, neither an option nor an environment variable: `--cfg absrbrs_target_only` is for tests.
+
+### Measured
+
+One thread of an Intel i9-7920X, the Fast tier, σ for 39 layers with all of LBLRTM's molecules, as in part 10, in s:
+
+| Band (cm⁻¹) | Outputs | Plain build, before | Plain build, now | x86-64-v3 |
+|---|---|---|---|---|
+| 650–700 | σ | 9.9 | 6.5 | 6.0 |
+| 1200–1250 | σ | 8.4 | 5.4 | 5.0 |
+| 2200–2250 | σ | 3.9 | 2.5 | 2.3 |
+| 650–700 | σ, ∂T, ∂p, ∂VMR | 27.7 | 16.4 | 15.9 |
+| 1200–1250 | σ, ∂T, ∂p, ∂VMR | 23.4 | 13.8 | 13.4 |
+| 2200–2250 | σ, ∂T, ∂p, ∂VMR | 10.3 | 5.9 | 5.8 |
+
+- **The x86-64-v3 build is as fast as before**, and so is a plain build on a CPU without AVX2 (`--cfg absrbrs_target_only`).
+- **On aarch64**, where nothing was to change, the loop for the values near a line's centre stopped vectorising when its closures became loops. `tools/check_vectorised.py` found it, and now also finds a form's loop
+  that is missing altogether. Not timed on aarch64: its loops have the same number of packed divisions as before.
+- **The values of an x86-64-v3 build on a coarse grid** (sasktran2's comparison, `benchmarks/sasktran2_speed.py`) had become up to 7 % slower, with the loops of all ranges in one function. The loops of one range are now a
+  function by itself, and the last block of a range is a whole one. The times are again those of before.
+- **Bits**: the kernel, σ, the state Jacobian, the line block and the adjoint, on both tiers, with and without interpolated wings, are those of main for the baseline and for x86-64-v3.
+
+### Later
+
+- **The exponentials of each line and layer** are scalar in every build. Several at a time would save about a tenth of the time.

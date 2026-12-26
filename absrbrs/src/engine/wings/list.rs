@@ -15,8 +15,8 @@ use std::ops::Range;
 
 use super::cells::{Cells, Cover, LEAF, Layout, Nodes};
 use super::sources::Source;
+use crate::cpu::{Cpu, cpu_fn};
 use crate::faddeeva::Tier;
-use crate::faddeeva::composite::fma;
 use crate::profile::LineProfile;
 
 /// The distance from the centre of the line `p`, cm⁻¹, from which its profile is its smooth wing:
@@ -186,7 +186,7 @@ pub(super) struct List {
     /// The number of points below the centre.
     below: usize,
     /// Where each run of points is in the sums (as the layout has it), and its length.
-    parts: Vec<(usize, usize)>,
+    pub parts: Vec<(usize, usize)>,
 }
 
 impl List {
@@ -278,7 +278,7 @@ impl List {
         }
         leave(self);
         self.key = Some(key);
-        self.fill((cells, nodes), layout, &key, source);
+        fill(self, cells, nodes, layout, &key, source);
         false
     }
 
@@ -329,7 +329,8 @@ impl List {
     }
 
     /// Fills the list for `key` and its source.
-    fn fill<const P: usize>(
+    #[inline(always)]
+    fn fill<C: Cpu, const P: usize>(
         &mut self,
         (cells, nodes): (&Cells<'_>, &Nodes<P>),
         layout: &Layout,
@@ -360,16 +361,16 @@ impl List {
                 continue;
             }
             let leaves = start..skip.start.min(end);
-            cells.cover(leaves, interval, key.smooth, |part| match part {
-                Cover::Cell(level, c) => {
-                    let (mid, half) = cells.cell(level, c);
-                    let at = mid - self.origin;
-                    let nu: [f64; P] = std::array::from_fn(|k| fma(half, nodes.t[k], at));
-                    self.parts.push((layout.cell(level, c), P));
-                    self.nu.extend_from_slice(&nu);
+            for part in cells.cover(leaves, interval, key.smooth) {
+                match part {
+                    Cover::Cell(level, c) => {
+                        let nu = cells.nodes_from::<C, P>(nodes, level, c, self.origin);
+                        self.parts.push((layout.cell(level, c), P));
+                        self.nu.extend_from_slice(&nu);
+                    }
+                    Cover::Leaf(q) => self.push_leaf(cells, layout, q),
                 }
-                Cover::Leaf(q) => self.push_leaf(cells, layout, q),
-            });
+            }
             start = start.max(skip.end);
         }
         if let Some(q) = high.filter(|q| low != Some(*q)) {
@@ -387,6 +388,20 @@ impl List {
             .push((points.start - layout.fine.start, points.len()));
         self.nu
             .extend(cells.grid[points].iter().map(|nu| nu - origin));
+    }
+}
+
+cpu_fn! {
+    /// [`List::fill`].
+    fn fill<C>[const P: usize][P](
+        list: &mut List,
+        cells: &Cells<'_>,
+        nodes: &Nodes<P>,
+        layout: &Layout,
+        key: &Key,
+        source: Option<&Source>,
+    ) {
+        list.fill::<C, P>((cells, nodes), layout, key, source);
     }
 }
 

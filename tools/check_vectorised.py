@@ -19,6 +19,11 @@ the check builds with `--cfg absrbrs_check_vectorised` (added to `RUSTFLAGS`), w
 loops out of line, and counts by symbol: one copy per instantiation. That misses a loop that
 stops vectorising in some of the places it is inlined into only.
 
+A build for x86-64 without AVX2 and FMA has every loop twice, for the target and for AVX2 and FMA
+(absrbrs/src/cpu.rs), and each copy is checked. In the second, a multiply-add that was not inlined
+into the function compiled for them is a call of the C library's `fma`: the same result, many times
+slower. So on x86-64 the check also fails if the binary calls `fma` at all.
+
 The adjoint's loop depends on the target: LLVM vectorises a loop with in-order floating-point
 sums on aarch64 only, so aarch64 runs `rational_sums`, and the others `rational_terms` and a
 second pass that sums its terms. Each is checked where it runs.
@@ -61,16 +66,25 @@ LOOPS = {
     # transposes, and the series of the sources.
     "add_polynomial": (ARM64 | X86_64, "multiplication"),
     "add_moments": (ARM64 | X86_64, "multiplication"),
-    "evaluate_series": (ARM64 | X86_64, "division"),
+    # (The divisions of `evaluate_series` are the same for every row, and move out of it.)
+    "evaluate_series": (ARM64 | X86_64, "multiplication"),
     "add_powers": (ARM64 | X86_64, "division"),
 }
 LOOP = re.compile(rf"\b({'|'.join(LOOPS)})\b")
 # The copies of the wings' loops for one point at a time (the ends of a grid): nothing to pack.
-ONE_POINT = re.compile(r"\b(add_polynomial|add_moments|evaluate_series|add_powers)(::)?<\d+, 1>")
+# (`add_polynomial<absrbrs::cpu::Avx2, 12, 1>`: the instructions, the coefficients, the points.)
+ONE_POINT = re.compile(
+    r"\b(add_polynomial|add_moments|evaluate_series|add_powers)(::)?<([\w:]+, )?\d+, 1>"
+)
 
 # The copies for |z| of 10²⁰ and more (`Region::Lorentzian`, through `hypot`), which no line of an
 # atmosphere reaches: whether they are packed does not matter.
 UNUSED = re.compile(r"\bform_(values|w)(::)?<[^<>]*\bLorentzian\b")
+
+# Loops that are generic over a form, and the forms that they must be found with, for each kind of
+# instructions (`absrbrs::cpu`). One that was unrolled into its caller may have lost its name.
+FORMS = {name: ("fast::forms::Core", "fast::forms::Strip") for name in ("form_values", "form_w")}
+INSTRUCTIONS = re.compile(r"\bcpu::(?:choice::)?(\w+)")
 
 # A function's first line in `objdump -d` (GNU and LLVM): `0000000000012340 <symbol>:`.
 SYMBOL = re.compile(r"^[0-9a-f]+ <(.+)>:$")
@@ -146,6 +160,12 @@ def operations(binary: str) -> list[Operation]:
     return found
 
 
+def calls_fma(binary: str) -> bool:
+    """Whether `binary` uses the C library's `fma`."""
+    output = subprocess.run(["nm", binary], check=True, stdout=subprocess.PIPE, text=True).stdout
+    return any(re.search(r" _?fma(@|$)", line) for line in output.splitlines())
+
+
 def call_chains(binary: str, addresses: list[str]) -> list[list[tuple[str, str]]]:
     """For each address, the (function, place) pairs of its line table, from the innermost
     inlined call outwards; a function's place is the line inside it."""
@@ -217,14 +237,28 @@ def main() -> int:
             )
             if not packed:
                 failed.append("\n    < ".join(copy))
+    loops = {copy[1] if inlined else copy[0] for name in FORMS for copy in counts[name]}
+    for kind in sorted({kind for loop in loops for kind in INSTRUCTIONS.findall(loop)}):
+        for name, forms in FORMS.items():
+            for form in forms:
+                wanted = re.compile(rf"\b{name}\b.*\b{form}\b.*\b{kind}\b")
+                if not any(wanted.search(loop) for loop in loops):
+                    failed.append(f"{name}: no copy found for {form} and {kind} (unrolled?)")
+    library_fma = machine in X86_64 and calls_fma(binary)
+    if library_fma:
+        print(
+            "\nThe binary calls the C library's fma: a multiply-add of the loops for AVX2 and FMA "
+            "is outside the function compiled for them (absrbrs/src/cpu.rs; see CONTRIBUTING.md, "
+            "'Keeping the hot loops vectorised').",
+            file=sys.stderr,
+        )
     if failed:
         print(
             "\nThese copies have no packed operation, and no longer vectorise (see "
             "CONTRIBUTING.md, 'Keeping the hot loops vectorised'):\n  " + "\n  ".join(failed),
             file=sys.stderr,
         )
-        return 1
-    return 0
+    return 1 if failed or library_fma else 0
 
 
 if __name__ == "__main__":

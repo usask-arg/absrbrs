@@ -13,7 +13,7 @@
 use num_complex::Complex64;
 
 use super::FRAC_1_SQRT_PI as C;
-use super::composite::fma;
+use crate::cpu::Cpu;
 
 /// The coefficients of one depth: the polynomials A, B, Nₓ, N_y and Aᵢ in X, lowest power first,
 /// each coefficient a polynomial in Y, lowest power first. NA, NB, NX and NY are the numbers of
@@ -33,33 +33,26 @@ pub(crate) fn scales(y: f64) -> (f64, f64) {
     (C * y, 2.0 * C * y)
 }
 
-/// Σₖ cₖ tᵏ by Horner's rule, from the highest coefficient (one fused multiply-add per step
-/// where the target has the instruction).
+/// [`Cpu::horner`] for a coefficient of a [`Table`]: a polynomial in Y of any degree (0 if empty).
 #[inline(always)]
-fn horner<const M: usize>(c: &[f64; M], t: f64) -> f64 {
-    let mut p = c[M - 1];
-    for j in (0..M - 1).rev() {
-        p = fma(p, t, c[j]);
+fn horner_y<P: Cpu>(c: &[f64], t: f64) -> f64 {
+    let Some((&last, rest)) = c.split_last() else {
+        return 0.0;
+    };
+    let mut p = last;
+    for &k in rest.iter().rev() {
+        p = P::fma(p, t, k);
     }
     p
-}
-
-/// [`horner`] for a coefficient of a [`Table`]: a polynomial in Y of any degree (0 if empty).
-#[inline(always)]
-fn horner_y(c: &[f64], t: f64) -> f64 {
-    match c.split_last() {
-        Some((&last, rest)) => rest.iter().rev().fold(last, |p, &k| fma(p, t, k)),
-        None => 0.0,
-    }
 }
 
 /// The coefficients of one polynomial in X at Y = `t`. A loop, and always inlined, so that the
 /// compiler drops the polynomials that a path does not use (`array::map` is a call).
 #[inline(always)]
-fn coefficients<const M: usize>(table: &[&'static [f64]; M], t: f64) -> [f64; M] {
+fn coefficients<P: Cpu, const M: usize>(table: &[&'static [f64]; M], t: f64) -> [f64; M] {
     let mut c = [0.0; M];
     for (c, table) in c.iter_mut().zip(table) {
-        *c = horner_y(table, t);
+        *c = horner_y::<P>(table, t);
     }
     c
 }
@@ -69,16 +62,16 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Table<N
     /// for depth 0, |z| < 10⁵⁰): its polynomials in X. Above the band the high powers of Y can
     /// overflow (depth 5's N_y for y above about 10¹⁴).
     #[inline(always)]
-    pub(crate) fn at(&self, y: f64) -> Rational<NA, NB, NX, NY> {
+    pub(crate) fn at<P: Cpu>(&self, y: f64) -> Rational<NA, NB, NX, NY> {
         let yy = y * y;
         let (cy, c2y) = scales(y);
-        let a = coefficients(&self.a, yy);
+        let a = coefficients::<P, NA>(&self.a, yy);
         Rational {
             a,
-            b: coefficients(&self.b, yy),
-            nx: coefficients(&self.nx, yy),
-            ny: coefficients(&self.ny, yy),
-            ai: coefficients(&self.ai, yy),
+            b: coefficients::<P, NB>(&self.b, yy),
+            nx: coefficients::<P, NX>(&self.nx, yy),
+            ny: coefficients::<P, NY>(&self.ny, yy),
+            ai: coefficients::<P, NA>(&self.ai, yy),
             sa: a,
             cy,
             c2y,
@@ -129,18 +122,18 @@ impl Parts {
 impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rational<NA, NB, NX, NY> {
     /// The parts at x. Where only k is used, the compiler drops the rest.
     #[inline(always)]
-    pub(crate) fn parts(&self, x: f64) -> Parts {
+    pub(crate) fn parts<P: Cpu>(&self, x: f64) -> Parts {
         let xx = x * x;
-        let inv = 1.0 / horner(&self.b, xx);
+        let inv = 1.0 / P::horner(&self.b, xx);
         let inv2 = inv * inv;
-        let n = horner(&self.nx, xx) * inv2;
+        let n = P::horner(&self.nx, xx) * inv2;
         Parts {
             inv,
-            k: horner(&self.a, xx) * inv,
+            k: P::horner(&self.a, xx) * inv,
             xn: x * n,
             xxn: xx * n,
-            ny: horner(&self.ny, xx) * inv2,
-            sa: horner(&self.sa, xx),
+            ny: P::horner(&self.ny, xx) * inv2,
+            sa: P::horner(&self.sa, xx),
         }
     }
 
@@ -156,9 +149,12 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Rationa
     /// `parts(x).scaled_k(C y)` in both instantiations, so the value-only K is bitwise the full
     /// one's.
     #[inline(always)]
-    pub(crate) fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
-        let p = self.parts(x);
-        let w = Complex64::new(p.scaled_k(self.cy), C * x * horner(&self.ai, x * x) * p.inv);
+    pub(crate) fn w<P: Cpu, const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+        let p = self.parts::<P>(x);
+        let w = Complex64::new(
+            p.scaled_k(self.cy),
+            C * x * P::horner(&self.ai, x * x) * p.inv,
+        );
         if !DERIVATIVE {
             return (w, Complex64::new(0.0, 0.0));
         }
@@ -172,6 +168,7 @@ mod tests {
         DEPTH_0, DEPTH_1, DEPTH_2, DEPTH_3, DEPTH_5, DEPTH_9,
     };
     use super::*;
+    use crate::cpu::Target;
     use crate::faddeeva::accurate::Accurate;
     use crate::faddeeva::cf::laplace_cf;
     use crate::faddeeva::composite::{self, Composite, with_rational};
@@ -184,12 +181,12 @@ mod tests {
     /// w and w′ of the form of depth `depth` (one of [`DEPTHS`]) at x + iy.
     fn form(depth: u32, x: f64, y: f64) -> (Complex64, Complex64) {
         match depth {
-            0 => DEPTH_0.at(y).w::<true>(x),
-            1 => DEPTH_1.at(y).w::<true>(x),
-            2 => DEPTH_2.at(y).w::<true>(x),
-            3 => DEPTH_3.at(y).w::<true>(x),
-            5 => DEPTH_5.at(y).w::<true>(x),
-            9 => DEPTH_9.at(y).w::<true>(x),
+            0 => DEPTH_0.at::<Target>(y).w::<Target, true>(x),
+            1 => DEPTH_1.at::<Target>(y).w::<Target, true>(x),
+            2 => DEPTH_2.at::<Target>(y).w::<Target, true>(x),
+            3 => DEPTH_3.at::<Target>(y).w::<Target, true>(x),
+            5 => DEPTH_5.at::<Target>(y).w::<Target, true>(x),
+            9 => DEPTH_9.at::<Target>(y).w::<Target, true>(x),
             _ => unreachable!("no rational form of depth {depth}"),
         }
     }
@@ -274,7 +271,8 @@ mod tests {
                 let Some(band) = T::BANDS.iter().position(|b| b.1 == region) else {
                     continue;
                 };
-                let (w, dw) = with_rational!(T, region, y, |r| r.w::<true>(x), unreachable!());
+                let (w, dw) =
+                    with_rational!(T, region, y, |r| r.w::<Target, true>(x), unreachable!());
                 let (k, dw_re, dw_im) = (hi("w_re", i), hi("dw_re", i), hi("dw_im", i));
                 let ve = if k < f64::MIN_POSITIVE {
                     0.0

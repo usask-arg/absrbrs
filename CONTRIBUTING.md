@@ -87,7 +87,8 @@ only to releases at least a week old.
     and the coefficients of the kernels (`tools/fast_rational.py --check`,
     `tools/taylor_patches.py --check`, `tools/fast_forms.py`);
   - the Rust tests on Linux, macOS and Windows, on Linux also built for x86-64-v3 (as the
-    x86-64 wheels are), and `cargo check` of the libraries with Rust 1.85.0 (the MSRV);
+    x86-64 wheels are) and with the loops of a CPU without AVX2, with one test file on such a CPU
+    (emulated); and `cargo check` of the libraries with Rust 1.85.0 (the MSRV);
   - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, for the
     baseline and for x86-64-v3, and on Linux aarch64;
   - on each of the three systems, one abi3 wheel built and tested with Python 3.12 and 3.14,
@@ -148,16 +149,41 @@ What phase 1d learned about keeping them vectorised:
   memory that the loop writes, as far as the compiler knows; `rational_derivatives` works on
   local copies, and gets the part of a line parameter's values that it writes by value
   (`LineTerms::part`). Whether it needs them depends on where it is inlined.
-- **Keep range finding out of line.** `profile::region_ranges` is one non-generic
-  `#[inline(never)]` function; inlined, its searches and branches end up in the functions of
-  the loops around it.
+- **Keep range finding out of line.** `profile::region_ranges_on` is a function of its own, never
+  inlined; otherwise its searches and branches end up in the functions of the loops around it. For
+  the values, the loops of one range are a function too, `profile::add_values_in_region`.
+- **Keep the results of a short loop in memory.** LLVM unrolls a loop over the 8 points of a block
+  (`LANES`) completely, and then has to find the eight equal computations again. It starts from the
+  array that they are written to. If it can do without the array, as when the next loop is unrolled
+  too, the points are computed one at a time (on aarch64). `add_values_in_region_with` passes the
+  array through `std::hint::black_box`.
+- **Fill a block with whole vectors.** Points that are written one at a time and then read as a
+  vector make the CPU wait until all of them are in the cache. So the last block of a range of
+  values reaches back over points that are done, and only its new ones are added: 3 % of the time
+  for CO₂ on a coarse grid, where the windows near the lines' centres are short.
 - **Keep one loop per region.** Each region range gets its own loop with its form fixed
-  (`fast::with_rational!`); a loop that picks the region or the form per point does not
+  (`with_rational!`, `with_form!`); a loop that picks the region or the form per point does not
   vectorise.
 
-A plain `cargo` or `uv` build on x86-64 is for the baseline target, without FMA. To build, test or
-time what the wheels hold, set `RUSTFLAGS="-C target-cpu=x86-64-v3"` and a `CARGO_TARGET_DIR` of
-its own.
+A plain `cargo` or `uv` build on x86-64 is for the baseline target, and has the hot loops twice:
+for that target, and for AVX2 and FMA, which it uses if the CPU has them
+(`absrbrs/src/cpu.rs`). For the code of the loops this means:
+
+- **A loop runs inside a `cpu_fn!`**, the macro that defines a function in both versions and chooses
+  between them. Its code is generic over the version, `C: Cpu`, and its multiply-adds are `C::fma`.
+- **Every function between the `cpu_fn!` and the loop is `#[inline(always)]`.** One that is not
+  inlined is compiled for the baseline, and a fused multiply-add there is a call of the C library:
+  the same result, but several times slower.
+- **Keep `C::fma` out of closures**, and so out of `array::map`, `array::from_fn` and `fold`: the
+  compiler is free not to inline them. It does with a small one that is called in one place
+  (`Block::block_update`), and did not with the others that were here. Write a loop.
+
+`tools/check_vectorised.py` fails if a call of the C library's `fma` is left. The macro has the only
+`unsafe` code of the crate; everywhere else it is an error.
+
+To run what a CPU without AVX2 runs, set `RUSTFLAGS="--cfg absrbrs_target_only"`; for what the wheels
+hold, `RUSTFLAGS="-C target-cpu=x86-64-v3"`; each with a `CARGO_TARGET_DIR` of its own. The last bits
+of the first differ from those of the others.
 
 If the check fails after a change, compare the timing of the affected path (the engine
 benchmark) before and after, and restructure the loop. If a new loop is hot, give it a named

@@ -12,18 +12,22 @@ uv run pytest    # the Python tests
 
 ## x86-64 processors
 
-A build from source runs on every x86-64 processor, but takes about twice as long per cross
-section as one that may use AVX2 and FMA. Intel processors have had them since about 2013 (the
-Pentium, Celeron and Atom lines only later) and AMD processors since about 2015. To use them, build
-for x86-64-v3:
+A build from source runs on every x86-64 processor, and uses AVX2 and FMA where the processor has
+them. Intel processors have had them since about 2013 (the Pentium, Celeron and Atom lines only
+later) and AMD processors since about 2015. Without them a cross section takes 1.5 to 1.7 times
+as long, and its last bits differ. Other architectures (Apple silicon, for example) have one version of
+the code.
+
+A build for x86-64-v3 only is 2 to 8 % faster:
 
 ```bash
 RUSTFLAGS="-C target-cpu=x86-64-v3" pip install .
 ```
 
 The wheels, once published, will be built this way. On an older processor `import absrbrs` then
-raises an `ImportError`, and absrbrs has to be built from source without this option. Other
-architectures (Apple silicon, for example) need no option.
+raises an `ImportError`, and absrbrs has to be built from source without this option.
+
+The `absrbrs` crate chooses in the same way in any program that uses it.
 
 ## Building the documentation
 

@@ -16,8 +16,10 @@ mod weideman;
 
 pub use num_complex::Complex64;
 
+use crate::cpu::cpu_fn;
 use crate::{Error, Result};
 use accurate::Accurate;
+use composite::Composite;
 use fast::Fast;
 
 /// 1/√π.
@@ -52,6 +54,22 @@ pub struct Kernel {
 ///
 /// For Im z < 0 or NaN, both results are NaN.
 pub fn w(z: Complex64, tier: Tier) -> (Complex64, Complex64) {
+    match tier {
+        Tier::Fast => w_on::<Fast>(z),
+        Tier::Accurate => w_on::<Accurate>(z),
+    }
+}
+
+cpu_fn! {
+    /// [`w`] on the tier of `T`.
+    fn w_on<C>[T: Composite][T](z: Complex64) -> (Complex64, Complex64) {
+        w_with::<T::With<C>>(z)
+    }
+}
+
+/// [`w`] for the composite `T`.
+#[inline(always)]
+fn w_with<T: Composite>(z: Complex64) -> (Complex64, Complex64) {
     if z.im.is_nan() || z.im < 0.0 {
         let nan = Complex64::new(f64::NAN, f64::NAN);
         return (nan, nan);
@@ -59,10 +77,7 @@ pub fn w(z: Complex64, tier: Tier) -> (Complex64, Complex64) {
     let reflect = z.re < 0.0;
     // `+ 0.0` turns y = −0.0 into +0.0, so −0.0 gives the same bits as +0.0 in every region.
     let z = Complex64::new(if reflect { -z.re } else { z.re }, z.im + 0.0);
-    let (w, dw) = match tier {
-        Tier::Fast => composite::w::<Fast, true>(z),
-        Tier::Accurate => composite::w::<Accurate, true>(z),
-    };
+    let (w, dw) = composite::w::<T, true>(z);
     if reflect {
         (w.conj(), -dw.conj())
     } else {
@@ -92,11 +107,17 @@ pub fn kernel_value(x: f64, y: f64, tier: Tier) -> f64 {
     let x = if x < 0.0 { -x } else { x };
     let y = y + 0.0;
     let z = Complex64::new(x, y);
-    let (w, _) = match tier {
-        Tier::Fast => composite::w::<Fast, false>(z),
-        Tier::Accurate => composite::w::<Accurate, false>(z),
-    };
-    w.re
+    match tier {
+        Tier::Fast => value_on::<Fast>(z),
+        Tier::Accurate => value_on::<Accurate>(z),
+    }
+}
+
+cpu_fn! {
+    /// Re w(z) on the tier of `T`, for Re z ≥ 0 and Im z ≥ 0.
+    fn value_on<C>[T: Composite][T](z: Complex64) -> f64 {
+        composite::w::<T::With<C>, false>(z).0.re
+    }
 }
 
 /// The kernel triplet at every x of `x` for one y, into `k`, `k_x` and `k_y` (each as long as

@@ -17,8 +17,8 @@
 
 use super::mixing::Taper;
 use super::{Coefficients, LineProfile, MixedCoefficients, MixedProfile};
+use crate::cpu::{Cpu, cpu_fn};
 use crate::faddeeva::FRAC_1_SQRT_PI;
-use crate::faddeeva::composite::fma;
 
 /// The index of (H/D)⁰ in a series: the coefficient of (H/D)ⁿ is at `CONSTANT` + n, from n = −3.
 pub(crate) const CONSTANT: usize = 3;
@@ -44,7 +44,7 @@ struct Moments<const K: usize> {
 
 impl<const K: usize> Moments<K> {
     #[inline(always)]
-    fn new(p: &LineProfile, origin: Origin) -> Moments<K> {
+    fn new<C: Cpu>(p: &LineProfile, origin: Origin) -> Moments<K> {
         let scale = 1.0 / origin.length;
         let width = scale / p.inv_width;
         let offset = ((p.nu0 - origin.at) + p.shift) * scale;
@@ -61,8 +61,8 @@ impl<const K: usize> Moments<K> {
         (q.re[first + 1], q.im[first + 1]) = (a, b);
         for i in first + 2..K {
             let mv = (i - first - 1) as f64 * v;
-            q.re[i] = fma(a, q.re[i - 1], fma(-b, q.im[i - 1], mv * q.re[i - 2]));
-            q.im[i] = fma(a, q.im[i - 1], fma(b, q.re[i - 1], mv * q.im[i - 2]));
+            q.re[i] = C::fma(a, q.re[i - 1], C::fma(-b, q.im[i - 1], mv * q.re[i - 2]));
+            q.im[i] = C::fma(a, q.im[i - 1], C::fma(b, q.re[i - 1], mv * q.im[i - 2]));
         }
         q
     }
@@ -87,70 +87,79 @@ impl<const K: usize> Moments<K> {
 
     /// x times a series of w′: x = (D/H − (ν₀′ − c)/H) H/σ_D. Its last term is dropped.
     #[inline(always)]
-    fn times_x(&self, s: &Series<K>) -> Series<K> {
+    fn times_x<C: Cpu>(&self, s: &Series<K>) -> Series<K> {
         let inverse = 1.0 / self.width;
         let mut t = [0.0; K];
         for i in 0..K - 1 {
-            t[i] = inverse * fma(-self.offset, s[i], s[i + 1]);
+            t[i] = inverse * C::fma(-self.offset, s[i], s[i + 1]);
         }
         t
     }
 }
 
-/// Adds the σ of the line `p` to the first of `series`, and its derivatives with the coefficients
-/// `coefficients` to the others. σ is the same, bitwise, for any N.
-#[inline]
-pub(crate) fn add_wing<const K: usize, const N: usize>(
-    p: &LineProfile,
-    coefficients: &[Coefficients; N],
-    origin: Origin,
-    series: &mut [Series<K>],
-) {
-    let q = Moments::<K>::new(p, origin);
-    let factor = -p.amplitude * q.factor();
-    let Some((sigma, rows)) = series.split_first_mut() else {
-        return;
-    };
-    for (s, im) in sigma.iter_mut().zip(&q.im) {
-        *s = fma(factor, *im, *s);
-    }
-    if N > 0 {
-        let parts = parts(&q);
-        for (row, c) in rows.iter_mut().zip(coefficients) {
-            for (i, s) in row.iter_mut().enumerate() {
-                *s += c.dot(&[parts[0][i], parts[1][i], parts[2][i], parts[3][i]]);
+cpu_fn! {
+    /// Adds the σ of the line `p` to the first of `series`, and its derivatives with the
+    /// coefficients `coefficients` to the others. σ is the same, bitwise, for any N.
+    pub(crate) fn add_wing<C>[const K: usize, const N: usize][K, N](
+        p: &LineProfile,
+        coefficients: &[Coefficients; N],
+        origin: Origin,
+        series: &mut [Series<K>],
+    ) {
+        let q = Moments::<K>::new::<C>(p, origin);
+        let factor = -p.amplitude * q.factor();
+        let Some((sigma, rows)) = series.split_first_mut() else {
+            return;
+        };
+        for (s, im) in sigma.iter_mut().zip(&q.im) {
+            *s = C::fma(factor, *im, *s);
+        }
+        if N > 0 {
+            let parts = parts::<C, K>(&q);
+            for (row, c) in rows.iter_mut().zip(coefficients) {
+                for (i, s) in row.iter_mut().enumerate() {
+                    *s += c.dot(&[parts[0][i], parts[1][i], parts[2][i], parts[3][i]]);
+                }
             }
         }
     }
 }
 
-/// The adjoint sums of the line `p` ([`super::adjoint_sums`]) over what a series serves: `g` is the
-/// sum of the weights there times each power of H/D.
-#[inline]
-pub(crate) fn wing_adjoint_sums<const K: usize>(
-    p: &LineProfile,
-    origin: Origin,
-    g: &Series<K>,
-) -> [f64; 4] {
-    parts(&Moments::<K>::new(p, origin)).map(|part| dot(&part, g))
+cpu_fn! {
+    /// The adjoint sums of the line `p` ([`super::adjoint_sums`]) over what a series serves: `g` is
+    /// the sum of the weights there times each power of H/D.
+    pub(crate) fn wing_adjoint_sums<C>[const K: usize][K](
+        p: &LineProfile,
+        origin: Origin,
+        g: &Series<K>,
+    ) -> [f64; 4] {
+        dots::<C, K, 4>(&parts::<C, K>(&Moments::new::<C>(p, origin)), g)
+    }
 }
 
 /// The series of K, K_x, x K_x and K_y, what the adjoint sums are made of.
 #[inline(always)]
-fn parts<const K: usize>(q: &Moments<K>) -> [Series<K>; 4] {
+fn parts<C: Cpu, const K: usize>(q: &Moments<K>) -> [Series<K>; 4] {
     let factor = -q.factor();
     let k_x = q.slope(&q.im);
     [
         q.im.map(|im| factor * im),
         k_x,
-        q.times_x(&k_x),
+        q.times_x::<C>(&k_x),
         q.slope(&q.re),
     ]
 }
 
+/// The scalar product of each of `parts` with `g`.
 #[inline(always)]
-fn dot<const K: usize>(a: &Series<K>, b: &Series<K>) -> f64 {
-    a.iter().zip(b).fold(0.0, |sum, (a, b)| fma(*a, *b, sum))
+fn dots<C: Cpu, const K: usize, const M: usize>(parts: &[Series<K>; M], g: &Series<K>) -> [f64; M] {
+    let mut sums = [0.0; M];
+    for (sum, part) in sums.iter_mut().zip(parts) {
+        for (a, b) in part.iter().zip(g) {
+            *sum = C::fma(*a, *b, *sum);
+        }
+    }
+    sums
 }
 
 /// The taper T as a polynomial in D/H, lowest power first, for a line at the offset `offset` = (ν₀′
@@ -183,67 +192,72 @@ fn taper<const K: usize>(p: &MixedProfile, q: &Moments<K>) -> Option<[f64; 5]> {
 /// The series `s` times the polynomial `t` in D/H. The powers of a line's own series start at
 /// (H/D)¹, so all of the product's are kept.
 #[inline(always)]
-fn times<const K: usize>(s: &Series<K>, t: &[f64; 5]) -> Series<K> {
-    std::array::from_fn(|i| {
-        let mut sum = 0.0;
+fn times<C: Cpu, const K: usize>(s: &Series<K>, t: &[f64; 5]) -> Series<K> {
+    let mut product = [0.0; K];
+    for (i, sum) in product.iter_mut().enumerate() {
         for (k, t) in t.iter().enumerate() {
             if i + k < K {
-                sum = fma(*t, s[i + k], sum);
-            }
-        }
-        sum
-    })
-}
-
-/// Adds the σ of the line `p`, with its mixing and its taper, to the first of `series`, and its
-/// derivatives with the coefficients `coefficients` to the others. σ is the same, bitwise, for any
-/// N.
-#[inline]
-pub(crate) fn add_mixed_wing<const K: usize, const N: usize>(
-    p: &MixedProfile,
-    coefficients: &[MixedCoefficients; N],
-    origin: Origin,
-    series: &mut [Series<K>],
-) {
-    let q = Moments::<K>::new(&p.line, origin);
-    let taper = taper(p, &q);
-    let [r, m] = p.amplitudes.map(|a| a * q.factor());
-    let mut f: Series<K> = std::array::from_fn(|i| fma(m, q.re[i], -r * q.im[i]));
-    if let Some(t) = &taper {
-        f = times(&f, t);
-    }
-    let Some((sigma, rows)) = series.split_first_mut() else {
-        return;
-    };
-    for (s, f) in sigma.iter_mut().zip(f) {
-        *s += f;
-    }
-    if N > 0 {
-        let parts = mixed_parts(p, &q, taper);
-        for (row, c) in rows.iter_mut().zip(coefficients) {
-            for (i, s) in row.iter_mut().enumerate() {
-                *s += c.dot(&std::array::from_fn(|k| parts[k][i]));
+                *sum = C::fma(*t, s[i + k], *sum);
             }
         }
     }
+    product
 }
 
-/// The adjoint sums of the line `p` ([`super::mixed_adjoint_sums`]) over what a series serves, as
-/// [`wing_adjoint_sums`].
-#[inline]
-pub(crate) fn mixed_wing_adjoint_sums<const K: usize>(
-    p: &MixedProfile,
-    origin: Origin,
-    g: &Series<K>,
-) -> [f64; 7] {
-    let q = Moments::<K>::new(&p.line, origin);
-    mixed_parts(p, &q, taper(p, &q)).map(|part| dot(&part, g))
+cpu_fn! {
+    /// Adds the σ of the line `p`, with its mixing and its taper, to the first of `series`, and its
+    /// derivatives with the coefficients `coefficients` to the others. σ is the same, bitwise, for
+    /// any N.
+    pub(crate) fn add_mixed_wing<C>[const K: usize, const N: usize][K, N](
+        p: &MixedProfile,
+        coefficients: &[MixedCoefficients; N],
+        origin: Origin,
+        series: &mut [Series<K>],
+    ) {
+        let q = Moments::<K>::new::<C>(&p.line, origin);
+        let taper = taper(p, &q);
+        let [r, m] = p.amplitudes.map(|a| a * q.factor());
+        let mut f = [0.0; K];
+        for (i, f) in f.iter_mut().enumerate() {
+            *f = C::fma(m, q.re[i], -r * q.im[i]);
+        }
+        if let Some(t) = &taper {
+            f = times::<C, K>(&f, t);
+        }
+        let Some((sigma, rows)) = series.split_first_mut() else {
+            return;
+        };
+        for (s, f) in sigma.iter_mut().zip(f) {
+            *s += f;
+        }
+        if N > 0 {
+            let parts = mixed_parts::<C, K>(p, &q, taper);
+            for (row, c) in rows.iter_mut().zip(coefficients) {
+                for (i, s) in row.iter_mut().enumerate() {
+                    *s += c.dot(&std::array::from_fn(|k| parts[k][i]));
+                }
+            }
+        }
+    }
+}
+
+cpu_fn! {
+    /// The adjoint sums of the line `p` ([`super::mixed_adjoint_sums`]) over what a series serves,
+    /// as [`wing_adjoint_sums`].
+    pub(crate) fn mixed_wing_adjoint_sums<C>[const K: usize][K](
+        p: &MixedProfile,
+        origin: Origin,
+        g: &Series<K>,
+    ) -> [f64; 7] {
+        let q = Moments::<K>::new::<C>(&p.line, origin);
+        dots::<C, K, 7>(&mixed_parts::<C, K>(p, &q, taper(p, &q)), g)
+    }
 }
 
 /// The series that make up the adjoint sums: K, L, K_x, x K_x, K_y and x K_y, with a taper times T,
 /// and F ∂T/∂x.
 #[inline(always)]
-fn mixed_parts<const K: usize>(
+fn mixed_parts<C: Cpu, const K: usize>(
     p: &MixedProfile,
     q: &Moments<K>,
     taper: Option<[f64; 5]>,
@@ -251,16 +265,19 @@ fn mixed_parts<const K: usize>(
     let factor = q.factor();
     let (k, l) = (q.im.map(|im| -factor * im), q.re.map(|re| factor * re));
     let (k_x, k_y) = (q.slope(&q.im), q.slope(&q.re));
-    let (x_k_x, x_k_y) = (q.times_x(&k_x), q.times_x(&k_y));
+    let (x_k_x, x_k_y) = (q.times_x::<C>(&k_x), q.times_x::<C>(&k_y));
     let mut parts = [k, l, k_x, x_k_x, k_y, x_k_y, [0.0; K]];
     if let Some(t) = taper {
-        let f: Series<K> = std::array::from_fn(|i| p.r * k[i] + p.m * l[i]);
+        let mut f = [0.0; K];
+        for i in 0..K {
+            f[i] = p.r * k[i] + p.m * l[i];
+        }
         // ∂T/∂x = (σ_D/H) ∂T/∂(D/H).
         let slope = [t[1], 2.0 * t[2], 3.0 * t[3], 4.0 * t[4], 0.0].map(|s| s * q.width);
         for part in &mut parts[..6] {
-            *part = times(part, &t);
+            *part = times::<C, K>(part, &t);
         }
-        parts[6] = times(&f, &slope);
+        parts[6] = times::<C, K>(&f, &slope);
     }
     parts
 }

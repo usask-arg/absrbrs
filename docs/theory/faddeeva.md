@@ -166,9 +166,10 @@ evaluated as two halves, its even and odd powers.
 
 ### Fused multiply-add
 
-Where the target has a fused multiply-add instruction (every aarch64 target, and x86-64 built
-with the `fma` target feature), the Horner steps of the polynomials, and
+Where there is a fused multiply-add instruction, the Horner steps of the polynomials, and
 the per-point multiply-adds of the profile layer, use it (`f64::mul_add`); elsewhere they use a separate
 multiplication and addition, because `mul_add` without the instruction is a slow library call.
-The last bits of both tiers therefore differ between platforms. On each platform the results are
+Every aarch64 processor has it. On x86-64 a build that does not require it looks for it at run time,
+together with AVX2. The last bits of both tiers therefore differ between platforms, and between an
+x86-64 processor with AVX2 and FMA and one without them. On each processor the results are
 deterministic (any thread count, any tiling), and the accuracy bounds hold on all of them.

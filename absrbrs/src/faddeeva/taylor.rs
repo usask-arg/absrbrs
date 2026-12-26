@@ -7,7 +7,7 @@
 
 use num_complex::Complex64;
 
-use super::composite::fma;
+use crate::cpu::Cpu;
 
 /// The spacing of the patch centres.
 const H: f64 = super::accurate::taylor_coefficients::H;
@@ -15,8 +15,8 @@ const H: f64 = super::accurate::taylor_coefficients::H;
 /// w(x + iy) and (when `DERIVATIVE`; otherwise 0) w′(x + iy) from the patch of x in `table`, for
 /// x and y in the table's strip. The value is the same arithmetic in both instantiations, so it
 /// is bitwise equal.
-#[inline]
-pub(crate) fn w<const DERIVATIVE: bool, const TERMS: usize, const PATCHES: usize>(
+#[inline(always)]
+pub(crate) fn w<C: Cpu, const DERIVATIVE: bool, const TERMS: usize, const PATCHES: usize>(
     table: &[[[f64; 2]; TERMS]; PATCHES],
     x: f64,
     y: f64,
@@ -29,37 +29,51 @@ pub(crate) fn w<const DERIVATIVE: bool, const TERMS: usize, const PATCHES: usize
     // kH/2 ≤ x ≤ 2kH). At x = 0, t = 0 and w is the centre's value: w(0) = 1 exactly.
     let t = x - k as f64 * H;
     // Horner's rule in z − xₖ = t + iy: p ← p·(t + iy) + cₙ.
-    let step = |(re, im): (f64, f64), [cr, ci]: [f64; 2]| {
-        (fma(re, t, fma(-im, y, cr)), fma(re, y, fma(im, t, ci)))
-    };
-    let top = c[TERMS - 1];
-    let w = c[..TERMS - 1]
-        .iter()
-        .rev()
-        .fold((top[0], top[1]), |p, &cn| step(p, cn));
+    let mut w = c[TERMS - 1];
+    for n in (0..TERMS - 1).rev() {
+        w = step::<C>(w, t, y, c[n]);
+    }
     if !DERIVATIVE {
-        return (Complex64::new(w.0, w.1), Complex64::new(0.0, 0.0));
+        return (Complex64::new(w[0], w[1]), Complex64::new(0.0, 0.0));
     }
     // w′ = Σₙ n cₖ,ₙ (z − xₖ)ⁿ⁻¹, n = 1 … TERMS − 1.
     let scaled = |n: usize| {
         let s = n as f64;
         [s * c[n][0], s * c[n][1]]
     };
-    let top = scaled(TERMS - 1);
-    let dw = (1..TERMS - 1)
-        .rev()
-        .fold((top[0], top[1]), |p, n| step(p, scaled(n)));
-    (Complex64::new(w.0, w.1), Complex64::new(dw.0, dw.1))
+    let mut dw = scaled(TERMS - 1);
+    for n in (1..TERMS - 1).rev() {
+        dw = step::<C>(dw, t, y, scaled(n));
+    }
+    (Complex64::new(w[0], w[1]), Complex64::new(dw[0], dw[1]))
+}
+
+/// p·(t + iy) + c.
+#[inline(always)]
+fn step<C: Cpu>([re, im]: [f64; 2], t: f64, y: f64, [c_re, c_im]: [f64; 2]) -> [f64; 2] {
+    [
+        C::fma(re, t, C::fma(-im, y, c_re)),
+        C::fma(re, y, C::fma(im, t, c_im)),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::Target;
     use crate::faddeeva::accurate;
 
     type Table<const TERMS: usize, const PATCHES: usize> = [[[f64; 2]; TERMS]; PATCHES];
 
     const ACCURATE: &Table<19, 77> = &accurate::taylor_coefficients::COEFFICIENTS;
+
+    fn value(table: &Table<19, 77>, x: f64, y: f64) -> (Complex64, Complex64) {
+        w::<Target, false, 19, 77>(table, x, y)
+    }
+
+    fn both(table: &Table<19, 77>, x: f64, y: f64) -> (Complex64, Complex64) {
+        w::<Target, true, 19, 77>(table, x, y)
+    }
 
     /// Neighbouring patches agree where they meet (x = (k − ½)H), so the kernel has no visible
     /// step: to |w| rather than K, since the parts of w are rounded separately.
@@ -69,7 +83,7 @@ mod tests {
             let x = (k as f64 - 0.5) * H;
             for y in [0.0, 1e-6, 1e-3, 0.01, 0.25] {
                 let left = with_patch(ACCURATE, k - 1, x, y);
-                let (right, _) = w::<false, _, _>(ACCURATE, x, y);
+                let (right, _) = value(ACCURATE, x, y);
                 assert!(
                     (left - right).norm() <= 2e-15 * right.norm(),
                     "x = {x}, y = {y}: {left} vs {right}"
@@ -82,7 +96,7 @@ mod tests {
     /// coefficient) with no residue from a neighbouring centre: Im w and Re w′ are exactly 0.
     #[test]
     fn exact_at_the_origin() {
-        let (w0, dw0) = w::<true, _, _>(ACCURATE, 0.0, 0.0);
+        let (w0, dw0) = both(ACCURATE, 0.0, 0.0);
         assert_eq!(w0, Complex64::new(1.0, 0.0));
         assert_eq!(dw0.re, 0.0);
         assert!((dw0.im - 2.0 * crate::faddeeva::FRAC_1_SQRT_PI).abs() <= 2e-16);
@@ -94,8 +108,8 @@ mod tests {
         for i in 0..9500 {
             let x = f64::from(i) * 1e-3;
             for y in [0.0, 5e-324, 1e-9, 0.01, 0.25] {
-                let value = w::<false, _, _>(ACCURATE, x, y).0;
-                assert_eq!(value, w::<true, _, _>(ACCURATE, x, y).0, "({x}, {y})");
+                let own = value(ACCURATE, x, y).0;
+                assert_eq!(own, both(ACCURATE, x, y).0, "({x}, {y})");
             }
         }
     }
