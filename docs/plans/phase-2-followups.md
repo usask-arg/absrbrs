@@ -416,5 +416,26 @@ Follows `docs/plans/2026-12-25-phase-2-part8-nitrogen-oxygen.md`. The use, the b
 
 ### Later
 
-- **The whole atmosphere against LBLRTM**, with all gases and continua together.
+- **The whole atmosphere against LBLRTM**, with all gases and continua together: part 9.
 - **MT_CKD's O₃ continuum and O₂'s in the ultraviolet** are in the same file, and are not planned: sasktran2 has tables for them.
+
+## Part 9: a whole atmosphere against LBLRTM
+
+Follows `docs/plans/2026-12-25-phase-2-part9-whole-atmosphere.md`. The results are in `docs/theory/lblrtm.md`, "A whole atmosphere". No code changed.
+
+### Found
+
+- **Nothing is missing in the infrared.** From 10 to 3250 cm⁻¹ the fluxes at the top and at the surface agree with LBLRTM's to 0.004 W m⁻², and the brightness temperatures at
+  the top to 0.013 to 0.026 K rms.
+- **The largest differences, up to 1.1 K at 667 cm⁻¹, are LBLRTM's reduction of the line mixing at low pressure.** absrbrs keeps the first-order formula. This is a decision to look at again if results must
+  match those of LBLRTM there.
+- **LBLRTM counts argon as N₂** in the column of its N₂ continuum. Documented; it needs no code.
+- **Atomic oxygen has no partition function** in TIPS-2021. Documented with a table that the user can pass.
+- **HITRAN's tables for N₂ and O₂** are as good as MT_CKD's for the fluxes (0.05 W m⁻²), but not below 250 cm⁻¹ at the top (0.8 K).
+- **Species-specific broadening is worth 0.003 K rms** in the most humid of the atmospheres, so it is not needed for parity.
+
+### Later
+
+- **MT_CKD's O₃ continuum** begins at 9000 cm⁻¹ and is what is missing in the near infrared. It is in the file that absrbrs reads MT_CKD's CO₂, N₂ and O₂ from.
+- **A partition function for atomic oxygen** could be built in, for the thermosphere.
+- **The comparison is not in the repository.** It needs LBLRTM, LNFL and AER's line file, and an hour or two of computing.
