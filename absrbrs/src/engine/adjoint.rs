@@ -11,15 +11,15 @@
 //! time. This departs from the parent spec §7.3 (per-tile partial sums combined in tile order),
 //! which would make the adjoint depend on where the tiles fall; see the phase 1c-ii follow-ups.
 //!
-//! With the Van Vleck–Huber shape σ = R(ν) σ′ and the lines make up σ′ (`line`): their weights are g R,
-//! and ∂L/∂T also has Σ g σ ∂ln R/∂T, from one evaluation of σ.
+//! With the Van Vleck–Huber shape σ = R(ν) σ′ and the lines make up σ′ (`line`): their weights are
+//! g R, and ∂L/∂T also has Σ g σ ∂ln R/∂T, from one evaluation of σ.
 
 use rayon::ThreadPool;
 
 use super::tile::Call;
 use super::{Condition, LineByLine, check_len, run, validate_conditions};
 use crate::lines::LineField;
-use crate::profile::{self, Coefficients, LineProfile};
+use crate::profile::{self, CONSTANT, Coefficients, LineProfile, Origin, Series};
 use crate::state::{LineJacobians, Mixing};
 use crate::{Error, Result};
 
@@ -37,7 +37,15 @@ const MAX_BATCH: usize = 64;
 const CHUNK: usize = 16;
 
 /// The contribution of one line at one condition: ∂L/∂(each field), then ∂L/∂(T, p, VMR).
-type Contribution = [f64; LineField::COUNT + 3];
+pub(super) type Contribution = [f64; LineField::COUNT + 3];
+
+/// Points of the window of a line `p`, relative to the origin that its ν₀ is relative to, and their
+/// weights: the grid points, or some of the points in their place (`wings`).
+pub(super) struct Part<'a> {
+    pub grid: &'a [f64],
+    pub g: &'a [f64],
+    pub p: LineProfile,
+}
 
 /// The gradient of a scalar L with respect to the line fields and the state, from
 /// [`LineByLine::cross_section_vjp`].
@@ -134,31 +142,49 @@ impl LineByLine {
             ratios: &ratios,
         };
         // With the radiation term, σ = R(ν) σ′: the lines' weights for σ′ are g R.
-        let radiation = self.radiation(&call, grad, pool)?;
+        let wings = self.wings(grid);
+        let radiation = self.radiation(&call, grad, wings.is_some(), pool)?;
         let grad = radiation.as_ref().map_or(grad, |r| &r.0[..]);
         let lines = self.candidate_lines(grid);
         let (start, n) = (lines.start, lines.len());
         // ∂L/∂(fields) of the lines that reach the grid, summed in condition order.
         let mut sums = vec![[0.0; LineField::COUNT]; n];
         let size = n.max(1) * std::mem::size_of::<Contribution>();
-        let batch_len = (BATCH_BYTES / size).clamp(1, MAX_BATCH);
+        let mut batch_len = (BATCH_BYTES / size).clamp(1, MAX_BATCH);
+        if wings.is_some() {
+            // Each condition of a batch has its weights at the nodes too.
+            batch_len = batch_len.min(pool.map_or(1, ThreadPool::current_num_threads));
+        }
+        let mut weights = Vec::new();
         for first in (0..conditions.len()).step_by(batch_len) {
             let batch = first..conditions.len().min(first + batch_len);
             let mut contributions: Vec<Contribution> =
                 vec![[0.0; LineField::COUNT + 3]; batch.len() * n];
-            let tasks: Vec<_> = contributions
-                .chunks_mut(n.max(1))
-                .zip(batch.clone())
-                .flat_map(|(row, c)| {
-                    row.chunks_mut(CHUNK)
-                        .enumerate()
-                        .map(move |(k, chunk)| (c, start + k * CHUNK, chunk))
-                })
-                .collect();
-            run(pool, tasks, |(c, line, chunk)| {
-                let g = &grad[c * grid.len()..(c + 1) * grid.len()];
-                self.adjoint_task(&call, c, g, line, chunk);
-            });
+            if let Some(wings) = &wings {
+                self.interpolated_adjoint(
+                    &call,
+                    wings,
+                    batch.clone(),
+                    grad,
+                    &mut weights,
+                    &mut contributions,
+                    pool,
+                );
+            } else {
+                let tasks: Vec<_> = contributions
+                    .chunks_mut(n.max(1))
+                    .zip(batch.clone())
+                    .flat_map(|(row, c)| {
+                        row.chunks_mut(CHUNK)
+                            .enumerate()
+                            .map(move |(k, chunk)| (c, start + k * CHUNK, chunk))
+                    })
+                    .collect();
+                run(pool, tasks, |(c, line, chunk)| {
+                    let g = &grad[c * grid.len()..(c + 1) * grid.len()];
+                    self.adjoint_task(&call, c, g, line, chunk);
+                });
+            }
             for (row, c) in contributions.chunks(n.max(1)).zip(batch) {
                 let mut s = [0.0; 3];
                 for (sum, contribution) in sums.iter_mut().zip(row) {
@@ -186,12 +212,14 @@ impl LineByLine {
         Ok(LineGradient { fields, state })
     }
 
-    /// With the Van Vleck–Huber shape, `grad` times R(ν), and the part of each condition's ∂L/∂T that
-    /// comes from R: Σ g σ ∂ln R/∂T, in grid order.
+    /// With the Van Vleck–Huber shape, `grad` times R(ν), and the part of each condition's ∂L/∂T
+    /// that comes from R: Σ g σ ∂ln R/∂T, in grid order. R is that of runs of points if `in_runs`,
+    /// as with interpolated wings.
     fn radiation(
         &self,
         call: &Call<'_>,
         grad: &[f64],
+        in_runs: bool,
         pool: Option<&ThreadPool>,
     ) -> Result<Option<(Vec<f64>, Vec<f64>)>> {
         if !self.options.van_vleck_huber {
@@ -201,28 +229,21 @@ impl LineByLine {
         let mut sigma = vec![0.0; grad.len()];
         self.cross_section(call.grid, call.conditions, &mut sigma, pool)?;
         let n = call.grid.len();
-        let rows = weights.chunks_mut(n).zip(sigma.chunks(n)).enumerate();
-        let temperature = rows.map(|(c, (weights, sigma))| {
-            let Some(radiation) = self.condition(call, c).radiation else {
-                return 0.0;
-            };
-            let points = weights.iter_mut().zip(sigma).zip(call.grid);
-            points
-                .map(|((g, s), &nu)| {
-                    let term = *g * s * radiation.log_slope(nu);
-                    *g *= radiation.at(nu);
-                    term
-                })
-                .sum()
+        let mut temperature = vec![0.0; call.conditions.len()];
+        let rows = weights.chunks_mut(n).zip(sigma.chunks(n));
+        let tasks: Vec<_> = rows.zip(&mut temperature).enumerate().collect();
+        run(pool, tasks, |(c, ((weights, sigma), temperature))| {
+            if let Some(radiation) = self.condition(call, c).radiation {
+                *temperature = radiation.weigh(call.grid, sigma, weights, in_runs);
+            }
         });
-        let temperature = temperature.collect();
         Ok(Some((weights, temperature)))
     }
 
     /// One adjoint task: the contributions of the lines `first..first + out.len()` at condition
-    /// `condition`, with `g` = ∂L/∂σ on the grid at that condition (times R(ν) with the Van Vleck–Huber
-    /// shape). Each is computed over the line's whole window; a line whose window misses the grid
-    /// contributes zero.
+    /// `condition`, with `g` = ∂L/∂σ on the grid at that condition (times R(ν) with the Van
+    /// Vleck–Huber shape). Each is computed over the line's whole window; a line whose window
+    /// misses the grid contributes zero.
     fn adjoint_task(
         &self,
         call: &Call<'_>,
@@ -245,35 +266,54 @@ impl LineByLine {
                 }
                 let (p, j) = self.line_jacobians(&at, line, mirrored);
                 let mixing = self.mixing(&at, line, mirrored);
-                self.add_adjoint(&call.grid[window.clone()], &g[window], p, &j, mixing, out);
+                let part = Part {
+                    grid: &call.grid[window.clone()],
+                    g: &g[window],
+                    p,
+                };
+                // No series: any number of coefficients will do.
+                self.add_adjoint::<{ CONSTANT + 1 }>(&p, &j, mixing, &[part], None, out);
             }
         }
     }
 
-    /// Adds the contribution of the line `p`, with its mixing if it has any, over the points `grid` of
-    /// its window to `out`; `j` holds the derivatives of its shape.
-    fn add_adjoint(
+    /// Adds the contribution of the line `p`, with its mixing if it has any, to `out`: over the
+    /// points `parts` of its window, and over what the series about an origin serves, with the sums
+    /// `series` of the weights there times the powers of H/D. `j` holds the derivatives of its
+    /// shape.
+    pub(super) fn add_adjoint<const K: usize>(
         &self,
-        grid: &[f64],
-        g: &[f64],
-        p: LineProfile,
+        p: &LineProfile,
         j: &LineJacobians,
         mixing: Option<Mixing>,
+        parts: &[Part<'_>],
+        series: Option<(Origin, &Series<K>)>,
         out: &mut Contribution,
     ) {
         let tier = self.options.tier;
         let states = [j.state.temperature, j.state.pressure, j.state.vmr];
         let directions = j.line.iter().chain(&states);
-        let coefficients = directions.map(|d| Coefficients::for_profile(&p, d));
-        let unmixed = |p: &LineProfile| {
-            let sums = profile::adjoint_sums(grid, g, p, tier);
-            match self.pedestal(p) {
-                Some(pedestal) => pedestal.adjoint_sums(sums, g),
+        let coefficients = directions.map(|d| Coefficients::for_profile(p, d));
+        // The sums of the line with its amplitude times `factor`, less its pedestal: they do not
+        // depend on the amplitude.
+        let unmixed = || {
+            let less_pedestal = |sums, total: &dyn Fn() -> f64| match self.pedestal(p) {
+                Some(pedestal) => pedestal.adjoint_sums(sums, total()),
                 None => sums,
+            };
+            let mut sums = [0.0; 4];
+            for Part { grid, g, p } in parts {
+                let part = profile::adjoint_sums(grid, g, p, tier);
+                add(&mut sums, less_pedestal(part, &|| profile::sum(g)));
             }
+            if let Some((origin, g)) = series {
+                let part = profile::wing_adjoint_sums(p, origin, g);
+                add(&mut sums, less_pedestal(part, &|| g[CONSTANT]));
+            }
+            sums
         };
         let Some(m) = mixing else {
-            let sums = unmixed(&p);
+            let sums = unmixed();
             for (o, c) in out.iter_mut().zip(coefficients) {
                 *o += c.dot(&sums);
             }
@@ -286,19 +326,43 @@ impl LineByLine {
             d[LineField::COUNT + 1] = m.pressure;
             d
         };
-        let (mixed, m) = if self.options.subtract_pedestal {
-            let sums = unmixed(&p.scaled(m.r));
+        let mixed = |p: &LineProfile| {
+            if self.options.subtract_pedestal {
+                self.dispersion(*p, &m)
+            } else {
+                (self.mixed(*p, &m), m)
+            }
+        };
+        if self.options.subtract_pedestal {
+            let sums = unmixed();
             let own = out.iter_mut().zip(coefficients.clone()).zip(d_mixing(&m));
             for ((o, c), [dr, _]) in own {
-                *o += c.scaled(&p, [m.r, dr]).dot(&sums);
+                *o += c.scaled(p, [m.r, dr]).dot(&sums);
             }
-            self.dispersion(p, &m)
-        } else {
-            (self.mixed(p, &m), m)
-        };
-        let sums = profile::mixed_adjoint_sums(grid, g, &mixed, tier);
+        }
+        let mut sums = [0.0; 7];
+        for Part { grid, g, p } in parts {
+            add(
+                &mut sums,
+                profile::mixed_adjoint_sums(grid, g, &mixed(p).0, tier),
+            );
+        }
+        let (mixed, m) = mixed(p);
+        if let Some((origin, g)) = series {
+            add(
+                &mut sums,
+                profile::mixed_wing_adjoint_sums(&mixed, origin, g),
+            );
+        }
         for ((o, c), d) in out.iter_mut().zip(coefficients).zip(d_mixing(&m)) {
             *o += mixed.coefficients(&c, d).dot(&sums);
         }
+    }
+}
+
+/// Adds `terms` to `sums`.
+fn add<const M: usize>(sums: &mut [f64; M], terms: [f64; M]) {
+    for (s, t) in sums.iter_mut().zip(terms) {
+        *s += t;
     }
 }

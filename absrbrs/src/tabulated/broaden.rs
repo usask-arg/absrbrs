@@ -1,13 +1,13 @@
 //! A table at a higher pressure than it was measured at: its convolution with a Lorentzian.
 
 use std::f64::consts::PI;
-
-use num_complex::Complex64;
+use std::sync::OnceLock;
 
 use crate::continuum::piecewise::Piecewise;
 
-/// The most steps of the even grid on which an uneven table is convolved.
-const MAX_STEPS: usize = 1 << 18;
+/// The base-2 logarithm of the most steps of the even grid on which an uneven table is convolved.
+const LOG_MAX_STEPS: u32 = 18;
+const MAX_STEPS: usize = 1 << LOG_MAX_STEPS;
 
 /// The cosine transform of a table, with which it can be convolved with Lorentzians of any width.
 ///
@@ -15,6 +15,7 @@ const MAX_STEPS: usize = 1 << 18;
 /// absorption there, and a table that ended in zeros would lose some of its own through the ends.
 /// The mirror at the upper end is followed by one at the next power of two of steps, for the fast
 /// Fourier transform.
+#[derive(Debug)]
 pub(super) struct Spectrum {
     first: f64,
     step: f64,
@@ -22,7 +23,6 @@ pub(super) struct Spectrum {
     even: bool,
     /// Of cos(πkj/m) at the step j, for k = 0 to m.
     coefficients: Vec<f64>,
-    fft: Fft,
 }
 
 /// A table after the convolution, at the wavenumbers of the table.
@@ -55,38 +55,35 @@ impl Spectrum {
         let y = if even { y } else { &resampled };
         let m = steps.next_power_of_two();
         let mirrored = |j: usize| if j <= steps { y[j] } else { y[2 * steps - j] };
-        let mut z: Vec<Complex64> = (0..2 * m)
-            .map(|j| Complex64::new(mirrored(j.min(2 * m - j)), 0.0))
-            .collect();
-        let fft = Fft::new(2 * m);
-        fft.run(&mut z);
-        let coefficients = z[..=m].iter().map(|c| c.re / (2 * m) as f64).collect();
+        let mut coefficients: Vec<f64> = (0..=m).map(mirrored).collect();
+        cosine_sums(&mut coefficients, &mut vec![0.0; m + 1]);
+        for c in &mut coefficients {
+            *c /= (2 * m) as f64;
+        }
         Spectrum {
             first,
             step,
             even,
             coefficients,
-            fft,
         }
     }
 
-    /// The table `y` at `x`, of which this is the transform, after the convolution with a Lorentzian
-    /// of half width `width` ≥ 0.
+    /// The table `y` at `x`, of which this is the transform, after the convolution with a
+    /// Lorentzian of half width `width` ≥ 0.
     pub fn broadened(&self, x: &[f64], y: &[f64], width: f64) -> Broadened {
-        // The change of the table, so that an uneven one is itself at width 0, and its derivative per
-        // step. Both are even in k, so their transforms are real, and one complex transform gives both.
+        // The change of the table, so that an uneven one is itself at width 0, and its derivative
+        // per step.
         let m = self.coefficients.len() - 1;
-        let mut z = vec![Complex64::default(); 2 * m];
+        let (mut change, mut by_step) = (vec![0.0; m + 1], vec![0.0; m + 1]);
         for (k, c) in self.coefficients.iter().enumerate() {
             // The transform of the Lorentzian is exp(−width κ), and that of the step's unit is 1.
             let per_step = PI * k as f64 / m as f64;
-            let change = (-width / self.step * per_step).exp_m1();
-            let value = Complex64::new(c * change, -c * per_step * (change + 1.0));
-            z[k] = value;
-            z[(2 * m - k) % (2 * m)] = value;
+            let factor = (-width / self.step * per_step).exp_m1();
+            change[k] = c * factor;
+            by_step[k] = -c * per_step * (factor + 1.0);
         }
-        self.fft.run(&mut z);
-        let at = |i: usize| {
+        cosine_sums(&mut change, &mut by_step);
+        let at = |z: &[f64], i: usize| {
             if self.even {
                 return z[i];
             }
@@ -94,53 +91,125 @@ impl Spectrum {
             let j = (position as usize).min(m - 1);
             z[j] + (z[j + 1] - z[j]) * (position - j as f64)
         };
-        let points = || (0..x.len()).map(at);
+        let points = 0..x.len();
         Broadened {
             values: if width == 0.0 {
                 y.to_vec()
             } else {
-                y.iter().zip(points()).map(|(y, z)| y + z.re).collect()
+                points.clone().map(|i| y[i] + at(&change, i)).collect()
             },
-            by_width: points().map(|z| z.im / self.step).collect(),
+            by_width: points.map(|i| at(&by_step, i) / self.step).collect(),
         }
     }
 }
 
-/// The discrete Fourier transform of a power of two of points, not normalised (radix 2, decimation in
-/// time).
-struct Fft {
-    /// exp(−2πik/n) for k < n/2.
-    twiddles: Vec<Complex64>,
+/// x_0 + (−1)^k x_m + 2 Σ x_j cos(πjk/m) over 0 < j < m, for k = 0 to m, in place of each of the
+/// two sequences of m + 1 numbers, m a power of two.
+///
+/// With M = m/2, the sums at the even k are those of the M + 1 numbers x_j + x_{m−j}. For the odd
+/// ones, v_j = x_j − x_{m−j} and ω = exp(−πi/2M), the Fourier transform of the M numbers ω^j (v_j +
+/// i v_{M−j}), of which the first is v_0, is the sums at k = 1, 5, 9, …, and then those at …, 11,
+/// 7, 3. It is one transform for both sequences, as the real and the imaginary part of one.
+fn cosine_sums(a: &mut [f64], b: &mut [f64]) {
+    let mut m = a.len() - 1;
+    let twiddles = Twiddles::of(m);
+    let (mut x, mut y) = (a.to_vec(), b.to_vec());
+    let (mut re, mut im) = (vec![0.0; m / 2], vec![0.0; m / 2]);
+    // `x` and `y` are folded until there is one step.
+    let mut stride = 1;
+    while m > 1 {
+        let half = m / 2;
+        let (re, im) = (&mut re[..half], &mut im[..half]);
+        let (cos, sin) = twiddles.of_half(m);
+        (re[0], im[0]) = (x[0] - x[m], y[0] - y[m]);
+        for j in 1..half {
+            let v = |x: &[f64]| (x[j] - x[m - j], x[half - j] - x[half + j]);
+            let ((x, x_i), (y, y_i)) = (v(&x), v(&y));
+            let (r, i) = (x - y_i, y + x_i);
+            (re[j], im[j]) = (r * cos[j] - i * sin[j], r * sin[j] + i * cos[j]);
+        }
+        twiddles.transform(re, im);
+        for k in 0..half {
+            let from = if k % 2 == 0 { k / 2 } else { half - 1 - k / 2 };
+            let to = stride * (2 * k + 1);
+            (a[to], b[to]) = (re[from], im[from]);
+        }
+        for j in 0..=half {
+            x[j] += x[m - j];
+            y[j] += y[m - j];
+        }
+        stride *= 2;
+        m = half;
+    }
+    (a[0], b[0]) = (x[0] + x[1], y[0] + y[1]);
+    (a[stride], b[stride]) = (x[0] - x[1], y[0] - y[1]);
 }
 
-impl Fft {
-    /// For `n` ≥ 2 points, a power of two.
-    fn new(n: usize) -> Fft {
-        let twiddle = |k: usize| Complex64::cis(-2.0 * PI * k as f64 / n as f64);
-        Fft {
-            twiddles: (0..n / 2).map(twiddle).collect(),
-        }
+/// The factors of the Fourier transforms of up to n points, a power of two.
+struct Twiddles {
+    /// The real and the imaginary part of exp(−πik/h) for k < h, at h + k, for each power of two h
+    /// ≤ n.
+    cos: Vec<f64>,
+    sin: Vec<f64>,
+}
+
+impl Twiddles {
+    /// Those for `n` points, which all threads share.
+    fn of(n: usize) -> &'static Twiddles {
+        const SIZES: usize = usize::BITS as usize;
+        static ALL: [OnceLock<Twiddles>; SIZES] = [const { OnceLock::new() }; SIZES];
+        ALL[n.trailing_zeros() as usize].get_or_init(|| Twiddles::new(n))
     }
 
-    fn run(&self, z: &mut [Complex64]) {
-        let n = z.len();
-        debug_assert_eq!(n, 2 * self.twiddles.len());
-        let unused = usize::BITS - n.trailing_zeros();
+    fn new(n: usize) -> Twiddles {
+        let (mut cos, mut sin) = (vec![1.0; 2 * n], vec![0.0; 2 * n]);
+        let mut half = 1;
+        while half <= n {
+            for k in 0..half {
+                let (s, c) = (PI * k as f64 / half as f64).sin_cos();
+                (cos[half + k], sin[half + k]) = (c, -s);
+            }
+            half *= 2;
+        }
+        Twiddles { cos, sin }
+    }
+
+    /// The real and the imaginary part of exp(−πik/h) for k < h = `half`.
+    fn of_half(&self, half: usize) -> (&[f64], &[f64]) {
+        let range = half..2 * half;
+        (&self.cos[range.clone()], &self.sin[range])
+    }
+
+    /// The Fourier transform Σ z_j exp(−2πijk/n) of the n numbers with the real parts `re` and the
+    /// imaginary parts `im` in their place (radix 2, decimation in time).
+    fn transform(&self, re: &mut [f64], im: &mut [f64]) {
+        let n = re.len();
+        debug_assert!(n.is_power_of_two() && n == im.len());
         for i in 0..n {
-            let j = i.reverse_bits() >> unused;
+            // The bits of i in reverse; `n` = 1 has none.
+            let j = (i
+                .reverse_bits()
+                .checked_shr(usize::BITS - n.trailing_zeros()))
+            .unwrap_or(0);
             if i < j {
-                z.swap(i, j);
+                re.swap(i, j);
+                im.swap(i, j);
             }
         }
         let mut half = 1;
         while half < n {
-            let stride = n / (2 * half);
-            for block in z.chunks_exact_mut(2 * half) {
-                let (low, high) = block.split_at_mut(half);
-                let twiddles = self.twiddles.iter().step_by(stride);
-                for ((a, b), w) in low.iter_mut().zip(high).zip(twiddles) {
-                    let t = *b * w;
-                    (*a, *b) = (*a + t, *a - t);
+            let (cos, sin) = self.of_half(half);
+            let blocks = re.chunks_exact_mut(2 * half);
+            for (re, im) in blocks.zip(im.chunks_exact_mut(2 * half)) {
+                let (a_re, b_re) = re.split_at_mut(half);
+                let (a_im, b_im) = im.split_at_mut(half);
+                let (a_re, a_im) = (&mut a_re[..half], &mut a_im[..half]);
+                let (b_re, b_im) = (&mut b_re[..half], &mut b_im[..half]);
+                for k in 0..half {
+                    let t_re = b_re[k] * cos[k] - b_im[k] * sin[k];
+                    let t_im = b_re[k] * sin[k] + b_im[k] * cos[k];
+                    (a_re[k], b_re[k]) = (a_re[k] + t_re, a_re[k] - t_re);
+                    (a_im[k], b_im[k]) = (a_im[k] + t_im, a_im[k] - t_im);
                 }
             }
             half *= 2;
@@ -153,24 +222,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_transform_is_the_sum() {
-        for n in [2usize, 4, 8, 64] {
-            let x: Vec<Complex64> = (0..n)
-                .map(|i| Complex64::new((1.3 * i as f64).sin(), (0.7 * (i * i) as f64).cos()))
-                .collect();
-            let mut z = x.clone();
-            Fft::new(n).run(&mut z);
-            for (k, z) in z.iter().enumerate() {
-                let sum: Complex64 = (x.iter().enumerate())
-                    .map(|(j, x)| x * Complex64::cis(-2.0 * PI * ((j * k) % n) as f64 / n as f64))
-                    .sum();
-                assert!((z - sum).norm() < 1e-13, "{n} points, {k}: {z} vs {sum}");
+    fn the_sums_are_those_of_cosines() {
+        for m in [1usize, 2, 4, 8, 64] {
+            let x: Vec<f64> = (0..=m).map(|i| (1.3 * i as f64).sin()).collect();
+            let y: Vec<f64> = (0..=m).map(|i| (0.7 * (i * i) as f64).cos()).collect();
+            let (mut a, mut b) = (x.clone(), y.clone());
+            cosine_sums(&mut a, &mut b);
+            for (x, a) in [(x, a), (y, b)] {
+                for (k, a) in a.iter().enumerate() {
+                    let cos = |j: usize| (PI * ((j * k) % (2 * m)) as f64 / m as f64).cos();
+                    let inner: f64 = (1..m).map(|j| x[j] * cos(j)).sum();
+                    let sum = x[0] + cos(m) * x[m] + 2.0 * inner;
+                    assert!((a - sum).abs() < 1e-13, "{m} steps, {k}: {a} vs {sum}");
+                }
             }
         }
     }
 
-    /// A convolution of Lorentzians is one with the sum of their widths; the derivative is that of the
-    /// closed form. The range is wide, for the mirror images to be far away.
+    /// A convolution of Lorentzians is one with the sum of their widths; the derivative is that of
+    /// the closed form. The range is wide, for the mirror images to be far away.
     #[test]
     fn a_lorentzian_becomes_a_wider_one() {
         let l = |nu: f64, w: f64| w / (PI * (nu * nu + w * w));
@@ -197,7 +267,8 @@ mod tests {
         }
     }
 
-    /// The integral stays, a constant too, and nothing becomes negative; at width 0 nothing changes.
+    /// The integral stays, a constant too, and nothing becomes negative; at width 0 nothing
+    /// changes.
     #[test]
     fn it_only_moves_the_absorption() {
         for n in [2usize, 3, 5, 17, 100, 129] {

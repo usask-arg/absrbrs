@@ -9,17 +9,17 @@ use super::line::{Pass, Radiation};
 use super::{Condition, LineByLine, LineJacobianLayout, State};
 use crate::lines::LineField;
 use crate::profile::{
-    self, Block, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile, Pedestal,
-    Point, Taper,
+    self, Block, CONSTANT, Coefficients, LineProfile, LineTerms, MixedCoefficients, MixedProfile,
+    Origin, Pedestal, Point, Series, Taper,
 };
 use crate::state::{LineShape, Mixing, PartitionRatio, StateJacobian};
 
-/// The largest number of grid points in a tile: each task of a call is one (condition, tile)
-/// pair, and each call chooses its tile size from the grid length, the condition count and
-/// the pool's thread count (about 16 tasks per thread, at least 1024 points, at most `TILE`;
-/// the last tile of each row may be shorter). The results do not depend on the tiling. 8192 since phase 1d (2048 before): fewer
-/// (line, tile) pairs, each with its line state and region ranges, made the single-threaded
-/// CO₂ benchmark about 15 % faster.
+/// The largest number of grid points in a tile: each task of a call is one (condition, tile) pair,
+/// and each call chooses its tile size from the grid length, the condition count and the pool's
+/// thread count (about 16 tasks per thread, at least 1024 points, at most `TILE`; the last tile of
+/// each row may be shorter). The results do not depend on the tiling. 8192 since phase 1d (2048
+/// before): fewer (line, tile) pairs, each with its line state and region ranges, made the
+/// single-threaded CO₂ benchmark about 15 % faster.
 pub const TILE: usize = 8192;
 
 /// The smallest tile of a call: below about a thousand points the per-(line, tile) costs
@@ -197,7 +197,7 @@ pub(super) fn combine(
 }
 
 /// The derivative of q with respect to `state`.
-fn pick(jacobian: &StateJacobian, state: State) -> &LineShape<f64> {
+pub(super) fn pick(jacobian: &StateJacobian, state: State) -> &LineShape<f64> {
     match state {
         State::Temperature => &jacobian.temperature,
         State::Pressure => &jacobian.pressure,
@@ -235,8 +235,8 @@ impl LineByLine {
     }
 
     /// The part A m L (1 − u²) of the line `p` with the mixing `mixing`, if the pedestals are
-    /// subtracted, and its mixing (r = 0). The other part is the line without mixing whose amplitude is
-    /// A r, less its pedestal.
+    /// subtracted, and its mixing (r = 0). The other part is the line without mixing whose
+    /// amplitude is A r, less its pedestal.
     pub(super) fn dispersion(&self, p: LineProfile, mixing: &Mixing) -> (MixedProfile, Mixing) {
         let mixing = mixing.dispersion();
         let taper = Taper::Linear(self.options.cutoff);
@@ -299,7 +299,13 @@ impl LineByLine {
 
     /// Adds the σ of the line `p`, with its mixing if it has any, to `out`, on the points `grid`
     /// of its window.
-    fn add_values(&self, grid: &[f64], p: LineProfile, mixing: Option<Mixing>, out: &mut [f64]) {
+    pub(super) fn add_values(
+        &self,
+        grid: &[f64],
+        p: LineProfile,
+        mixing: Option<Mixing>,
+        out: &mut [f64],
+    ) {
         let tier = self.options.tier;
         let unmixed = |p: &LineProfile, out: &mut [f64]| {
             profile::add_values(grid, p, tier, out);
@@ -316,11 +322,11 @@ impl LineByLine {
     }
 
     /// Adds the σ of the line `p`, with its mixing if it has any, and its derivatives to `out`, to
-    /// the state rows `rows` and to the values `lines` of the line parameters, on the points `grid` of
-    /// its window. `coefficients` are those of the directions `states`, and `targets` the terms of the
-    /// line parameters, without mixing.
+    /// the state rows `rows` and to the values `lines` of the line parameters, on the points `grid`
+    /// of its window. `coefficients` are those of the directions `states`, and `targets` the terms
+    /// of the line parameters, without mixing.
     #[allow(clippy::too_many_arguments)]
-    fn add_derivatives<const N: usize>(
+    pub(super) fn add_derivatives<const N: usize>(
         &self,
         grid: &[f64],
         p: LineProfile,
@@ -370,8 +376,48 @@ impl LineByLine {
         );
     }
 
-    /// [`add_derivatives`](Self::add_derivatives) for the line `p` without mixing, less its pedestal
-    /// if the pedestals are subtracted.
+    /// Adds the series of the line `p`, with its mixing if it has any, about `origin` to `series`:
+    /// that of σ and those of its derivatives, the same sums as in
+    /// [`add_derivatives`](Self::add_derivatives).
+    #[inline]
+    pub(super) fn add_series<const N: usize, const K: usize>(
+        &self,
+        p: &LineProfile,
+        mixing: Option<Mixing>,
+        states: &[State; N],
+        coefficients: &[Coefficients; N],
+        origin: Origin,
+        series: &mut [Series<K>],
+    ) {
+        let unmixed = |p: &LineProfile, c: &[Coefficients; N], series: &mut [Series<K>]| {
+            profile::add_wing(p, c, origin, series);
+            if let Some(pedestal) = self.pedestal(p) {
+                series[0][CONSTANT] -= pedestal.value();
+                for (row, c) in series[1..].iter_mut().zip(c) {
+                    row[CONSTANT] -= pedestal.derivative(c);
+                }
+            }
+        };
+        let Some(m) = mixing else {
+            unmixed(p, coefficients, series);
+            return;
+        };
+        let (mixed, m) = if self.options.subtract_pedestal {
+            let own = std::array::from_fn(|k| {
+                coefficients[k].scaled(p, [m.r, d_mixing(&m, states[k])[0]])
+            });
+            unmixed(&p.scaled(m.r), &own, series);
+            self.dispersion(*p, &m)
+        } else {
+            (self.mixed(*p, &m), m)
+        };
+        let coefficients: [_; N] =
+            std::array::from_fn(|k| mixed.coefficients(&coefficients[k], d_mixing(&m, states[k])));
+        profile::add_mixed_wing(&mixed, &coefficients, origin, series);
+    }
+
+    /// [`add_derivatives`](Self::add_derivatives) for the line `p` without mixing, less its
+    /// pedestal if the pedestals are subtracted.
     #[allow(clippy::too_many_arguments)]
     fn add_unmixed<const N: usize>(
         &self,
@@ -400,6 +446,7 @@ impl LineByLine {
                 let more = EachTarget {
                     targets,
                     lines: &mut *lines,
+                    start: 0,
                 };
                 profile::add_values_and_derivatives(grid, p, coefficients, tier, out, rows, more);
             }
@@ -462,17 +509,35 @@ impl LineByLine {
         }
     }
 
+    /// The task of the line parameters of `layout` alone: that of
+    /// [`combined_task`](Self::combined_task) for their slices. `out` is left as it is.
+    pub(super) fn lines_task(
+        &self,
+        call: &Call<'_>,
+        layout: &LineJacobianLayout,
+        task: Task<'_, 0>,
+    ) {
+        let mut sigma = vec![0.0; task.out.len()];
+        let task = Task {
+            out: &mut sigma,
+            ..task
+        };
+        self.combined_task(call, &[], layout, task, true);
+    }
+
     /// The combined task: σ, the N state directions `states` and the line parameters of
     /// `layout` at the task's grid points, from one kernel evaluation per point (the triplet, or
     /// the rational form's parts). Its slices of `out`, of the state rows and of the line block
     /// are overwritten. σ and the state rows equal those of
-    /// [`jacobian_task`](Self::jacobian_task) bitwise.
+    /// [`jacobian_task`](Self::jacobian_task) bitwise. With `lines_only`, the lines without a
+    /// parameter are left out, and only the line block is what it should be.
     pub(super) fn combined_task<const N: usize>(
         &self,
         call: &Call<'_>,
         states: &[State; N],
         layout: &LineJacobianLayout,
         task: Task<'_, N>,
+        lines_only: bool,
     ) {
         let Task {
             condition,
@@ -507,6 +572,9 @@ impl LineByLine {
             let first = t;
             while t < terms.len() && terms[t].line == l {
                 t += 1;
+            }
+            if lines_only && first == t {
+                continue;
             }
             let window = self.window(grid, self.centre(line, mirrored));
             if window.is_empty() {
@@ -571,7 +639,7 @@ fn d_mixing(mixing: &Mixing, state: State) -> [f64; 2] {
 impl Radiation {
     /// Multiplies σ, `out`, and its derivatives in the directions `states`, `rows`, at the points
     /// `grid` by R(ν): with the derivative of R with respect to T in that direction.
-    fn multiply<const N: usize>(
+    pub(super) fn multiply<const N: usize>(
         &self,
         grid: &[f64],
         states: &[State; N],
@@ -590,6 +658,68 @@ impl Radiation {
         }
     }
 
+    /// [`multiply`](Self::multiply) in runs of [`RUN`] points from the first of `grid` on, each
+    /// with one `tanh` ([`run`](Self::run)) where its points are near enough. The results depend on
+    /// where the runs start.
+    pub(super) fn multiply_in_runs<const N: usize>(
+        &self,
+        grid: &[f64],
+        states: &[State; N],
+        out: &mut [f64],
+        rows: &mut [&mut [f64]; N],
+    ) {
+        for (r, grid) in grid.chunks(RUN).enumerate() {
+            let points = r * RUN..r * RUN + grid.len();
+            let out = &mut out[points.clone()];
+            let mut rows = rows.each_mut().map(|row| &mut row[points.clone()]);
+            let Some(run) = self.run(grid[0], grid[grid.len() - 1]) else {
+                self.multiply(grid, states, out, &mut rows);
+                continue;
+            };
+            for (o, nu) in out.iter_mut().zip(grid) {
+                *o *= run.at(*nu);
+            }
+            for (row, state) in rows.iter_mut().zip(states) {
+                for (v, nu) in row.iter_mut().zip(grid) {
+                    *v *= run.at(*nu);
+                }
+                if *state == State::Temperature {
+                    for ((v, nu), o) in row.iter_mut().zip(grid).zip(&*out) {
+                        *v += run.log_slope(*nu) * o;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Multiplies the weights `g` of σ, `sigma`, at the points `grid` by R(ν), and returns the sum
+    /// of their products with σ ∂ln R/∂T before that, in order. R is that of
+    /// [`multiply_in_runs`](Self::multiply_in_runs) if `in_runs`, and that of
+    /// [`multiply`](Self::multiply) otherwise.
+    pub(super) fn weigh(&self, grid: &[f64], sigma: &[f64], g: &mut [f64], in_runs: bool) -> f64 {
+        let mut sum = 0.0;
+        let mut terms = [0.0; RUN];
+        for ((grid, sigma), g) in (grid.chunks(RUN).zip(sigma.chunks(RUN))).zip(g.chunks_mut(RUN)) {
+            let points = terms.iter_mut().zip(g).zip(sigma).zip(grid);
+            let run = in_runs.then(|| self.run(grid[0], grid[grid.len() - 1]));
+            if let Some(run) = run.flatten() {
+                for (((term, g), s), &nu) in points {
+                    *term = *g * s * run.log_slope(nu);
+                    *g *= run.at(nu);
+                }
+            } else {
+                for (((term, g), s), &nu) in points {
+                    *term = *g * s * self.log_slope(nu);
+                    *g *= self.at(nu);
+                }
+            }
+            for term in &terms[..grid.len()] {
+                sum += term;
+            }
+        }
+        sum
+    }
+
     /// Multiplies the values `slice` of a line parameter on the points `tile` of `grid` by R(ν).
     fn multiply_line(
         &self,
@@ -606,9 +736,12 @@ impl Radiation {
     }
 }
 
+/// The points of a run of [`Radiation::multiply_in_runs`].
+const RUN: usize = 32;
+
 /// A line parameter's term on a line: its coefficients, its slice of the task's `lines`, and the
 /// offset of the window's first point in it.
-type Target = (Coefficients, usize, usize);
+pub(super) type Target = (Coefficients, usize, usize);
 
 /// The parameter terms of a line with one target: its coefficients, and its values from the
 /// window's first point on.
@@ -620,6 +753,14 @@ struct OneTarget<'a> {
 impl LineTerms for OneTarget<'_> {
     // σ, two rows and this slice are too many for the one loop to vectorise.
     const BLOCKS_FROM: usize = 2;
+
+    #[inline(always)]
+    fn part(&mut self, range: &Range<usize>) -> impl LineTerms {
+        OneTarget {
+            c: self.c,
+            values: &mut self.values[range.clone()],
+        }
+    }
 
     #[inline(always)]
     fn add_at(&mut self, i: usize, x: f64, point: &Point) {
@@ -635,22 +776,34 @@ impl LineTerms for OneTarget<'_> {
 struct EachTarget<'t, 'a> {
     targets: &'t [Target],
     lines: &'t mut [LineSlice<'a>],
+    /// The first point of the part of the window that the terms are added to.
+    start: usize,
 }
 
 impl LineTerms for EachTarget<'_, '_> {
     const BLOCKS_FROM: usize = 0;
 
     #[inline(always)]
+    fn part(&mut self, range: &Range<usize>) -> impl LineTerms {
+        EachTarget {
+            targets: self.targets,
+            lines: &mut *self.lines,
+            start: self.start + range.start,
+        }
+    }
+
+    #[inline(always)]
     fn add_at(&mut self, i: usize, x: f64, point: &Point) {
         for &(c, slice, offset) in self.targets {
-            self.lines[slice].values[offset + i] += c.term_at(x, point);
+            self.lines[slice].values[offset + self.start + i] += c.term_at(x, point);
         }
     }
 
     #[inline(always)]
     fn add_block(&mut self, start: usize, block: &Block) {
         for (c, slice, offset) in self.targets {
-            block.add_terms(c, &mut self.lines[*slice].values[offset + start..]);
+            let first = offset + self.start + start;
+            block.add_terms(c, &mut self.lines[*slice].values[first..]);
         }
     }
 }

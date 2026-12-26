@@ -36,8 +36,36 @@ impl<'a> Piecewise<'a> {
             i += 1;
         }
         self.at = Some(i);
-        let s = (x - table[i]) / (table[i + 1] - table[i]);
-        (1.0 - s) * self.y[i] + s * self.y[i + 1]
+        self.interval(i)(x)
+    }
+
+    /// y in the interval that starts at the index `i`.
+    #[inline(always)]
+    fn interval(&self, i: usize) -> impl Fn(f64) -> f64 + use<> {
+        let (a, b) = (self.x[i], self.x[i + 1]);
+        let (y_a, y_b) = (self.y[i], self.y[i + 1]);
+        move |x| {
+            let s = (x - a) / (b - a);
+            (1.0 - s) * y_a + s * y_b
+        }
+    }
+
+    /// [`read`](Self::read) at each of `xs`, which increase, into `ys` (as long): bitwise the same,
+    /// in one loop per interval, which vectorises where the table is coarser than `xs`.
+    pub fn read_all(&mut self, xs: &[f64], ys: &mut [f64]) {
+        let mut done = 0;
+        while let Some(&x) = xs.get(done) {
+            ys[done] = self.read(x);
+            done += 1;
+            let i = self.at.unwrap_or(0);
+            let end = self.x[i + 1];
+            let n = xs[done..].iter().take_while(|&&x| x <= end).count();
+            let y = self.interval(i);
+            for (to, x) in ys[done..done + n].iter_mut().zip(&xs[done..done + n]) {
+                *to = y(*x);
+            }
+            done += n;
+        }
     }
 }
 

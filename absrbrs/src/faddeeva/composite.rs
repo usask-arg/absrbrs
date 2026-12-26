@@ -1,6 +1,6 @@
-//! What the tiers share. Each tier is a composite of the same methods: Taylor patches near the
-//! real axis, the Laplace continued fraction in rational form in bands of |z|, and Weideman's
-//! rational approximation in between (docs/theory/faddeeva.md). A tier is a type that implements
+//! What the tiers share. Each tier is a composite of a form for a strip near the real axis, the
+//! Laplace continued fraction in rational form in bands of |z|, and a form for the core in between
+//! (docs/theory/faddeeva.md). A tier is a type that implements
 //! [`Composite`]: its region edges, the depth of each band, and its tables. The classification
 //! ([`region`]), the kernel ([`w`]) and the loops of the profile layer are generic over it, so
 //! that each tier gets loops of its own.
@@ -29,8 +29,8 @@ pub(crate) fn fma(a: f64, b: f64, c: f64) -> f64 {
 /// fraction's depths ([`Composite::BANDS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Region {
-    /// y ≤ Y_STRIP and x < X_TAYLOR: the Taylor patches about the real axis.
-    Taylor,
+    /// y ≤ Y_STRIP and x < X_TAYLOR: the tier's form about the real axis.
+    Strip,
     /// y < Y_GAUSS and X_TAYLOR ≤ x < X_GAUSS_MAX: exp(−z²) plus the continued fraction.
     Gauss,
     /// |z|² ≥ R_HUGE²: depth 0 through `hypot`, finite up to |z| = f64::MAX.
@@ -47,8 +47,8 @@ pub(crate) enum Region {
     Cf5,
     /// Depth 9, rational in x².
     Cf9,
-    /// Everything else: Weideman's rational approximation.
-    Weideman,
+    /// Everything else: the tier's form for the core.
+    Core,
 }
 
 /// One tier's composite. The first matching row of its table in docs/theory/faddeeva.md is
@@ -56,10 +56,10 @@ pub(crate) enum Region {
 pub(crate) trait Composite {
     /// The tier.
     const TIER: Tier;
-    /// The height of the near-axis strip: y ≤ Y_STRIP and x < X_TAYLOR selects the Taylor
-    /// patches.
+    /// The height of the near-axis strip: y ≤ Y_STRIP and x < X_TAYLOR selects
+    /// [`Region::Strip`].
     const Y_STRIP: f64;
-    /// In the strip, the Taylor patches for x < X_TAYLOR.
+    /// The length of the strip's form, which on the Accurate tier is a table of Taylor patches.
     const X_TAYLOR: f64;
     /// The Gauss continued fraction for y < Y_GAUSS and X_TAYLOR ≤ x < X_GAUSS_MAX; from Y_GAUSS
     /// up, the |z| bands, which lack w's exp(−x²) term.
@@ -74,12 +74,52 @@ pub(crate) trait Composite {
     /// the powers of |z| in the outermost band's form (up to 1/B²) leave the range of f64.
     const R_HUGE: f64;
 
-    /// w and (when `DERIVATIVE`; otherwise 0) w′ by the Taylor patches, in [`Region::Taylor`].
-    fn taylor<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64);
-    /// The same by exp(−z²) plus the continued fraction, in [`Region::Gauss`].
-    fn gauss<const DERIVATIVE: bool>(x: f64, y: f64) -> (Complex64, Complex64);
-    /// The same by Weideman's approximation, in [`Region::Weideman`].
-    fn weideman<const DERIVATIVE: bool>(z: Complex64) -> (Complex64, Complex64);
+    /// The |x| up to which the forms of the strip (for y ≤ Y_STRIP) and of the core (above it) are
+    /// good, whatever the region: 0 if they are not outside theirs. The profile layer then uses one
+    /// of them for all points near a line.
+    const ONE_FORM_TO: f64;
+
+    /// w in [`Region::Strip`], [`Region::Gauss`] and [`Region::Core`].
+    type Strip: Form;
+    type Gauss: Form;
+    type Core: Form;
+
+    /// Those at y.
+    fn strip(y: f64) -> Self::Strip;
+    fn gauss(y: f64) -> Self::Gauss;
+    fn core(y: f64) -> Self::Core;
+}
+
+/// w at one y, for any x of a region: what depends on y alone is in the value.
+pub(crate) trait Form: Copy {
+    /// w(x + iy) and (when `DERIVATIVE`; otherwise 0) w′(x + iy), for x ≥ 0. The real part of w is
+    /// bitwise the same in both.
+    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64);
+}
+
+/// Evaluates `$body` with `$form` bound to the [`Form`] of `$region` at y = `$y` for the tier
+/// `$tier`, one copy per region outside the bands.
+macro_rules! with_form {
+    ($tier:ty, $region:expr, $y:expr, |$form:ident| $body:expr) => {
+        match $region {
+            Region::Gauss => {
+                let $form = <$tier>::gauss($y);
+                $body
+            }
+            Region::Strip => {
+                let $form = <$tier>::strip($y);
+                $body
+            }
+            Region::Lorentzian => {
+                let $form = Lorentzian { y: $y };
+                $body
+            }
+            _ => {
+                let $form = <$tier>::core($y);
+                $body
+            }
+        }
+    };
 }
 
 /// Whether `T` has a band of `region`: false for every region that is not rational.
@@ -133,8 +173,8 @@ macro_rules! with_rational {
 pub(crate) use with_rational;
 
 /// The region of `T`'s composite at x + iy, for x ≥ 0 and y ≥ 0: the first matching row of the
-/// tier's table in docs/theory/faddeeva.md. The near-axis strip is tested first (the Taylor
-/// patches, and below Y_GAUSS the Gauss continued fraction); the |z| bands then compare
+/// tier's table in docs/theory/faddeeva.md. The near-axis strip is tested first (its own
+/// form, and below Y_GAUSS the Gauss continued fraction); the |z| bands then compare
 /// r² = x·x + y·y with the square of each band's edge, which is non-decreasing in x at fixed y
 /// (IEEE multiplication and addition are monotone), so each band edge is crossed once. At fixed y
 /// the region is therefore one interval of |x| each, as the profile layer's ranges need.
@@ -142,13 +182,24 @@ pub(crate) use with_rational;
 pub(crate) fn region<T: Composite>(x: f64, y: f64) -> Region {
     if y <= T::Y_STRIP {
         if x < T::X_TAYLOR {
-            return Region::Taylor;
+            return Region::Strip;
         }
         if y < T::Y_GAUSS && x < T::X_GAUSS_MAX {
             return Region::Gauss;
         }
     }
     band::<T>(x, y)
+}
+
+/// The region whose form is good at y for all |x| ≤ `farthest`, if there is one
+/// ([`Composite::ONE_FORM_TO`]).
+#[inline]
+pub(crate) fn one_form<T: Composite>(farthest: f64, y: f64) -> Option<Region> {
+    (farthest <= T::ONE_FORM_TO && y <= T::ONE_FORM_TO).then_some(if y <= T::Y_STRIP {
+        Region::Strip
+    } else {
+        Region::Core
+    })
 }
 
 /// The |z| band of x + iy (x ≥ 0, y ≥ 0), outside the near-axis strip: the second part of
@@ -168,7 +219,7 @@ pub(crate) fn band<T: Composite>(x: f64, y: f64) -> Region {
     } else if r2 >= r_3 * r_3 {
         band_3
     } else {
-        Region::Weideman
+        Region::Core
     }
 }
 
@@ -217,111 +268,151 @@ pub(crate) fn w<T: Composite, const DERIVATIVE: bool>(z: Complex64) -> (Complex6
         region,
         y,
         |r| r.w::<DERIVATIVE>(x),
-        match region {
-            Region::Gauss => T::gauss::<DERIVATIVE>(x, y),
-            Region::Taylor => T::taylor::<DERIVATIVE>(x, y),
-            Region::Lorentzian => lorentzian::<DERIVATIVE>(x, y, x.hypot(y)),
-            _ => T::weideman::<DERIVATIVE>(z),
-        }
+        with_form!(T, region, y, |form| form.w::<DERIVATIVE>(x))
     )
 }
 
-/// Calls `f(i, K)` for each x = `xs[i]` (all in `region` at y once reflected to |x|), with K by
-/// that region's formula without its derivative: bitwise equal to
-/// `faddeeva::kernel_value(x, y, T::TIER)` for y ≥ 0 (already `+ 0.0`). The loop runs one formula,
-/// without per-point classification, on |x|. `region` is not one of the tier's bands: the profile
-/// layer evaluates those from the rational forms' parts (`with_rational!`), so the formulas here
-/// are those of the other regions only (the bands would get Weideman's, not bitwise the kernel's:
-/// a debug assertion, on in the tests, and the profile layer's bitwise tests against
-/// point-by-point evaluation guard it).
-///
-/// The loop is spelled out here and in [`w_in_region`] (the formulas are not): one
-/// loop shared by both, generic over the derivative, made the engine's O₂ values path 19%
-/// slower (phase 1c-ii, Task 1).
+/// The points that the forms evaluate together. In a loop over an array the compiler evaluates two
+/// or four at a time (`tools/check_vectorised.py`), which it did not in one that calls a closure at
+/// each point.
+pub(crate) const LANES: usize = 8;
+
+/// w and w′ at some points of one y: x, Re w, Im w, Re w′ and Im w′.
+pub(crate) struct Lanes {
+    pub x: [f64; LANES],
+    pub w: [[f64; LANES]; 2],
+    pub dw: [[f64; LANES]; 2],
+}
+
+impl Lanes {
+    /// w and w′ at the point `i`.
+    #[inline(always)]
+    pub fn at(&self, i: usize) -> (f64, Complex64, Complex64) {
+        let [re, im] = self.w;
+        let [d_re, d_im] = self.dw;
+        (
+            self.x[i],
+            Complex64::new(re[i], im[i]),
+            Complex64::new(d_re[i], d_im[i]),
+        )
+    }
+
+    /// The triplet at the point `i`.
+    #[inline(always)]
+    pub fn triplet(&self, i: usize) -> Kernel {
+        Kernel {
+            k: self.w[0][i],
+            k_x: self.dw[0][i],
+            k_y: -self.dw[1][i],
+        }
+    }
+}
+
+/// K at each of `x`.
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn form_values<F: Form>(form: &F, x: &[f64; LANES]) -> [f64; LANES] {
+    let mut k = [0.0; LANES];
+    for i in 0..LANES {
+        let x = x[i];
+        k[i] = form.w::<false>(if x < 0.0 { -x } else { x }).0.re;
+    }
+    k
+}
+
+/// w and (when `DERIVATIVE`; otherwise 0) w′ at each of `x`.
+#[cfg_attr(absrbrs_check_vectorised, inline(never))]
+#[cfg_attr(not(absrbrs_check_vectorised), inline(always))]
+fn form_w<F: Form, const DERIVATIVE: bool>(form: &F, x: &[f64; LANES]) -> Lanes {
+    let zero = [[0.0; LANES]; 2];
+    let mut lanes = Lanes {
+        x: *x,
+        w: zero,
+        dw: zero,
+    };
+    for i in 0..LANES {
+        let x = x[i];
+        let (w, dw) = form.w::<DERIVATIVE>(if x < 0.0 { -x } else { x });
+        // As `faddeeva::w`: w(−x + iy) = conj(w(x + iy)) negates Im w only, and
+        // w′(−x + iy) = −conj(w′(x + iy)) Re w′ only.
+        lanes.w[0][i] = w.re;
+        lanes.w[1][i] = if x < 0.0 { -w.im } else { w.im };
+        lanes.dw[0][i] = if x < 0.0 { -dw.re } else { dw.re };
+        lanes.dw[1][i] = dw.im;
+    }
+    lanes
+}
+
+/// The x of the points `grid` (at most [`LANES`]): the last one again after them.
+#[inline(always)]
+fn lanes(grid: &[f64], x: impl Fn(f64) -> f64) -> [f64; LANES] {
+    if let Ok(grid) = <&[f64; LANES]>::try_from(grid) {
+        return grid.map(x);
+    }
+    let last = grid.last().map_or(0.0, |nu| x(*nu));
+    let mut xs = [last; LANES];
+    for (to, nu) in xs.iter_mut().zip(grid) {
+        *to = x(*nu);
+    }
+    xs
+}
+
+/// Calls `f(start, K)` for the points of `grid` in blocks of [`LANES`] (the last one with fewer
+/// points, and something else after them), from the first point `start` on. The points are all in
+/// `region` at y, with x = `x(ν)` once reflected to |x|. K is by that region's formula without its
+/// derivative: bitwise equal to `faddeeva::kernel_value(x, y, T::TIER)` for y ≥ 0 (already `+
+/// 0.0`). `region` is not one of the tier's bands: the profile layer evaluates those from the
+/// rational forms' parts (`with_rational!`), so the formulas here are those of the other regions
+/// only (the bands would get the core's, not bitwise the kernel's: a debug assertion, on in the
+/// tests, and the profile layer's bitwise tests against point-by-point evaluation guard it).
+#[inline(always)]
 pub(crate) fn values_in_region<T: Composite>(
     region: Region,
     y: f64,
-    xs: impl Iterator<Item = f64>,
-    mut f: impl FnMut(usize, f64),
+    grid: &[f64],
+    x: impl Fn(f64) -> f64,
+    mut f: impl FnMut(usize, &[f64; LANES]),
 ) {
     debug_assert!(!has_band::<T>(region));
-    macro_rules! each {
-        (|$a:ident| $w:expr) => {
-            for (i, x) in xs.enumerate() {
-                let $a = if x < 0.0 { -x } else { x };
-                let (w, _): (Complex64, Complex64) = $w;
-                f(i, w.re);
-            }
-        };
-    }
-    match region {
-        Region::Gauss => each!(|a| T::gauss::<false>(a, y)),
-        Region::Taylor => each!(|a| T::taylor::<false>(a, y)),
-        Region::Lorentzian => each!(|a| lorentzian::<false>(a, y, a.hypot(y))),
-        _ => each!(|a| T::weideman::<false>(Complex64::new(a, y))),
-    }
-}
-
-/// Calls `f(i, x, triplet)` for each x = `xs[i]` (all in `region` at y once reflected to |x|),
-/// with the triplet by that region's formula: bitwise equal to `faddeeva::kernel(x, y, T::TIER)`
-/// for y ≥ 0 (already `+ 0.0`). The loop is [`w_in_region`]'s.
-pub(crate) fn triplets_in_region<T: Composite>(
-    region: Region,
-    y: f64,
-    xs: impl Iterator<Item = f64>,
-    mut f: impl FnMut(usize, f64, Kernel),
-) {
-    w_in_region::<T, true>(region, y, xs, |i, x, w, dw| {
-        f(
-            i,
-            x,
-            Kernel {
-                k: w.re,
-                k_x: dw.re,
-                k_y: -dw.im,
-            },
-        );
+    with_form!(T, region, y, |form| {
+        for (block, grid) in grid.chunks(LANES).enumerate() {
+            f(block * LANES, &form_values(&form, &lanes(grid, &x)));
+        }
     });
 }
 
-/// Calls `f(i, x, w, w′)` for each x = `xs[i]` (all in `region` at y once reflected to |x|), with
-/// w and (when `DERIVATIVE`; otherwise 0) w′ by that region's formula: bitwise equal to
+/// [`values_in_region`] for w and (when `DERIVATIVE`; otherwise 0) w′ : bitwise equal to
 /// `faddeeva::w(x + iy, T::TIER)` for y ≥ 0 (already `+ 0.0`), with the signs of Im w and Re w′
-/// restored for x < 0. As in [`values_in_region`], `region` is not one of the tier's bands.
+/// restored for x < 0.
 #[inline(always)]
 pub(crate) fn w_in_region<T: Composite, const DERIVATIVE: bool>(
     region: Region,
     y: f64,
-    xs: impl Iterator<Item = f64>,
-    mut f: impl FnMut(usize, f64, Complex64, Complex64),
+    grid: &[f64],
+    x: impl Fn(f64) -> f64,
+    mut f: impl FnMut(usize, &Lanes),
 ) {
     debug_assert!(!has_band::<T>(region));
-    macro_rules! each {
-        (|$a:ident| $w:expr) => {
-            for (i, x) in xs.enumerate() {
-                let $a = if x < 0.0 { -x } else { x };
-                let (w, dw): (Complex64, Complex64) = $w;
-                // As `faddeeva::w`: w(−x + iy) = conj(w(x + iy)) negates Im w only, and
-                // w′(−x + iy) = −conj(w′(x + iy)) Re w′ only.
-                let (w_im, dw_re) = if x < 0.0 {
-                    (-w.im, -dw.re)
-                } else {
-                    (w.im, dw.re)
-                };
-                f(
-                    i,
-                    x,
-                    Complex64::new(w.re, w_im),
-                    Complex64::new(dw_re, dw.im),
-                );
-            }
-        };
-    }
-    match region {
-        Region::Gauss => each!(|a| T::gauss::<DERIVATIVE>(a, y)),
-        Region::Taylor => each!(|a| T::taylor::<DERIVATIVE>(a, y)),
-        Region::Lorentzian => each!(|a| lorentzian::<DERIVATIVE>(a, y, a.hypot(y))),
-        _ => each!(|a| T::weideman::<DERIVATIVE>(Complex64::new(a, y))),
+    with_form!(T, region, y, |form| {
+        for (block, grid) in grid.chunks(LANES).enumerate() {
+            f(
+                block * LANES,
+                &form_w::<_, DERIVATIVE>(&form, &lanes(grid, &x)),
+            );
+        }
+    });
+}
+
+/// [`lorentzian`] at y.
+#[derive(Clone, Copy, Debug)]
+struct Lorentzian {
+    y: f64,
+}
+
+impl Form for Lorentzian {
+    #[inline(always)]
+    fn w<const DERIVATIVE: bool>(&self, x: f64) -> (Complex64, Complex64) {
+        lorentzian::<DERIVATIVE>(x, self.y, x.hypot(self.y))
     }
 }
 
@@ -374,8 +465,8 @@ mod tests {
     }
 
     /// The bands' edges are exact squares (R·R has no rounding error) and fall inwards, the
-    /// depth rises inwards, and the strip's regions fit the bands: the Taylor patches cover the
-    /// strip up to the innermost edge or beyond, so Weideman's region never meets the strip.
+    /// depth rises inwards, and the strip's regions fit the bands: the strip's form covers it up
+    /// to the innermost edge or beyond, so the core never meets the strip.
     fn bands_are_well_formed<T: Composite>() {
         for (r, _) in T::BANDS {
             assert_eq!(r.mul_add(r, -(r * r)), 0.0, "{r}");
@@ -404,7 +495,7 @@ mod tests {
         let (strip, y_gauss) = (T::Y_STRIP, T::Y_GAUSS);
         let mut edges = vec![
             // The x thresholds of the strip.
-            ((down(taylor), 0.0), Taylor, (taylor, 0.0), Gauss),
+            ((down(taylor), 0.0), Strip, (taylor, 0.0), Gauss),
             ((down(gauss), 0.0), Gauss, (gauss, 0.0), band_at(gauss)),
             // The y threshold of the Gauss continued fraction.
             (
@@ -414,9 +505,9 @@ mod tests {
                 band_at(taylor),
             ),
             ((20.0, down(y_gauss)), Gauss, (20.0, y_gauss), band_at(20.0)),
-            ((2.0, down(y_gauss)), Taylor, (2.0, y_gauss), Taylor),
+            ((2.0, down(y_gauss)), Strip, (2.0, y_gauss), Strip),
             // The strip's top: at the edge, then above it.
-            ((2.0, strip), Taylor, (2.0, up(strip)), Weideman),
+            ((2.0, strip), Strip, (2.0, up(strip)), Core),
             (
                 (taylor, strip),
                 band_at(taylor),
@@ -440,7 +531,7 @@ mod tests {
         // The |z| circles, off the strip (on the imaginary axis), and on the real axis beyond
         // the Gauss region.
         for n in 0..4 {
-            let below = if n < 3 { bands[n + 1].1 } else { Weideman };
+            let below = if n < 3 { bands[n + 1].1 } else { Core };
             let r = bands[n].0;
             edges.push(((0.0, down(r)), below, (0.0, r), bands[n].1));
             if r > gauss {

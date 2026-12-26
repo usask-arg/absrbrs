@@ -96,6 +96,7 @@ w = γ_air (296 K/T)^n_air (p − p′).
 
 This turns the spectrum at p′ into that at p, exactly if all lines have the width γ_air per atmosphere and neither shift nor mix. σ is continuous at p′. The integral over a
 table stays, to about 10⁻³: the table is continued beyond its ends by its mirror image, since nothing is known there and zeros would take absorption out of it.
+The convolution is a product of Fourier transforms. An object keeps the transforms of its tables, so the first call that needs one takes longer than the next.
 
 **The width is a guess unless you give it.** By default γ_air = 0.08 cm⁻¹/atm (half width at half maximum, at 296 K) and n_air = 0.75, about those of many
 heavy molecules. If you know the mean width of the molecule's lines, use that; 0 turns the broadening off, and σ is then constant above p′:

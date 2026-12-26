@@ -17,6 +17,7 @@
 
 mod mixing;
 mod pedestal;
+mod series;
 
 use std::marker::PhantomData;
 use std::ops::Range;
@@ -24,7 +25,7 @@ use std::ops::Range;
 #[cfg(test)]
 use crate::faddeeva;
 use crate::faddeeva::accurate::Accurate;
-use crate::faddeeva::composite::{self, Composite, Region, fma, with_rational};
+use crate::faddeeva::composite::{self, Composite, LANES, Region, fma, with_rational};
 use crate::faddeeva::fast::Fast;
 use crate::faddeeva::rational::{Parts, Rational, scales};
 use crate::faddeeva::{FRAC_1_SQRT_PI, Kernel, Tier};
@@ -33,7 +34,10 @@ pub(crate) use mixing::{
     MixedCoefficients, MixedProfile, Taper, add_mixed_values, add_mixed_values_and_derivatives,
     mixed_adjoint_sums,
 };
-pub(crate) use pedestal::{Pedestal, subtract};
+pub(crate) use pedestal::{Pedestal, subtract, sum};
+pub(crate) use series::{
+    CONSTANT, Origin, Series, add_mixed_wing, add_wing, mixed_wing_adjoint_sums, wing_adjoint_sums,
+};
 
 /// The inputs of one line's profile at one condition.
 #[derive(Clone, Copy, Debug)]
@@ -48,7 +52,27 @@ pub(crate) struct LineProfile {
     pub amplitude: f64,
     /// y = γ_L/σ_D.
     pub y: f64,
+    /// What is known of the points at which the profile is evaluated.
+    points: Points,
+    /// The factors of the pedestal, if they are known ([`LineProfile::with_pedestal`]).
+    pedestal: Option<[f64; 3]>,
 }
+
+/// The points at which a profile is evaluated.
+#[derive(Clone, Copy, Debug)]
+enum Points {
+    /// A window of a grid, in order.
+    Window,
+    /// Some hundreds of points about the centre, in order ([`LineProfile::near`]).
+    Near,
+    /// Any points in the line's wings, the nearest at this |x| ([`LineProfile::in_wings`]).
+    Wings(f64),
+}
+
+/// The largest |x| of the wings that one form of the continued fraction covers: beyond it the
+/// squares of the denominators of depth 9, of degree 40 in x, come near the end of the range of
+/// f64.
+const X_ONE_FORM: f64 = 1e7;
 
 impl LineProfile {
     /// The profile of a line at ν₀ = `nu0` with shift `shift` and shape `q`.
@@ -59,6 +83,44 @@ impl LineProfile {
             inv_width: 1.0 / q.doppler_width,
             amplitude: q.amplitude,
             y: q.y,
+            points: Points::Window,
+            pedestal: None,
+        }
+    }
+
+    /// The profile for points that are all in the line's wings, where the Gaussian part of w does
+    /// not count, between the distances `nearest` and `farthest` (cm⁻¹) from the shifted centre.
+    /// One form of the continued fraction then serves them all, that of the nearest point: the
+    /// deeper forms are as good farther out. The loops are spared the search for the regions, and
+    /// the points need not be in order.
+    pub(crate) fn in_wings(&self, nearest: f64, farthest: f64) -> LineProfile {
+        let points = if farthest * self.inv_width < X_ONE_FORM {
+            Points::Wings(nearest * self.inv_width)
+        } else {
+            Points::Window
+        };
+        LineProfile { points, ..*self }
+    }
+
+    /// The profile for the few points nearest to the centre. If the tier has a form that is good
+    /// everywhere, all of them are evaluated with it, which costs less than the search for the
+    /// regions.
+    pub(crate) fn near(&self) -> LineProfile {
+        LineProfile {
+            points: Points::Near,
+            ..*self
+        }
+    }
+
+    /// Whether the line is so wide that its profile is that of its wings everywhere: without a
+    /// core.
+    pub(crate) fn is_smooth(&self, tier: Tier) -> bool {
+        fn on<T: Composite>(y: f64) -> bool {
+            composite::has_band::<T>(composite::band::<T>(0.0, y))
+        }
+        match tier {
+            Tier::Fast => on::<Fast>(self.y),
+            Tier::Accurate => on::<Accurate>(self.y),
         }
     }
 
@@ -70,9 +132,9 @@ impl LineProfile {
         }
     }
 
-    /// x = ((ν − ν₀) − shift)/σ_D at the grid point `nu`: the x of the Accurate tier (non-decreasing
-    /// in ν, as the region ranges need). Every path of a tier computes x with one function
-    /// ([`x_on`](Self::x_on)), so the values and the Jacobians see the same x.
+    /// x = ((ν − ν₀) − shift)/σ_D at the grid point `nu`: the x of the Accurate tier
+    /// (non-decreasing in ν, as the region ranges need). Every path of a tier computes x with one
+    /// function ([`x_on`](Self::x_on)), so the values and the Jacobians see the same x.
     #[inline]
     pub(crate) fn x(&self, nu: f64) -> f64 {
         ((nu - self.nu0) - self.shift) * self.inv_width
@@ -111,7 +173,9 @@ impl LineProfile {
 }
 
 /// The ranges of `grid` (a line's window, in order) over which the region of `T`'s composite does
-/// not change, with `f(region, range)` called for each, in grid order ([`region_ranges`]).
+/// not change, with `f(region, range)` called for each, in grid order ([`region_ranges`]). All of
+/// it is one range where the points are in the line's wings ([`LineProfile::in_wings`]) or near its
+/// centre ([`LineProfile::near`]).
 #[inline(always)]
 fn for_ranges<T: Composite>(
     grid: &[f64],
@@ -119,6 +183,20 @@ fn for_ranges<T: Composite>(
     y: f64,
     mut f: impl FnMut(Region, Range<usize>),
 ) {
+    let one = match (p.points, grid) {
+        (Points::Wings(x), _) => {
+            Some(composite::band::<T>(x, y)).filter(|band| composite::has_band::<T>(*band))
+        }
+        (Points::Near, [first, .., last]) => {
+            let farthest = p.x_on::<T>(*last).max(-p.x_on::<T>(*first));
+            composite::one_form::<T>(farthest, y)
+        }
+        _ => None,
+    };
+    if let Some(region) = one {
+        f(region, 0..grid.len());
+        return;
+    }
     let ranges = region_ranges::<T>(grid, p, y);
     for &(region, start, end) in &ranges.items[..ranges.len] {
         f(region, start..end);
@@ -140,19 +218,19 @@ struct Ranges {
 /// ranges are therefore exactly those of a binary search with that classification, whatever the
 /// guess (on a uniform grid the guess is usually exact, and costs two classifications).
 ///
-/// This relies on the classification being monotone in |x| at fixed y, and it is: `composite::region`
-/// compares x·x + y·y with each band edge, and IEEE multiplication and addition are monotone, so
-/// each edge is crossed once; and x = `LineProfile::x_on(ν)` is non-decreasing in ν (IEEE
-/// subtraction is monotone, and so are a multiplication and a multiply-add by a positive 1/σ_D,
-/// fused or not).
-/// `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at every edge, and
-/// `tests::galloping_ranges_equal_the_binary_search` checks the ranges against a binary search.
+/// This relies on the classification being monotone in |x| at fixed y, and it is:
+/// `composite::region` compares x·x + y·y with each band edge, and IEEE multiplication and addition
+/// are monotone, so each edge is crossed once; and x = `LineProfile::x_on(ν)` is non-decreasing in
+/// ν (IEEE subtraction is monotone, and so are a multiplication and a multiply-add by a positive
+/// 1/σ_D, fused or not). `tests::thresholds_are_monotone_and_ranges_bitwise_exact` checks it at
+/// every edge, and `tests::galloping_ranges_equal_the_binary_search` checks the ranges against a
+/// binary search.
 ///
 /// Out of line, so that the profile loops around its one call site are compiled on their own.
 #[inline(never)]
 fn region_ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
     let mut ranges = Ranges {
-        items: [(Region::Weideman, 0, 0); 12],
+        items: [(Region::Core, 0, 0); 12],
         len: 0,
     };
     let n = grid.len();
@@ -381,8 +459,12 @@ fn add_values_on<T: Composite>(grid: &[f64], p: &LineProfile, out: &mut [f64]) {
             y,
             |r| rational_values(&r.with_factor(p.factor()), p, grid, out, PhantomData::<T>),
             {
-                let xs = grid.iter().map(|&nu| p.x_on::<T>(nu));
-                composite::values_in_region::<T>(region, y, xs, |i, k| out[i] = p.add_k(k, out[i]));
+                let x = |nu| p.x_on::<T>(nu);
+                composite::values_in_region::<T>(region, y, grid, x, |start, k| {
+                    for (o, k) in out[start..].iter_mut().zip(k) {
+                        *o = p.add_k(*k, *o);
+                    }
+                });
             }
         )
     });
@@ -540,9 +622,11 @@ fn adjoint_sums_on<T: Composite>(grid: &[f64], g: &[f64], p: &LineProfile) -> [f
                 }
             },
             {
-                let xs = grid.iter().map(|&nu| p.x_on::<T>(nu));
-                composite::triplets_in_region::<T>(region, y, xs, |i, x, k| {
-                    add_triplet(&mut sums, g[i], x, k)
+                let x = |nu| p.x_on::<T>(nu);
+                composite::w_in_region::<T, true>(region, y, grid, x, |first, lanes| {
+                    for (i, g) in g[first..].iter().take(LANES).enumerate() {
+                        add_triplet(&mut sums, *g, lanes.x[i], lanes.triplet(i));
+                    }
                 });
             }
         )
@@ -570,6 +654,11 @@ pub(crate) trait LineTerms {
     /// loops do either way.
     const BLOCKS_FROM: usize;
 
+    /// The terms at the window's points `range` alone, from its first point on. A loop over the
+    /// range gets it by value: behind a reference, the compiler may not know that the loop's
+    /// writes leave the slices' places alone, and the loop does not vectorise.
+    fn part(&mut self, range: &Range<usize>) -> impl LineTerms;
+
     /// Adds the terms at the window's point `i`, at x.
     fn add_at(&mut self, i: usize, x: f64, point: &Point);
 
@@ -580,6 +669,9 @@ pub(crate) trait LineTerms {
 
 impl LineTerms for () {
     const BLOCKS_FROM: usize = usize::MAX;
+
+    #[inline(always)]
+    fn part(&mut self, _: &Range<usize>) -> impl LineTerms {}
 
     #[inline(always)]
     fn add_at(&mut self, _: usize, _: f64, _: &Point) {}
@@ -627,7 +719,7 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
     let y = p.y + 0.0;
     let mut block = Block::new();
     for_ranges::<T>(grid, p, y, |region, range| {
-        let start = range.start;
+        let mut more = more.part(&range);
         // Every slice cut to the range's length n, so that the indexing below needs no check.
         let (grid, out) = (&grid[range.clone()], &mut out[range.clone()]);
         let n = grid.len();
@@ -640,7 +732,7 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
             |r| {
                 let r = r.with_factor(p.factor());
                 if N >= M::BLOCKS_FROM {
-                    let more = |i, block: &Block| more.add_block(start + i, block);
+                    let more = |i, block: &Block| more.add_block(i, block);
                     rational_derivatives_in_blocks(
                         &r,
                         p,
@@ -653,7 +745,7 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
                         PhantomData::<T>,
                     );
                 } else {
-                    let more = |i, x, point: &Point| more.add_at(start + i, x, point);
+                    let more = move |i, x, point: &Point| more.add_at(i, x, point);
                     rational_derivatives(
                         &r,
                         p,
@@ -667,14 +759,21 @@ fn add_values_and_derivatives_on<T: Composite, const N: usize, M: LineTerms>(
                 }
             },
             {
-                let xs = grid.iter().map(|&nu| p.x_on::<T>(nu));
-                composite::triplets_in_region::<T>(region, y, xs, |i, x, k| {
-                    let point = Point::Triplet(k);
-                    out[i] = p.add_value_at(&point, out[i]);
-                    for (row, c) in rows.iter_mut().zip(coefficients) {
-                        row[i] = c.add_term_at(x, &point, row[i]);
+                let x = |nu| p.x_on::<T>(nu);
+                composite::w_in_region::<T, true>(region, y, grid, x, |first, lanes| {
+                    let n = (n - first).min(LANES);
+                    for (o, k) in out[first..first + n].iter_mut().zip(&lanes.w[0]) {
+                        *o = p.add_k(*k, *o);
                     }
-                    more.add_at(start + i, x, &point);
+                    for (row, c) in rows.iter_mut().zip(coefficients) {
+                        for (i, v) in row[first..first + n].iter_mut().enumerate() {
+                            *v += c.term(lanes.x[i], lanes.triplet(i));
+                        }
+                    }
+                    for i in 0..n {
+                        let point = Point::Triplet(lanes.triplet(i));
+                        more.add_at(first + i, lanes.x[i], &point);
+                    }
                 });
             }
         )
@@ -1059,6 +1158,8 @@ mod tests {
                     inv_width: 1.0 / sigma,
                     amplitude: 1.5e-23,
                     y: y.map_or(0.0, |y| 10f64.powf(y)),
+                    points: Points::Window,
+                    pedestal: None,
                 };
                 let mut grid: Vec<f64> = xs.iter().map(|x| 1000.0 + x * sigma).collect();
                 grid.sort_by(f64::total_cmp);
@@ -1075,6 +1176,13 @@ mod tests {
 
     impl<const FROM: usize> LineTerms for Terms<'_, FROM> {
         const BLOCKS_FROM: usize = FROM;
+
+        fn part(&mut self, range: &Range<usize>) -> impl LineTerms {
+            Terms::<FROM> {
+                terms: self.terms,
+                values: self.values.each_mut().map(|v| &mut v[range.clone()]),
+            }
+        }
 
         fn add_at(&mut self, i: usize, x: f64, point: &Point) {
             for (values, c) in self.values.iter_mut().zip(self.terms) {
@@ -1223,6 +1331,8 @@ mod tests {
             inv_width: 100.0,
             amplitude: 1.5e-23,
             y: 0.3,
+            points: Points::Window,
+            pedestal: None,
         };
         let lengths = [0, 1, 2, 3, 31, 32, 33, 63, 64, 65, 1000];
         for &(region, x) in bands {
@@ -1332,6 +1442,8 @@ mod tests {
                 inv_width: 1.0 / sigma,
                 amplitude: 1.0,
                 y: y.map_or(0.0, |e| 10f64.powf(e)),
+                points: Points::Window,
+                pedestal: None,
             };
             let grid: Vec<f64> =
                 window(kind, n, lo, lo + span).iter().map(|x| 1000.0 + x * sigma).collect();
@@ -1470,6 +1582,8 @@ mod tests {
             inv_width: 1.0,
             amplitude: 1.0,
             y,
+            points: Points::Window,
+            pedestal: None,
         };
         let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         let mut points = 0;

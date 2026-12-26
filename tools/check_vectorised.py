@@ -54,8 +54,23 @@ LOOPS = {
     "apply_taper": (ARM64 | X86_64, "multiplication"),
     "mixed_values": (ARM64 | X86_64, "multiplication"),
     "mixed_terms": (ARM64 | X86_64, "multiplication"),
+    # The Fast tier's forms outside the bands (absrbrs/src/faddeeva/composite.rs).
+    "form_values": (ARM64 | X86_64, "division"),
+    "form_w": (ARM64 | X86_64, "division"),
+    # The interpolated wings (absrbrs/src/engine/wings/): the polynomials of the cells and their
+    # transposes, and the series of the sources.
+    "add_polynomial": (ARM64 | X86_64, "multiplication"),
+    "add_moments": (ARM64 | X86_64, "multiplication"),
+    "evaluate_series": (ARM64 | X86_64, "division"),
+    "add_powers": (ARM64 | X86_64, "division"),
 }
 LOOP = re.compile(rf"\b({'|'.join(LOOPS)})\b")
+# The copies of the wings' loops for one point at a time (the ends of a grid): nothing to pack.
+ONE_POINT = re.compile(r"\b(add_polynomial|add_moments|evaluate_series|add_powers)(::)?<\d+, 1>")
+
+# The copies for |z| of 10²⁰ and more (`Region::Lorentzian`, through `hypot`), which no line of an
+# atmosphere reaches: whether they are packed does not matter.
+UNUSED = re.compile(r"\bform_(values|w)(::)?<[^<>]*\bLorentzian\b")
 
 # A function's first line in `objdump -d` (GNU and LLVM): `0000000000012340 <symbol>:`.
 SYMBOL = re.compile(r"^[0-9a-f]+ <(.+)>:$")
@@ -157,12 +172,16 @@ def copies(binary: str, inlined: bool) -> dict[str, dict[tuple[str, ...], list[i
     chains = call_chains(binary, [address for address, *_ in found]) if inlined else None
     for i, (_, symbol, kind, packed) in enumerate(found):
         if chains is None:
+            if ONE_POINT.search(symbol) or UNUSED.search(symbol):
+                continue
             match, copy = LOOP.search(symbol), (symbol,)
         else:
             # The outermost loop function of the chain, and the calls around it.
             chain = chains[i]
             at = max((k for k, (name, _) in enumerate(chain) if LOOP.match(name)), default=None)
             if at is None:
+                continue
+            if ONE_POINT.search(chain[at][0]) or UNUSED.search(chain[at][0]):
                 continue
             match = LOOP.match(chain[at][0])
             calls = (f"{name} at {place}" for name, place in chain[at + 1 :])

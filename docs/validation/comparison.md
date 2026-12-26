@@ -132,36 +132,61 @@ peak, and "Effect of mixing" is the change of σ when the coefficients are used:
 
 ## Speed
 
+### sasktran2
+
 Seconds per call for 20 000 grid points and 51 atmospheric levels from 0 to 100 km, with
 absrbrs's default (Fast) tier:
 
 | Band (cm⁻¹) | Threads | Outputs | absrbrs, wheel | absrbrs, default build | sasktran2 |
 |---|---|---|---|---|---|
-| O₂ 12950–13170 | 1 | σ | 0.074 | 0.139 | 0.109 |
-| O₂ 12950–13170 | 1 | σ, ∂T, ∂p | 0.199 | 0.418 | 0.292 |
-| O₂ 12950–13170 | 1 | σ, ∂T, ∂p, ∂VMR | 0.220 | 0.500 | — |
-| O₂ 12950–13170 | 8 | σ | 0.015 | 0.023 | 0.033 |
-| O₂ 12950–13170 | 8 | σ, ∂T, ∂p | 0.041 | 0.075 | 0.074 |
-| O₂ 12950–13170 | 8 | σ, ∂T, ∂p, ∂VMR | 0.050 | 0.084 | — |
-| CO₂ 6170–6400 | 1 | σ | 1.77 | 2.67 | 1.60 |
-| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p | 4.03 | 8.96 | 5.49 |
-| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p, ∂VMR | 4.76 | 9.96 | — |
-| CO₂ 6170–6400 | 8 | σ | 0.257 | 0.378 | 0.323 |
-| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p | 0.596 | 1.30 | 0.910 |
-| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p, ∂VMR | 0.691 | 1.56 | — |
+| O₂ 12950–13170 | 1 | σ | 0.040 | 0.069 | 0.108 |
+| O₂ 12950–13170 | 1 | σ, ∂T, ∂p | 0.095 | 0.161 | 0.310 |
+| O₂ 12950–13170 | 1 | σ, ∂T, ∂p, ∂VMR | 0.111 | 0.186 | — |
+| O₂ 12950–13170 | 8 | σ | 0.013 | 0.020 | 0.028 |
+| O₂ 12950–13170 | 8 | σ, ∂T, ∂p | 0.035 | 0.048 | 0.072 |
+| O₂ 12950–13170 | 8 | σ, ∂T, ∂p, ∂VMR | 0.046 | 0.056 | — |
+| CO₂ 6170–6400 | 1 | σ | 0.63 | 1.25 | 1.67 |
+| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p | 1.28 | 2.35 | 5.59 |
+| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p, ∂VMR | 1.43 | 2.53 | — |
+| CO₂ 6170–6400 | 8 | σ | 0.110 | 0.198 | 0.328 |
+| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p | 0.222 | 0.385 | 0.879 |
+| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p, ∂VMR | 0.241 | 0.416 | — |
 
-- **Wheel** is a build for x86-64-v3 (AVX2 and FMA), as the wheels will be. It is 1.3 to 2.2 times
-  as fast as sasktran2, except for the CO₂ cross sections on one thread, where it takes 10 %
-  longer.
+- **Wheel** is a build for x86-64-v3 (AVX2 and FMA), as the wheels will be. It is 2.1 to 4.4 times
+  as fast as sasktran2.
 - **Default build** is what `pip install` makes from the source without options (see
-  {doc}`/installation`). It takes up to 1.7 times as long as sasktran2 in most cases, and is
-  level or faster on eight threads for O₂.
+  {doc}`/installation`). It is 1.4 to 2.4 times as fast as sasktran2.
 - sasktran2 has no ∂σ/∂VMR to time.
+- This grid is coarse (0.011 cm⁻¹), so the interpolated wings save little here compared with a grid that resolves the lines at
+  low pressure, as LBLRTM's below.
 
-The times are from an Intel i9-7920X (12 cores) on 2026-12-22, with sasktran2's wheel from PyPI.
+The times are from an Intel i9-7920X (12 cores) on 2026-12-25, with sasktran2's wheel from PyPI.
 Each is the faster of two processes, which each time two calls after a warm-up call, run while
-other programs used fewer than two cores. The two processes differ by up to 17 % on one
-thread, and by up to 28 % on eight.
+other programs used fewer than two cores.
+
+### LBLRTM
+
+CPU seconds of one thread for the monochromatic optical depths of a whole atmosphere (U.S. Standard, 0 to 80 km), in bands of 50 cm⁻¹, with the lines of 21 to 27 molecules, nine molecules from
+LBLRTM's tables, and the continua. No radiances are computed. Both codes get the same 39 layers, each with its mean pressure and temperature and its columns, which LBLRTM had computed
+beforehand. absrbrs computes σ of each molecule on the grid that LBLRTM chooses for the layer, with the options that reproduce LBLRTM
+({doc}`/theory/lblrtm`), and the sum of σ times the columns:
+
+| Band (cm⁻¹) | Lines | Points, all layers | LBLRTM | absrbrs | LBLRTM / absrbrs | absrbrs with ∂T, ∂p, ∂VMR |
+|---|---|---|---|---|---|---|
+| 650–700 | 156 718 | 6 052 757 | 23.3 | 7.0 | 3.3 | 17.1 |
+| 1200–1250 | 151 211 | 3 611 347 | 6.4 | 5.9 | 1.1 | 15.0 |
+| 2200–2250 | 62 506 | 2 163 677 | 5.0 | 2.8 | 1.8 | 6.3 |
+
+- **Without interpolated wings**, absrbrs takes 362, 205 and 62 s.
+- LBLRTM computes no derivatives here. absrbrs gives the three for the σ of every molecule; what it takes to sum them is not included.
+- LBLRTM's times include reading its binary line file and writing 17 to 49 MB of optical depths. absrbrs's leave out reading the lines, which takes 2.4 s from AER's text files, once for all calls.
+- LBLRTM 12.17 was built with its own makefile (`linuxGNUdbl`), in double precision, and ran without its rejection of weak lines. absrbrs's build is the wheel's. The times are from
+  the same processor on 2026-12-25, each the faster of two runs, which differ by at most 2 %.
+
+The interpolation does not change how well the two agree. For four atmospheres from 10 to 3250 cm⁻¹ (tropical, midlatitude summer, U.S. Standard, subarctic winter) it changes the vertical optical depths by at most
+7.4 × 10⁻⁷ of themselves and the brightness temperatures at the top by at most 10⁻⁵ K.
+
+LBLRTM is a black box here: absrbrs's method is its own ({doc}`/theory/cross-sections`, "Interpolated wings"), and LBLRTM's source was not read.
 
 ## Running it
 
@@ -184,6 +209,6 @@ uv run --locked python -m absrbrs_comparison --aer DIR   # DIR holds line_files_
 
 A scheduled job runs the first two every week with HITRAN's current lines. It fails if a difference
 exceeds its bound, and its summary shows the tables. The tables on this page are for the
-lines that HITRAN served on 2026-12-22. {download}`comparison.json <data/comparison.json>` has every
+lines that HITRAN served on 2026-12-25. {download}`comparison.json <data/comparison.json>` has every
 number and the bounds, and {download}`comparison-mixing.json <data/comparison-mixing.json>` has
 those of the line mixing.

@@ -1,5 +1,5 @@
 //! Weideman's (1994) N-term rational approximation of w(z), with the derivative of the formula:
-//! the code shared by the tiers, for the N of each (`fast/weideman.rs`, `accurate/weideman.rs`).
+//! the code for any N, which the Accurate tier uses with N = 40 (`accurate/weideman.rs`).
 
 /// Defines `w` in a module that has the constants `N`, `L` and `A` (a_N, …, a₁: highest power of Z
 /// first) of an approximation with an even N. The arguments are the even numbers from 2 to

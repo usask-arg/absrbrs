@@ -103,9 +103,9 @@ fn bench_regions(c: &mut Criterion) {
     let mut group = c.benchmark_group("point");
     let points = [
         // Fast's region, then Accurate's.
-        ("weideman_weideman", 2.0, 0.5),
-        ("taylor_taylor", 3.0, 1e-3),
-        ("weideman_taylor", 3.0, 0.1),
+        ("core_weideman", 2.0, 0.5),
+        ("strip_taylor", 3.0, 1e-3),
+        ("core_taylor", 3.0, 0.1),
         ("gauss_gauss", 10.0, 0.0),
         ("cf5_weideman", 6.0, 1.0),
         ("cf5_cf9", 12.0, 1.0),

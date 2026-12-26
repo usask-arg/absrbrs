@@ -11,7 +11,8 @@ Fast tier, a faster, more accurate Accurate tier and the comparison with HAPI an
 ({doc}`validation/comparison`) are done, and so is first-order line mixing with AER's line files
 (phase 2, part 1), the water-vapour continuum (part 2), collision-induced absorption (part 3),
 the CO₂ continuum (part 4), the options that reproduce LBLRTM's lines (part 5, {doc}`theory/lblrtm`),
-tabulated cross sections (parts 6 and 7) and MT_CKD's N₂ and O₂ (part 8).
+tabulated cross sections (parts 6 and 7), MT_CKD's N₂ and O₂ (part 8), the comparison of a whole atmosphere with
+LBLRTM (part 9) and interpolated line wings (part 10).
 It is not published on PyPI
 or crates.io; see {doc}`installation` to build it.
 ```
@@ -23,7 +24,8 @@ cross sections of heavy molecules such as the CFCs from HITRAN's and LBLRTM's.
 Every cross section comes with its Jacobian: with respect to temperature, pressure and volume
 mixing ratio and, on request, with respect to the line parameters, or with the gradient of a
 scalar of the cross sections by the adjoint. The line-shape kernels have bounded accuracy,
-validated against arbitrary-precision references.
+validated against arbitrary-precision references, and the wings of the lines are interpolated within the same bounds
+({doc}`theory/cross-sections`), so a whole atmosphere takes less time than with LBLRTM ({doc}`validation/comparison`).
 
 ```{toctree}
 :maxdepth: 1

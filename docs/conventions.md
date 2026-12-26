@@ -65,3 +65,7 @@ the self-broadening twice, since γ_air already has the absorber's share of air;
 
 Grids passed to the Rust core must be strictly increasing; they need not be uniform. The Python
 package will accept grids in any order and return results in that order.
+
+By default the wings of the lines are interpolated on cells of the grid ({doc}`theory/cross-sections`, "Interpolated wings"). A line-by-line
+cross section at a grid point then depends on the other points of the grid, within the bounds of the tier. Give the same grid
+to get the same values, or set `interpolate_wings=False`.

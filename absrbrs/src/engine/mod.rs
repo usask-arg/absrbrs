@@ -10,6 +10,7 @@ mod adjoint;
 mod line;
 mod params;
 pub(crate) mod tile;
+mod wings;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,9 +58,9 @@ pub struct Options {
     /// cutoff: A·(K(x, y) − K(W/σ_D, y)). Default `false`. For H₂O with the MT_CKD continuum
     /// ([`WaterContinuum`](crate::continuum::WaterContinuum)), which holds the pedestals of the
     /// lines for W = 25 cm⁻¹: without the subtraction they are counted twice. The part of a line
-    /// that comes from its mixing, which changes its sign at the centre, is multiplied by
-    /// 1 − (ν − ν₀′)²/W² instead. LBLRTM does both for every molecule but CO₂. Near the edges of its
-    /// window a shifted line can then contribute slightly less than zero.
+    /// that comes from its mixing, which changes its sign at the centre, is multiplied by 1 − (ν −
+    /// ν₀′)²/W² instead. LBLRTM does both for every molecule but CO₂. Near the edges of its window
+    /// a shifted line can then contribute slightly less than zero.
     pub subtract_pedestal: bool,
     /// Whether each line's profile, mixing included, is multiplied by (1 − (ν − ν₀′)²/W²)², which
     /// takes it to zero at the cutoff. Default `false`. For CO₂ with the MT_CKD continuum
@@ -67,21 +68,30 @@ pub struct Options {
     /// lines tapered in this way with W = 25 cm⁻¹ and with their line mixing. Not together with
     /// [`subtract_pedestal`](Self::subtract_pedestal).
     pub taper: bool,
-    /// Whether the lines have the shape of Van Vleck and Huber: each profile F(ν) becomes
-    /// (F(ν) + F(−ν))·R(ν)/R(ν₀), where R(ν) = ν tanh(c₂ν/2T) is the radiation term. Default
-    /// `false`, HITRAN's definition of the cross section, which has neither. It matters below some
-    /// 100 cm⁻¹, where ν changes by much of itself within a line's wings. LBLRTM uses this shape, and
+    /// Whether the lines have the shape of Van Vleck and Huber: each profile F(ν) becomes (F(ν) +
+    /// F(−ν))·R(ν)/R(ν₀), where R(ν) = ν tanh(c₂ν/2T) is the radiation term. Default `false`,
+    /// HITRAN's definition of the cross section, which has neither. It matters below some 100 cm⁻¹,
+    /// where ν changes by much of itself within a line's wings. LBLRTM uses this shape, and
     /// MT_CKD's continua are made for it. The mirror image F(−ν) contributes where ν₀ + ν < W. The
     /// grid must then not have negative wavenumbers.
     pub van_vleck_huber: bool,
     /// Whether γ_air and δ_air of O₂ and N₂ count the collisions in air with the absorber itself,
-    /// 21 % of them for O₂ and 79 % for N₂. Default `false`, HITRAN's formula, which adds γ_self p_self
-    /// to γ_air p_air with p_air = (1 − VMR) p for every molecule, and so counts those twice. With
-    /// `true`, p_air = (1 − VMR) p/(1 − s) and p_self = p − p_air with the share s, so that a line has
-    /// the width γ_air p where VMR = s, in air. LBLRTM does this. It changes nothing for the other
-    /// molecules. It is not for the lines of O₂ above 44 000 cm⁻¹, whose γ_air is less than their
-    /// 0.21 γ_self: a call that reaches one of them is an error where its width is negative.
+    /// 21 % of them for O₂ and 79 % for N₂. Default `false`, HITRAN's formula, which adds γ_self
+    /// p_self to γ_air p_air with p_air = (1 − VMR) p for every molecule, and so counts those
+    /// twice. With `true`, p_air = (1 − VMR) p/(1 − s) and p_self = p − p_air with the share s, so
+    /// that a line has the width γ_air p where VMR = s, in air. LBLRTM does this. It changes
+    /// nothing for the other molecules. It is not for the lines of O₂ above 44 000 cm⁻¹, whose
+    /// γ_air is less than their 0.21 γ_self: a call that reaches one of them is an error where its
+    /// width is negative.
     pub self_in_air: bool,
+    /// Whether the wings of the lines are interpolated. Default `true`: away from its centre, a
+    /// line is evaluated at a few nodes of cells of the grid whose size grows with the distance,
+    /// not at every grid point. The cost of a line then hardly depends on the grid. The error is
+    /// below 10⁻⁷ of the line's own contribution on the Fast tier, whose kernel's bound is 10⁻⁶,
+    /// and at the rounding level on the Accurate one (of its parts, if line mixing nearly cancels
+    /// it). Where every line at every point of its window costs no more (short and coarse grids),
+    /// that is what is done. `false` does it always.
+    pub interpolate_wings: bool,
 }
 
 impl Default for Options {
@@ -95,6 +105,7 @@ impl Default for Options {
             taper: false,
             van_vleck_huber: false,
             self_in_air: false,
+            interpolate_wings: true,
         }
     }
 }
@@ -145,10 +156,17 @@ impl Options {
         self
     }
 
-    /// These options with the widths and shifts of O₂ and N₂ in air taken to count the collisions with
-    /// the absorber itself (`true`) or not (`false`).
+    /// These options with the widths and shifts of O₂ and N₂ in air taken to count the collisions
+    /// with the absorber itself (`true`) or not (`false`).
     pub fn with_self_in_air(mut self, self_in_air: bool) -> Options {
         self.self_in_air = self_in_air;
+        self
+    }
+
+    /// These options with the wings of the lines interpolated (`true`), or with every line
+    /// evaluated at every grid point of its window (`false`).
+    pub fn with_interpolate_wings(mut self, interpolate_wings: bool) -> Options {
+        self.interpolate_wings = interpolate_wings;
         self
     }
 
@@ -492,10 +510,7 @@ impl LineByLine {
             conditions,
             ratios: &ratios,
         };
-        let size = self.tile(grid.len(), conditions.len(), pool);
-        let tasks = tile::split::<0>(out, &mut [], grid.len(), size);
-        run(pool, tasks, |task| self.values_task(&call, task));
-        Ok(())
+        self.state_tasks(&call, &[], out, &mut [], pool)
     }
 
     /// Cross sections, as [`cross_section`](Self::cross_section), and their derivatives with
@@ -624,10 +639,20 @@ impl LineByLine {
     ) {
         let n_grid = call.grid.len();
         let size = self.tile(n_grid, call.conditions.len(), pool);
+        if let Some(wings) = self.wings(call.grid) {
+            // The line block has a value per line and point: it is evaluated at the points. The σ
+            // of that pass is left out, so that σ and the state rows are those of the other entry
+            // points.
+            self.interpolated(call, &wings, states, out, state_jac, pool);
+            let mut tasks = tile::split::<0>(out, &mut [], n_grid, size);
+            tile::split_lines(&mut tasks, line_jac, layout, n_grid, size);
+            run(pool, tasks, |task| self.lines_task(call, layout, task));
+            return;
+        }
         let mut tasks = tile::split::<N>(out, state_jac, n_grid, size);
         tile::split_lines(&mut tasks, line_jac, layout, n_grid, size);
         run(pool, tasks, |task| {
-            self.combined_task(call, states, layout, task)
+            self.combined_task(call, states, layout, task, false)
         });
     }
 
@@ -642,11 +667,7 @@ impl LineByLine {
         pool: Option<&ThreadPool>,
     ) -> Result<()> {
         match states {
-            [] => {
-                let size = self.tile(call.grid.len(), call.conditions.len(), pool);
-                let tasks = tile::split::<0>(out, jac, call.grid.len(), size);
-                run(pool, tasks, |task| self.values_task(call, task));
-            }
+            [] => self.jacobian_tasks(call, &[], out, jac, pool),
             [a] => self.jacobian_tasks(call, &[*a], out, jac, pool),
             [a, b] => self.jacobian_tasks(call, &[*a, *b], out, jac, pool),
             [a, b, c] => self.jacobian_tasks(call, &[*a, *b, *c], out, jac, pool),
@@ -672,7 +693,16 @@ impl LineByLine {
         jac: &mut [f64],
         pool: Option<&ThreadPool>,
     ) {
+        if let Some(wings) = self.wings(call.grid) {
+            self.interpolated(call, &wings, states, out, jac, pool);
+            return;
+        }
         let size = self.tile(call.grid.len(), call.conditions.len(), pool);
+        if N == 0 {
+            let tasks = tile::split::<0>(out, jac, call.grid.len(), size);
+            run(pool, tasks, |task| self.values_task(call, task));
+            return;
+        }
         let tasks = tile::split::<N>(out, jac, call.grid.len(), size);
         run(pool, tasks, |task| self.jacobian_task(call, states, task));
     }
@@ -692,8 +722,8 @@ impl LineByLine {
         self.partition_ratios(conditions)
     }
 
-    /// `InvalidInput` unless `grid` is finite and strictly increasing, and not negative with the Van
-    /// Vleck–Huber shape.
+    /// `InvalidInput` unless `grid` is finite and strictly increasing, and not negative with the
+    /// Van Vleck–Huber shape.
     fn check_grid(&self, grid: &[f64]) -> Result<()> {
         validate_grid(grid)?;
         match grid.first() {
@@ -705,8 +735,8 @@ impl LineByLine {
     }
 
     /// `InvalidInput` if a line that reaches a point of `grid` has a negative width at one of
-    /// `conditions`: with `self_in_air`, one whose γ_air is less than the absorber's own part of it.
-    /// The lines of other bands do not matter: those of O₂ above 44 000 cm⁻¹ have such widths.
+    /// `conditions`: with `self_in_air`, one whose γ_air is less than the absorber's own part of
+    /// it. The lines of other bands do not matter: those of O₂ above 44 000 cm⁻¹ have such widths.
     fn check_widths(&self, grid: &[f64], conditions: &[Condition]) -> Result<()> {
         if grid.is_empty() || self.species.iter().all(|s| s.share == 0.0) {
             return Ok(());
@@ -789,6 +819,13 @@ pub(crate) fn check_states(states: &[State]) -> Result<()> {
 
 /// `InvalidInput` unless `grid` is finite and strictly increasing.
 pub(crate) fn validate_grid(grid: &[f64]) -> Result<()> {
+    // Without a way out of the loop, which then vectorises. No NaN is less than anything, nor
+    // anything than it.
+    let increasing = grid.windows(2).fold(true, |ok, w| ok & (w[0] < w[1]));
+    let ends = grid.first().into_iter().chain(grid.last());
+    if increasing && ends.into_iter().all(|nu| nu.is_finite()) {
+        return Ok(());
+    }
     for (i, &nu) in grid.iter().enumerate() {
         if !nu.is_finite() {
             return Err(Error::InvalidInput(format!(

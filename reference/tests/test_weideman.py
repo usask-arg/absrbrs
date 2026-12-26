@@ -1,4 +1,4 @@
-"""The Weideman coefficients: certified, and copied exactly into the Rust tiers."""
+"""The Weideman coefficients: certified, and copied exactly into the Rust tier."""
 
 import re
 from pathlib import Path
@@ -9,7 +9,7 @@ from flint import ctx
 from absrbrs_reference.generators import weideman
 
 RUST = Path(__file__).resolve().parents[2] / "absrbrs" / "src" / "faddeeva"
-TIERS = {24: "fast", 40: "accurate"}
+TIERS = {40: "accurate"}
 
 
 @pytest.fixture(scope="module")

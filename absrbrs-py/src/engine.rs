@@ -227,7 +227,7 @@ impl PyLineByLine {
     #[new]
     #[pyo3(signature = (
         lines, tier, cutoff, cull_below, line_mixing, subtract_pedestal, taper, van_vleck_huber,
-        self_in_air, partition
+        self_in_air, interpolate_wings, partition
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -241,6 +241,7 @@ impl PyLineByLine {
         taper: bool,
         van_vleck_huber: bool,
         self_in_air: bool,
+        interpolate_wings: bool,
         partition: Vec<Table<'_>>,
     ) -> PyResult<PyLineByLine> {
         let options = Options::default()
@@ -251,7 +252,8 @@ impl PyLineByLine {
             .with_subtract_pedestal(subtract_pedestal)
             .with_taper(taper)
             .with_van_vleck_huber(van_vleck_huber)
-            .with_self_in_air(self_in_air);
+            .with_self_in_air(self_in_air)
+            .with_interpolate_wings(interpolate_wings);
         let mut tables = TabulatedPartition::new();
         for (molecule, isotopologue, temperature, q) in &partition {
             let (temperature, q) = (borrow(temperature)?, borrow(q)?);

@@ -53,6 +53,17 @@ fn horner_y(c: &[f64], t: f64) -> f64 {
     }
 }
 
+/// The coefficients of one polynomial in X at Y = `t`. A loop, and always inlined, so that the
+/// compiler drops the polynomials that a path does not use (`array::map` is a call).
+#[inline(always)]
+fn coefficients<const M: usize>(table: &[&'static [f64]; M], t: f64) -> [f64; M] {
+    let mut c = [0.0; M];
+    for (c, table) in c.iter_mut().zip(table) {
+        *c = horner_y(table, t);
+    }
+    c
+}
+
 impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Table<NA, NB, NX, NY> {
     /// The form at y, for y ≥ 0 within the depth's band (y < R[n − 1], R as in the band test;
     /// for depth 0, |z| < 10⁵⁰): its polynomials in X. Above the band the high powers of Y can
@@ -61,13 +72,14 @@ impl<const NA: usize, const NB: usize, const NX: usize, const NY: usize> Table<N
     pub(crate) fn at(&self, y: f64) -> Rational<NA, NB, NX, NY> {
         let yy = y * y;
         let (cy, c2y) = scales(y);
+        let a = coefficients(&self.a, yy);
         Rational {
-            a: self.a.map(|c| horner_y(c, yy)),
-            b: self.b.map(|c| horner_y(c, yy)),
-            nx: self.nx.map(|c| horner_y(c, yy)),
-            ny: self.ny.map(|c| horner_y(c, yy)),
-            ai: self.ai.map(|c| horner_y(c, yy)),
-            sa: self.a.map(|c| horner_y(c, yy)),
+            a,
+            b: coefficients(&self.b, yy),
+            nx: coefficients(&self.nx, yy),
+            ny: coefficients(&self.ny, yy),
+            ai: coefficients(&self.ai, yy),
+            sa: a,
             cy,
             c2y,
         }

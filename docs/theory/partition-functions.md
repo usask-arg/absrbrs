@@ -90,7 +90,8 @@ nodes. They are reproduced by
 
 ## User tables
 
-`TabulatedPartition` (Rust only so far) holds tables of Q(T) supplied by the user, one per
+`TabulatedPartition` (in Python, the option `partition` of {class}`absrbrs.LineByLine` and
+{func}`absrbrs.cross_section`) holds tables of Q(T) supplied by the user, one per
 isotopologue; inserting a table replaces any earlier one for the isotopologue. A table needs
 at least two points, with T finite, positive and strictly increasing (and ln T strictly
 increasing in floating point), and Q finite and positive; the grid need not be uniform.
@@ -101,6 +102,20 @@ interpolant and the same node slopes (on the nonuniform ln T grid); d ln Q/dT is
 (d ln Q/d ln T)/T. That is exact for Q ∝ Tⁿ, a good model for coarse tables; for a two-point
 table the slopes are the secant, which is exact for a power law through both points.
 TIPS-2021, with its 1 K grid, interpolates in T instead.
+
+**Atomic oxygen** (HITRAN's molecule 34) needs one, because TIPS-2021 has no table for it. Its ground state has three levels, so Q is a short sum:
+
+```python
+import numpy as np
+
+t = np.arange(100.0, 1001.0, 5.0)
+c2 = 1.438776877
+q = 5 + 3 * np.exp(-c2 * 158.265 / t) + np.exp(-c2 * 226.977 / t)
+sigma = absrbrs.cross_section(oxygen, partition={(34, 1): (t, q)}, **where)
+```
+
+With this table, LBLRTM 12.17's lines of O agree with absrbrs's to 1.1 × 10⁻⁴ in the integral at 296 K. LBLRTM keeps Q at its value for 296 K, so at 220 K
+its lines are 6 % weaker.
 
 ## Why HAPI's tables are not the reference
 

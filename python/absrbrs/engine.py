@@ -448,6 +448,14 @@ class LineByLine:
         count twice). With it a line of O2 has the width gamma_air where ``vmr`` is 0.21, in air.
         LBLRTM does this. It changes nothing for the other molecules. It is not for the lines of
         O2 above 44 000 cm^-1, whose widths do not have this meaning.
+    interpolate_wings : bool, optional
+        Whether the wings of the lines are interpolated (default True): away from its centre, a
+        line is evaluated at a few nodes of cells of the grid whose size grows with the distance,
+        not at every grid point. The errors stay within the bounds of the tier, and the results
+        are the same, bitwise, for any number of threads; but the value at a grid point then
+        depends on the rest of the grid, within those bounds. Where it would not be faster (grids
+        that are short or coarse), every line is evaluated at every grid point within ``cutoff``.
+        False does that always.
     partition : dict, optional
         User partition functions, ``{(molecule, isotopologue): (temperature, q)}``: Q at the
         temperatures (K) of a table, for the isotopologues it covers; the others use
@@ -482,6 +490,7 @@ class LineByLine:
         taper: bool = False,
         van_vleck_huber: bool = False,
         self_in_air: bool = False,
+        interpolate_wings: bool = True,
         partition: PartitionTables | None = None,
     ) -> None:
         if not isinstance(lines, LineList):
@@ -499,6 +508,7 @@ class LineByLine:
             flag("taper", taper),
             flag("van_vleck_huber", van_vleck_huber),
             flag("self_in_air", self_in_air),
+            flag("interpolate_wings", interpolate_wings),
             _tables(partition),
         )
 
@@ -687,6 +697,7 @@ def cross_section(
     taper: bool = False,
     van_vleck_huber: bool = False,
     self_in_air: bool = False,
+    interpolate_wings: bool = True,
     derivatives: str | Sequence[str] = (),
     line_derivatives: LineParam | Sequence[LineParam] = (),
     partition: PartitionTables | None = None,
@@ -695,7 +706,7 @@ def cross_section(
     """Cross sections of ``lines``, and optionally their derivatives.
 
     A thin wrapper: ``LineByLine(lines, tier=..., ...).cross_section(wavenumber=..., ...)``, with
-    the options ``tier`` to ``self_in_air`` and ``partition`` for :class:`LineByLine`. Build a
+    the options ``tier`` to ``interpolate_wings`` and ``partition`` for :class:`LineByLine`. Build a
     :class:`LineByLine` once to evaluate the same lines repeatedly. See it and
     :meth:`LineByLine.cross_section` for the parameters, the return value and the exceptions.
     """
@@ -709,6 +720,7 @@ def cross_section(
         taper=taper,
         van_vleck_huber=van_vleck_huber,
         self_in_air=self_in_air,
+        interpolate_wings=interpolate_wings,
         partition=partition,
     )
     return lbl.cross_section(

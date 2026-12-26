@@ -1,24 +1,24 @@
 //! A line at a condition, as the options of the calculator want it: its shape quantities and their
 //! derivatives (`state`), adapted before the profile layer sees them.
 //!
-//! - **The share of the absorber in air** (`Options::self_in_air`). γ_air and δ_air of O₂ and N₂ are
-//!   those of air, a part s of which is the absorber itself. Then p_air counts air, and p_self only
-//!   the absorber beyond its share of it: p_air = (1 − VMR) p/(1 − s) and p_self = p − p_air. These
-//!   are the pressures of the VMR v = (VMR − s)/(1 − s), which can be negative.
+//! - **The share of the absorber in air** (`Options::self_in_air`). γ_air and δ_air of O₂ and N₂
+//!   are those of air, a part s of which is the absorber itself. Then p_air counts air, and p_self
+//!   only the absorber beyond its share of it: p_air = (1 − VMR) p/(1 − s) and p_self = p − p_air.
+//!   These are the pressures of the VMR v = (VMR − s)/(1 − s), which can be negative.
 //! - **The Van Vleck–Huber shape** (`Options::van_vleck_huber`): σ = Σ A R(ν)/R(ν₀) [F(ν) + F(−ν)],
 //!   with R the radiation term ([`crate::state::radiation`]). Here each amplitude is divided by
-//!   R(ν₀); the tasks multiply the sum by R(ν) at the end ([`Radiation`]). F(−ν), the mirror image, is
-//!   the profile of a line at −ν₀ with the shift reversed, and with L reversed. It is a second pass
-//!   over the line, on its window about −ν₀.
+//!   R(ν₀); the tasks multiply the sum by R(ν) at the end ([`Radiation`]). F(−ν), the mirror image,
+//!   is the profile of a line at −ν₀ with the shift reversed, and with L reversed. It is a second
+//!   pass over the line, on its window about −ν₀.
 
 use super::tile::Call;
 use super::{Condition, EngineLine, LineByLine};
 use crate::lines::LineField;
 use crate::profile::LineProfile;
 use crate::state::{
-    LineJacobians, LineShape, Mixing, MixingCondition, PartitionRatio, StateCondition,
-    StateJacobian, line_shape, line_shape_jacobians, line_shape_state_jacobian, line_shift,
-    radiation, radiation_log_slopes,
+    LineJacobians, LineShape, Mixing, MixingCondition, PartitionRatio, RadiationRun,
+    StateCondition, StateJacobian, line_shape, line_shape_jacobians, line_shape_state_jacobian,
+    line_shift, radiation, radiation_log_slopes,
 };
 
 /// The parts of air that are O₂ and N₂, in the γ_air of HITRAN (0.21 γ(O₂) + 0.79 γ(N₂)).
@@ -30,8 +30,8 @@ pub(super) fn share_of_air(molecule: u16) -> f64 {
     }
 }
 
-/// `state` with the VMR that gives the pressures of air and of the absorber beyond its share `share` of
-/// air: `state` itself for a share of 0.
+/// `state` with the VMR that gives the pressures of air and of the absorber beyond its share
+/// `share` of air: `state` itself for a share of 0.
 pub(super) fn beyond_air(state: StateCondition<f64>, share: f64) -> StateCondition<f64> {
     if share == 0.0 {
         return state;
@@ -72,6 +72,11 @@ impl Radiation {
         radiation(nu, self.temperature)
     }
 
+    /// R for the points from `low` to `high`, if they are near enough to each other.
+    pub fn run(&self, low: f64, high: f64) -> Option<RadiationRun> {
+        RadiationRun::new(low, high, self.temperature)
+    }
+
     /// ∂ln R(ν)/∂T.
     pub fn log_slope(&self, nu: f64) -> f64 {
         radiation_log_slopes(nu, self.temperature)[0]
@@ -104,19 +109,23 @@ impl LineByLine {
         }
     }
 
-    /// The passes over the lines that can reach a grid point in `grid` (sorted, non-empty): the lines
-    /// and then the mirror images, each in the order of ν₀.
+    /// The passes over the lines that can reach a grid point in `grid` (sorted, non-empty): the
+    /// lines and then the mirror images, each in the order of ν₀.
     pub(super) fn passes(&self, grid: &[f64]) -> impl Iterator<Item = Pass> + use<> {
         let pass = |mirrored| move |line| Pass { line, mirrored };
         let lines = self.candidate_lines(grid).map(pass(false));
+        lines.chain((0..self.images(grid)).map(pass(true)))
+    }
+
+    /// The number of mirror images that can reach a grid point in `grid`: those of the first lines.
+    pub(super) fn images(&self, grid: &[f64]) -> usize {
         // An image reaches ν when −ν₀ − W ≤ ν < −ν₀ + W, and ν ≥ 0 (`check_grid`).
         let (w, first) = (self.options.cutoff, grid[0]);
-        let end = if self.options.van_vleck_huber {
+        if self.options.van_vleck_huber {
             self.nu.partition_point(|&nu| first < -nu + w)
         } else {
             0
-        };
-        lines.chain((0..end).map(pass(true)))
+        }
     }
 
     /// The state of the condition `at` for `line`: its pressures of air and of the absorber.
@@ -198,9 +207,9 @@ impl LineByLine {
         (self.profile(line, mirrored, &j.q, j.shift), j)
     }
 
-    /// Adapts q and its derivatives, those with respect to the fields (all of them, or none) too, from
-    /// the line at [`state`](Self::state): to the VMR, to the amplitude A/R(ν₀) and to the mirror image.
-    /// Without the options that need it, nothing changes.
+    /// Adapts q and its derivatives, those with respect to the fields (all of them, or none) too,
+    /// from the line at [`state`](Self::state): to the VMR, to the amplitude A/R(ν₀) and to the
+    /// mirror image. Without the options that need it, nothing changes.
     fn adapt(
         &self,
         at: &LineCondition<'_>,
@@ -236,9 +245,9 @@ impl LineByLine {
         }
     }
 
-    /// The mixing of `line` at the condition `at`, or `None` for a line without mixing. If the lines
-    /// are tapered, one without mixing gets a mixing of nothing: the paths of the mixed lines are
-    /// the ones that taper.
+    /// The mixing of `line` at the condition `at`, or `None` for a line without mixing. If the
+    /// lines are tapered, one without mixing gets a mixing of nothing: the paths of the mixed lines
+    /// are the ones that taper.
     pub(super) fn mixing(
         &self,
         at: &LineCondition<'_>,

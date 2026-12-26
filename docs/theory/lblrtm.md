@@ -82,10 +82,82 @@ same formulas to 8 × 10⁻¹⁵ ({doc}`cross-sections`, "Accuracy").
   head at 13 165 cm⁻¹, σ itself can differ by more than its size, which is 10⁻⁵ of the band's peak. absrbrs has no option for this:
   it keeps the formula.
 
+## A whole atmosphere
+
+This adds up everything, for the eight molecules that matter most. The paths are to your own copies of the data
+({doc}`/line-data`):
+
+```python
+import absrbrs
+
+folder = "line_files_By_Molecule"
+files = {"H2O": "01_H2O", "CO2": "02_CO2", "O3": "03_O3", "N2O": "04_N2O", "CO": "05_CO"}
+files |= {"CH4": "06_CH4", "O2": "07_O2", "N2": "22_N2"}
+usual = dict(subtract_pedestal=True, van_vleck_huber=True)
+special = {"CO2": dict(taper=True, van_vleck_huber=True)}
+special["O2"] = special["N2"] = usual | dict(self_in_air=True)
+lines = {}
+for name, file in files.items():
+    line_list = absrbrs.LineList.from_aer(f"{folder}/{file}/{file}")
+    lines[name] = absrbrs.LineByLine(line_list, **special.get(name, usual))
+
+water = absrbrs.WaterContinuum.from_mt_ckd("absco-ref_wv-mt-ckd.nc")
+carbon_dioxide = absrbrs.CarbonDioxideContinuum.from_mt_ckd("mt-ckd.nc")
+pairs = {}
+for pair in ("N2-air", "N2-H2O", "O2-air", "O2-H2O"):
+    pairs[pair] = absrbrs.CollisionInducedAbsorption.from_mt_ckd("mt-ckd.nc", pair)
+
+
+def optical_depth(air, vmr, **where):
+    """The optical depth of a layer with ``air`` molecules per m^2 of moist air."""
+    h2o, co2, o2 = vmr["H2O"], vmr["CO2"], vmr["O2"]
+    sigma = h2o * water.cross_section(vmr=h2o, **where).values
+    sigma += co2 * carbon_dioxide.cross_section(vmr=co2, **where).values
+    for name, molecule in lines.items():
+        sigma += vmr[name] * molecule.cross_section(vmr=vmr[name], **where).values
+    # As LBLRTM: all but H2O and O2 counts as N2, argon included.
+    for absorber, amount in (("N2", 1 - h2o - o2), ("O2", o2)):
+        dry = pairs[f"{absorber}-air"].cross_section(partner_vmr=1 - h2o, **where)
+        moist = pairs[f"{absorber}-H2O"].cross_section(partner_vmr=h2o, **where)
+        sigma += amount * (dry.values + moist.values)
+    return air * sigma
+```
+
+**The column of N₂** in the last loop is all of the air but H₂O and O₂. LBLRTM counts argon as N₂ here, the absorber as well as
+its partner. With N₂'s own column the absorption is 1.2 % less.
+
+We compared the sum with LBLRTM 12.17 for four of its model atmospheres, with the 28 to 47 layers that it makes of each up to
+80 km, 38 molecules with lines, all the continua and the tables of nine heavy molecules ({doc}`tabulated`), from 10 to 3250 cm⁻¹. Both models
+computed the optical depths of the same layers, and the same radiative transfer turned both into the radiances and
+fluxes at the top of the atmosphere and at the surface. So the differences are those of the absorption alone:
+
+| Atmosphere | H₂O, mm | Total optical depth: median | Upwelling flux, W m⁻² | Difference | Downwelling flux, W m⁻² | Difference | Brightness temperature at the top: rms, K | Largest, K |
+|---|---|---|---|---|---|---|---|---|
+| Tropical | 40 | 3.4 × 10⁻⁴ | 286.2 | −0.003 | 390.2 | −0.001 | 0.026 | 1.10 |
+| Midlatitude summer | 29 | 4.4 × 10⁻⁴ | 279.2 | −0.003 | 346.7 | −0.002 | 0.023 | 1.11 |
+| U.S. Standard | 14 | 6.5 × 10⁻⁴ | 258.4 | +0.001 | 288.1 | −0.003 | 0.020 | 0.91 |
+| Subarctic winter | 4 | 1.2 × 10⁻³ | 198.1 | +0.001 | 174.1 | −0.004 | 0.013 | 0.57 |
+
+The fluxes are absrbrs's, and the differences are absrbrs's less LBLRTM's. The brightness temperatures are for a view straight down, averaged over 0.5 cm⁻¹. 99 % of them
+agree to 0.08 K.
+
+**The largest differences are LBLRTM's line mixing at low pressure** ("What remains", above): at 667 cm⁻¹, in CO₂'s Q branch, and
+from 2375 to 2390 cm⁻¹, at its band head. LBLRTM uses the full first-order mixing in the troposphere and almost none at 0.5 hPa. When we reduced
+the mixing in absrbrs in the same way, layer by layer, 0.91 K at 667 cm⁻¹ became 0.08 K for the U.S. Standard atmosphere, and 0.48 K at 2378 cm⁻¹ became 0.06 K
+for the tropical one. absrbrs has no option for it: it keeps the formula. Outside 610–725 and
+2280–2400 cm⁻¹ the rms is 0.007 to 0.009 K, and the largest difference 0.16 K.
+
+**HITRAN's collision-induced absorption instead of MT_CKD's**, with `N2-N2`, `N2-H2O`, `O2-O2` and `O2-N2`, leaves the fluxes within 0.05 W m⁻² of LBLRTM's and
+the brightness temperatures within 0.05 to 0.09 K rms. Most of that is below 250 cm⁻¹, where HITRAN has no N₂–O₂: up to 0.8 K.
+
+**From 3250 to 13 250 cm⁻¹**, for the U.S. Standard atmosphere, the mean transmittance over 250 cm⁻¹ agrees to 1.2 × 10⁻⁴ up to 9000 cm⁻¹. Above that,
+the two continua that absrbrs lacks show (below). With LBLRTM's continuum of O₃ switched off, the means above 11 250 cm⁻¹ agree to 8 × 10⁻⁵.
+
 ## What LBLRTM has that absrbrs does not
 
 - **MT_CKD's band of O₂ from 9100 to 11 000 cm⁻¹**, which is not in the file that absrbrs reads the others from. Take HITRAN's there
-  ({doc}`collision-induced`, "MT_CKD's N₂ and O₂").
+  ({doc}`collision-induced`, "MT_CKD's N₂ and O₂"). In the U.S. Standard atmosphere from 9250 to 9500 cm⁻¹, that brings the mean transmittance from 0.010 above
+  LBLRTM's to 0.0014 below it.
 
   HITRAN's collision-induced absorption covers the other bands of O₂ and N₂ too, as another data set. The ratio of the integrals,
   HITRAN's to MT_CKD 4.3's, in air at 296 K, with `O2-O2` and `O2-N2` for O₂ and with `N2-N2` for N₂ (or `N2-air`):
@@ -102,9 +174,14 @@ same formulas to 8 × 10⁻¹⁵ ({doc}`cross-sections`, "Accuracy").
   | | 4393–4854 | 0.73 (`N2-air`: 0.88) |
 
   0.76 for N₂ below 350 cm⁻¹ is mostly the N₂–O₂ that HITRAN lacks: for N₂–N₂ alone the ratio is 1.05.
-- **MT_CKD's continua of O₃, and of O₂ above 36 000 cm⁻¹.** absrbrs does not read them. Measured
-  cross sections in the visible and the ultraviolet can take their place, as a {class}`absrbrs.CrossSectionTable`.
+- **MT_CKD's continua of O₃, above 9000 cm⁻¹, and of O₂, above 36 000 cm⁻¹.** absrbrs does not read them. Measured
+  cross sections can take their place, as a {class}`absrbrs.CrossSectionTable`. The absorption by O₃ begins weakly: 3 × 10⁻³ of the
+  light on a vertical path at 13 000 cm⁻¹. It grows towards the visible.
 - **Radiative transfer.** absrbrs computes cross sections only.
 
-Both leave out the speed dependence of the widths, and species-specific broadening (by H₂O or CO₂, for example) is not in
-absrbrs.
+- **Broadening by particular molecules**, such as that of CO₂'s lines by H₂O. It is an option of LBLRTM, off by default. Switching it on in LBLRTM changes
+  the brightness temperatures of the tropical atmosphere by 0.003 K rms, and by 0.07 K at most (at 2390 cm⁻¹), and the fluxes by 0.001 W m⁻² at the
+  top and 0.005 at the surface (100 to 3250 cm⁻¹).
+
+Both leave out the speed dependence of the widths. For atomic oxygen, whose two lines are at 68 and 158 cm⁻¹, absrbrs needs a partition function from you
+({doc}`partition-functions`).
