@@ -6,7 +6,8 @@ both "absorbers" and "absrb-rs".
 Every cross section comes with its Jacobian with respect to temperature, pressure and volume
 mixing ratio and, on request, with its Jacobian with respect to the spectroscopic line
 parameters, or with the gradient of a scalar of the cross sections by the adjoint. The
-line-shape kernels have bounded, validated accuracy. absrbrs will consolidate the absorption
+line-shape kernels have bounded, validated accuracy, and the wings of the lines are interpolated within the same
+bounds, which makes a line-by-line calculation as fast as LBLRTM's or faster. absrbrs will consolidate the absorption
 code of [sasktran2](https://github.com/usask-arg/sasktran2), which will depend on it.
 
 **Status:** pre-alpha. Phase 1c-ii (line-parameter derivatives and the adjoint, in Rust and

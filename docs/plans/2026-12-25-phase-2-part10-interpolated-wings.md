@@ -48,6 +48,15 @@ still used where it is as cheap (short grids, coarse grids).
 
 ## Not in this part
 
-- Moments of groups of lines (a full fast multipole method). It would save a further factor on dense lists, but
-  the cutoffs differ per line.
 - Leaving out weak lines (`cull_below` exists).
+
+## What changed on the way
+
+- **Groups of lines have a series after all.** The first plan left them out because each line has its own window. But most of a window is common to all lines of a
+  cell; only strips at its ends are not, and those a line serves itself.
+- **The chunks are added in order**, not in a binary tree. It needs memory for the chunks at work only.
+- **The Fast tier's kernel near the centre is new** (`faddeeva::fast::forms`). With the wings gone, much of the time went into Weideman's approximation at the
+  hundred points around each centre. The Accurate tier keeps its kernel.
+- **The tables were next**: their broadening took 1.3 s of the band at 1200 cm⁻¹, against 6.4 s for all of LBLRTM. The transform is faster and kept between calls.
+- **The choice between the two methods** has a cost per grid point and per line for each tier, measured.
+- The result, the errors and the timings are in `docs/plans/phase-2-followups.md`, part 10.

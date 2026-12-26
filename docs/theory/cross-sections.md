@@ -152,7 +152,7 @@ each (condition, line) it sums over the line's window
 
 G₀ = Σ g K, G₁ = Σ g K_x, G₂ = Σ g x K_x, G₃ = Σ g K_y,
 
-(on the Fast tier region range by region range: in the rational regions with the factors C y,
+(region range by region range: in the rational regions with the factors C y,
 2C y and C taken out of each range's sums, then multiplied in),
 
 and then, for every θ (each field, T, p and VMR),
@@ -162,7 +162,8 @@ and then, for every θ (each field, T, p and VMR),
 which is ∂L/∂q · ∂q/∂θ with ∂L/∂q = (G₀, −A G₁/σ_D, −A G₂/σ_D, A G₃) for q = (A, ν₀′, σ_D, y).
 The field gradients are summed over the conditions; the state gradients are per condition. The
 cost is that of one kernel triplet per (condition, line, point), like the state Jacobian,
-whatever the number of lines differentiated.
+whatever the number of lines differentiated. With interpolated wings, "the line's window" is its few hundred points and nodes
+instead ("Interpolated wings").
 
 **Work decomposition and determinism.** The tasks are (condition, chunk of 16 lines) pairs; each
 evaluates the line state of its lines once (q and both Jacobians of q together) and sums every
@@ -324,6 +325,62 @@ file), but shows at the lines' centres. The other molecules are not affected.
 **The ultraviolet lines of O₂** (above 44 000 cm⁻¹) are not for this option: their γ_air (0 in AER's file and 0.04 in HITRAN's) is
 less than 0.21 γ_self, which leaves a negative γ_rest. A call whose grid reaches a line with a negative width is an error.
 
+## Interpolated wings
+
+Within a window of 50 cm⁻¹ nearly every grid point is far from the line, and there the profile is smooth on the scale
+of its distance from the line. So a line is not evaluated at every point of its window (at 2 × 10⁻⁴ cm⁻¹, 250 000 of them), but at a few hundred
+points that depend little on the grid, and the rest is interpolated. This is the default; `interpolate_wings=False` evaluates every line at every point (the
+*direct sum*). The code is in `absrbrs/src/engine/wings/`.
+
+**Cells.** The grid is cut into leaves of 32 points, pairs of leaves are cells of 64 points, pairs of these cells of 128, and so on. The cells are ranges of grid
+indices, so the grid need not be uniform.
+
+**The far cells of a line** are the largest ones that lie inside its window and are at least their own width away from it, and outside its Gaussian
+core. On each of them the line is evaluated at P Chebyshev nodes: 12 for the Fast tier, 24 for the Accurate one. The polynomial through them has a relative error of about
+5 × 10⁻⁸ on the Fast tier, whose kernel's bound is 10⁻⁶, and at the rounding level on the Accurate one. Around the centre, in about three leaves, and in the two that the ends of the window
+cut, the line is evaluated at the grid points themselves. So the windows have the same sharp ends as in the direct sum, exactly.
+
+**Groups of lines.** Seen from far away, lines that are close together share one series in 1/(ν − c), with c the middle of the cell that holds their centres:
+
+Σ_lines A K = Σₙ aₙ (H/(ν − c))ⁿ, for |ν − c| ≥ 5 H,
+
+with H half the width of that cell. A line adds its moments to the coefficients aₙ by a recurrence of a few ns per term, and the series is evaluated once for all lines of the cell,
+at the nodes that are at least twice the cell's width from it and inside the windows of all its lines. The series follows from
+
+w(z) = (i/√π) ⟨1/(z − t)⟩, t normal with variance 1/2,
+
+which holds up to a term that falls like exp(−x²). It is cut after (H/D)¹⁶ on the Fast tier and (H/D)³² on the Accurate one. A pedestal
+is a constant in it and a taper a polynomial that multiplies it, so all options have it.
+
+**Down to the grid.** The sums at the nodes of a cell are the values of one polynomial. It is evaluated at the nodes of the cell's two halves and added to theirs, from the
+largest cells down to the leaves, and there at the grid points. This costs a few ns per grid point, whatever the number of lines.
+
+**The derivatives** with respect to the state take the same way, with K_x and K_y in place of K: they are the derivatives of the interpolated σ. **The adjoint** is the exact transpose of these steps: the
+weights g go from the grid points up to the nodes and to the series' coefficients, and each line then sums the terms of "The adjoint" over its few hundred points. So the state gradient equals the products of g with the
+forward derivatives, to rounding. The derivatives with respect to line parameters (`line_derivatives=`) are one line's values at every point of its window, and are always computed directly.
+
+**The choice.** The direct sum is used where it costs about as much or less: on grids of fewer than 512 points, for a few lines, and on coarse grids. The choice depends only on
+the grid and on the lines, not on the state or on the number of threads.
+
+**What it changes.** Within the tier's bounds, σ at a grid point depends on the rest of the grid, since the cells do: a slice of a grid does not give exactly the same values
+as the whole. Everything else that holds for the direct sum still does: the results are bitwise the same for any number of threads, and σ from every entry point.
+
+The largest errors in the tests (`absrbrs/tests/engine_interpolation.rs`), for made-up lines with every option, on uniform and other grids, from 0 to 3 MPa, relative to the sum of the |σ| of the single lines, with
+those of the kernel included. The derivatives are per 0.1 T, per p and per unit of VMR:
+
+| Tier | σ | Derivatives with respect to T, p and VMR |
+|---|---|---|
+| Fast | 2.8 × 10⁻⁷ | 3.5 × 10⁻⁶ |
+| Accurate | 8.1 × 10⁻¹⁵ | 1.9 × 10⁻¹⁴ |
+
+Beyond these cases, 84 000 random ones were compared (up to 30 MPa, 120 to 900 K, uneven grids and grids with gaps). Without line mixing the errors stay below 10⁻⁶ on the Fast tier and
+2.3 × 10⁻¹⁴ on the Accurate one. With mixing at more than about 0.4 MPa, or with its coefficients extrapolated far beyond their temperatures, the mixing terms can be many times the profile and
+nearly cancel. The errors then reach 4 × 10⁻⁶ and 2.4 × 10⁻¹³. On the Fast tier the direct sum has the same error in the worst cases: it is that of the kernel.
+
+With many lines the Accurate tier is closer to the exact sum with the interpolation than without, because the direct sum adds the lines one after the other and rounds each time. For 34 684 lines of
+CH₄ around 1305 cm⁻¹ (10 001 points, 100 Pa to 1 atm), against a sum of blocks of at most 98 lines with compensated addition, the largest errors relative to the largest σ are 2.2 × 10⁻¹⁵ with
+the interpolation and 4.1 × 10⁻¹⁴ without. So a difference of this size between the two is the rounding of the direct sum.
+
 ## Work decomposition and determinism
 
 - **Construction** (`LineByLine::new`) drops the culled lines and stores, per line, its
@@ -332,7 +389,10 @@ less than 0.21 γ_self, which leaves a negative γ_rest. A call whose grid reach
   function, or whose partition function does not cover 296 K.
 - **Per call**, ln(Q(296)/Q(T)) and d ln Q/dT are evaluated once per (condition, isotopologue),
   before any work starts; a temperature outside a table is an error.
-- **Tasks.** The grid is cut into tiles, chosen per call: about 16 tasks per thread of the
+- **With interpolated wings**, the lines of a condition are cut into at most 64 chunks of 256 to 4096 lines (fewer if there are not so many). The chunks depend on the lines of the call
+  only. Each chunk has its own sums at the nodes and points, and these are added in the order of the chunks. As many conditions as divide evenly among
+  the threads run one per thread; the others run one after the other, each with its chunks on all threads.
+- **Tasks of the direct sum.** The grid is cut into tiles, chosen per call: about 16 tasks per thread of the
   pool (⌈grid points × conditions / (16 × threads)⌉, rounded up to a multiple of 64), at
   least 1024 and at most `TILE` = 8192 points; a serial call, or a pool of one thread, gets
   `TILE`. Each task is one (condition, tile) pair: it finds its lines by binary search over
@@ -342,12 +402,12 @@ less than 0.21 γ_self, which leaves a negative γ_rest. A call whose grid reach
   30 ns per recomputation, against about 25 µs of kernel work per window; this was not
   measured separately). The tasks run on the caller's rayon pool, or in order on the calling
   thread without one.
-- **Parallelism comes from the tasks only.** A call with one condition on a grid of at most
+- **Parallelism comes from the tasks only.** In the direct sum, a call with one condition on a grid of at most
   1024 points is a single task and runs on one thread, whatever the pool; a grid of 10⁴
   points has 10 tasks.
-- **Determinism.** Every grid point therefore sums the same terms in the same order whatever
-  the tiling, the thread count and where the grid starts: the results are bitwise identical
-  at 1, 2 or 8 threads, and for any slice of a grid.
+- **Determinism.** The results are bitwise identical at 1, 2 or 8 threads. In the direct sum every
+  grid point sums the same terms in the same order whatever the tiling and where the grid starts,
+  so they are the same for any slice of a grid too.
 
 ## Kernel evaluation
 
@@ -366,6 +426,8 @@ less than 0.21 γ_self, which leaves a negative γ_rest. A call whose grid reach
   point-by-point evaluation gives it, bitwise.
 
 ## Accuracy
+
+These figures are for the direct sum; "Interpolated wings" has those of the interpolation.
 
 Against brute-force Arb sums at 512 bits (`reference/data/cross_section.jsonl`: six lines of
 CO₂ and H₂O with W = 5 cm⁻¹ and windows that straddle both grid edges, eight conditions

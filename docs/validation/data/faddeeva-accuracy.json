@@ -1,12 +1,12 @@
 [
   {
     "at_derivative": [
-      1750.0,
-      0.0031622776601683794
+      6.493816315762114e-07,
+      0.010000000000000002
     ],
     "at_imaginary": [
-      1750.0,
-      0.0021544346900318843
+      0.15625,
+      0.010000000000000002
     ],
     "at_value": [
       1750.0,
@@ -14,8 +14,8 @@
     ],
     "derivative_target": 1e-05,
     "exempt": 5250,
-    "max_derivative_error": 4.897960786159643e-07,
-    "max_imaginary_error": 1.6326535962717324e-07,
+    "max_derivative_error": 1.6651425535616517e-06,
+    "max_imaginary_error": 1.887155037641614e-07,
     "max_value_error": 4.897960785604479e-07,
     "points": 351203,
     "tier": "fast",

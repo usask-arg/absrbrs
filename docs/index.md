@@ -23,7 +23,8 @@ cross sections of heavy molecules such as the CFCs from HITRAN's and LBLRTM's.
 Every cross section comes with its Jacobian: with respect to temperature, pressure and volume
 mixing ratio and, on request, with respect to the line parameters, or with the gradient of a
 scalar of the cross sections by the adjoint. The line-shape kernels have bounded accuracy,
-validated against arbitrary-precision references.
+validated against arbitrary-precision references, and the wings of the lines are interpolated within the same bounds
+({doc}`theory/cross-sections`), so a whole atmosphere takes less time than with LBLRTM ({doc}`validation/comparison`).
 
 ```{toctree}
 :maxdepth: 1

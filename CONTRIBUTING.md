@@ -33,7 +33,8 @@ cargo package -p absrbrs                # add --allow-dirty while changes are un
 uv run ruff check .
 uv run ruff format --check .
 uv run --locked tools/fast_rational.py --check
-uv run --locked tools/fast_taylor.py --check
+uv run --locked tools/taylor_patches.py --check
+uv run --locked tools/fast_forms.py   # the Fast tier's forms against w (about 40 s)
 python3 tools/check_vectorised.py   # the hot loops keep their packed divisions (needs objdump)
 uv run pytest
 uv run python -m mypy.stubtest absrbrs._absrbrs
@@ -83,8 +84,8 @@ only to releases at least a week old.
 - `.github/workflows/ci.yml`, on every pull request and push to `main`:
   - lint: rustfmt, clippy, rustdoc, `cargo check` for the big-endian wheel target (s390x;
     32-bit platforms are not supported), the crate package and its tests, ruff and actionlint,
-    and the generated rational forms and Taylor patches (`tools/fast_rational.py --check`,
-    `tools/fast_taylor.py --check`);
+    and the coefficients of the kernels (`tools/fast_rational.py --check`,
+    `tools/taylor_patches.py --check`, `tools/fast_forms.py`);
   - the Rust tests on Linux, macOS and Windows, on Linux also built for x86-64-v3 (as the
     x86-64 wheels are), and `cargo check` of the libraries with Rust 1.85.0 (the MSRV);
   - the vectorisation check (`tools/check_vectorised.py`, below) on Linux x86-64, for the
@@ -120,7 +121,9 @@ the release build: it disassembles the engine benchmark and fails if a copy of o
 has no packed operation. The loops are functions in `absrbrs/src/profile/mod.rs`:
 `rational_values`, `rational_derivatives`, `rational_block`, `block_update`, `rational_terms`
 (the adjoint) and `rational_sums` (the adjoint on aarch64); and in `absrbrs/src/profile/mixing.rs`,
-for lines with line mixing, `rational_w`, `mixed_values` and `mixed_terms`.
+for lines with line mixing, `rational_w`, `mixed_values` and `mixed_terms`. The Fast tier's forms near
+the centre have `form_values` and `form_w` in `absrbrs/src/faddeeva/composite.rs`, and the interpolated
+wings `add_polynomial`, `add_moments`, `evaluate_series` and `add_powers` in `absrbrs/src/engine/wings/`.
 
 They are inlined into their paths, and a loop can vectorise in one place and not in another. On
 Linux the check looks at each inlined copy, which it finds with `addr2line` in a build with line
@@ -143,7 +146,8 @@ What phase 1d learned about keeping them vectorised:
   buffer of 32 (`Block`): one loop evaluates the rational form, and one loop per output reads it.
 - **Copy what a loop only reads.** Behind a reference, the line's constants may overlap the
   memory that the loop writes, as far as the compiler knows; `rational_derivatives` works on
-  local copies. Whether it needs them depends on where it is inlined.
+  local copies, and gets the part of a line parameter's values that it writes by value
+  (`LineTerms::part`). Whether it needs them depends on where it is inlined.
 - **Keep range finding out of line.** `profile::region_ranges` is one non-generic
   `#[inline(never)]` function; inlined, its searches and branches end up in the functions of
   the loops around it.
@@ -230,7 +234,7 @@ sasktran2's continua were). Running LBLRTM to compare with is fine; its output s
 
 ## Generated data (`tools/`)
 
-Three uv scripts generate committed data; run them only to regenerate it, and commit the
+These uv scripts generate committed data; run them only to regenerate it, and commit the
 outputs together:
 
 - `uv run tools/fast_rational.py` writes `absrbrs/src/faddeeva/rational_coefficients.rs`, both
@@ -240,10 +244,15 @@ outputs together:
   the output, or the lock from the header; CI runs it. After changing the header's pins, run
   `uv lock --script tools/fast_rational.py` and commit the lock. Never edit the generated
   file.
-- `uv run tools/fast_taylor.py` writes `taylor_coefficients.rs` in `absrbrs/src/faddeeva/fast/`
-  and `absrbrs/src/faddeeva/accurate/`, each tier's Taylor patches along the real axis, with mpmath
-  (pinned in the script's header and locked in `tools/fast_taylor.py.lock`). `--check`, the lock
-  and CI work as for `tools/fast_rational.py`.
+- `uv run tools/taylor_patches.py` writes `absrbrs/src/faddeeva/accurate/taylor_coefficients.rs`,
+  the Accurate tier's Taylor patches along the real axis, with mpmath (pinned in the script's
+  header and locked in `tools/taylor_patches.py.lock`). `--check`, the lock and CI work as for
+  `tools/fast_rational.py`.
+- `uv run tools/fast_forms.py --fit` writes `absrbrs/src/faddeeva/fast/form_coefficients.rs`, the
+  Fast tier's two forms outside the continued fraction's bands, fitted with numpy and scipy.
+  Without `--fit` it checks the committed coefficients against w at 30 digits (mpmath); CI runs
+  that. The last digits of a fit depend on the linear algebra library, so the output is not
+  compared. A new fit changes the Fast tier's bits: rerun the Rust tests and the validation.
 - `uv run tools/isotopologues.py` writes `absrbrs/src/lines/isotopologue_table.rs` from HAPI's
   `hapi.ISO` (hitran-api, pinned in the script's header). Never edit the generated file.
 - `uv run tools/tips2021.py` downloads the TIPS-2021 Zenodo record, checks each file's MD5,

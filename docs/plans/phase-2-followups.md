@@ -389,3 +389,57 @@ pressure".
 - **Broadening within a series by the molecule's own width**, if a caller gives it: closer than the interpolation in a test, but it needs a rule for how to join the
   two tables.
 - **The mean width of molecules that are only in tables**, from the literature or from a fit to a series' own pressures.
+
+## Part 10: interpolated wings
+
+Follows `docs/plans/2026-12-25-phase-2-part10-interpolated-wings.md`. (Parts 8 and 9 are on their own branches.) The method and its errors are in
+`docs/theory/cross-sections.md`, "Interpolated wings"; the Fast tier's new forms are in `docs/theory/faddeeva.md`.
+
+### Spec changes
+
+- **New**: `Options::interpolate_wings`, on by default, in Rust and Python.
+- **A value depends on the rest of the grid**, within the tier's bounds. Until now a slice of a grid gave the same bits as the whole; now only `interpolate_wings=False` does. The bits still do not depend on the
+  number of threads or on the entry point.
+- **The reference data lose the 24-term coefficients of Weideman's approximation**, which no code uses any more.
+- **The Fast tier's kernel** outside the bands of the continued fraction is no longer the one that phase 0 chose. The bounds are the same.
+
+### Decisions
+
+1. **An own method**, from the smoothness of the profile and the known ways to sum over many sources (cells, Chebyshev nodes, series about a common centre). LBLRTM's source was not read.
+2. **On by default.** Its error is below that of the Fast kernel on the Fast tier, and at the rounding level on the Accurate one. Off, it would leave the default 5 to 20 times slower than it need be.
+3. **The window stays sharp and the same**, line by line: the leaves that its ends cut are evaluated at their points.
+4. **The profile layer evaluates a line's nodes as it would a grid**, so every option has one implementation. Only the series needed its own, checked against the profile.
+5. **The adjoint is the transpose of the interpolated derivatives**, not of the direct ones, so that a gradient test closes to rounding.
+6. **The line-parameter block stays direct**: its output has a value for each line and point.
+7. **No SIMD intrinsics and no `unsafe`**: loops that the compiler vectorises, checked by `tools/check_vectorised.py`.
+
+### Measured
+
+One thread of an Intel i9-7920X without other work, x86-64-v3 build, unless noted.
+
+- **Against LBLRTM 12.17**, the Fast tier, optical depths of 39 layers with all of LBLRTM's molecules, CPU seconds, both with the sum over the molecules and without reading the lines:
+
+  | Band (cm⁻¹) | LBLRTM | absrbrs | Direct sum (main), σ only |
+  |---|---|---|---|
+  | 650–700 | 23.3 | 7.0 | 361.6 |
+  | 1200–1250 | 6.4 | 5.9 | 204.9 |
+  | 2200–2250 | 5.0 | 2.8 | 61.7 |
+
+  With the derivatives with respect to T, p and VMR, which LBLRTM's run does not have, σ takes 16.8, 14.8 and 6.2 s.
+- **The agreement with LBLRTM is that of the direct sum**: over four whole atmospheres, 10 to 3250 cm⁻¹, the interpolation changes the vertical optical depths by at most 7.4 × 10⁻⁷ of
+  themselves, the fluxes at the top and at the surface by less than 10⁻⁶ W m⁻² and the brightness temperatures by at most 10⁻⁵ K.
+- **Against main**, `benches/engine.rs`: 5.5 to 5.9 times as fast for O₂ and 15.6 times for CO₂ (values and forward derivatives), 11.5 and 23.6 times for the adjoint. On 8 threads 2.4 to 5.5
+  times for O₂ and 11 to 22 times for CO₂.
+- **Against sasktran2**: `docs/validation/comparison.md`.
+- **Errors**: the tables in `docs/theory/cross-sections.md` and `docs/theory/faddeeva.md`. The Fast tier's derivatives are less accurate than before, within their bound of 10⁻⁵: 3.3 × 10⁻⁷ to
+  1.5 × 10⁻⁶ of the peak in the comparison with HAPI's lines, where they were 0.5 to 3.1 × 10⁻⁷. Its σ is slightly better, 1.9 to 3.5 × 10⁻⁷ against 4.6 to 4.7 × 10⁻⁷.
+- **Fuzzing**: 84 000 made-up cases with the interpolation forced on. Without mixing all are within the bounds. With mixing at high pressures or extrapolated coefficients the Fast tier's error reaches
+  4 × 10⁻⁶, as that of the direct sum does, and the Accurate tier's 2.4 × 10⁻¹³. It also found that lines in a gap of the grid, or wider than the cells, lost up to two digits on the Accurate tier, because
+  the places of the nodes were rounded relative to a far point or to ν. They are now relative to a grid point near the line.
+- **The direct sum of the Accurate tier is bitwise that of main**, on the baseline and with x86-64-v3.
+
+### Later
+
+- **The derivatives of the combined call** (state and line parameters together) evaluate the lines with parameters twice, once for σ and once for their block.
+- **Several conditions in one pass.** The cells and the lists of a call do not depend on the condition, except through the shift and the width of the core, and could be shared.
+- **The continua and collision-induced absorption are now up to 6 % of a band's time**, and the tables up to 8 %.
