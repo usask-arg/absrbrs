@@ -275,15 +275,19 @@ def many_lines(n=2000):
 def test_a_call_releases_the_gil():
     lbl = LineByLine(many_lines())
     kw = dict(temperature=250.0, pressure=5e4, vmr=0.3, derivatives=STATES)
-    # A call of at least 0.2 s: grow the grid until one is that slow.
+    # A call of at least 0.3 s: grow the grid until one is that slow. The faster of two calls
+    # counts, since the first one on a grid can be much slower than the next.
     n = 10_000
     while True:
-        start = time.perf_counter()
-        lbl.cross_section(wavenumber=np.linspace(900.0, 1100.0, n), **kw)
-        elapsed = time.perf_counter() - start
-        if elapsed >= 0.2 or n >= 10**7:
+        times = []
+        for _ in range(2):
+            start = time.perf_counter()
+            lbl.cross_section(wavenumber=np.linspace(900.0, 1100.0, n), **kw)
+            times.append(time.perf_counter() - start)
+        elapsed = min(times)
+        if elapsed >= 0.3 or n >= 10**7:
             break
-        n = min(10**7, int(n * min(10.0, 0.3 / max(elapsed, 1e-3))))
+        n = min(10**7, int(n * min(10.0, 0.45 / max(elapsed, 1e-3))))
     grid = np.linspace(900.0, 1100.0, n)
     ticks = []
     stop = threading.Event()
