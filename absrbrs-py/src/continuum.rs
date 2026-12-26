@@ -289,11 +289,12 @@ impl PyCollisionInducedAbsorption {
         Ok(PyCollisionInducedAbsorption { inner })
     }
 
-    /// The absorption in the given bands.
+    /// The absorption in the given bands, by the pair that `pair` names (or the empty string).
     #[staticmethod]
     fn from_bands(
         py: Python<'_>,
         bands: Vec<Vec<DataSet<'_>>>,
+        pair: String,
     ) -> PyResult<PyCollisionInducedAbsorption> {
         let set = |(temperature, wavenumber, coefficient): &DataSet<'_>| {
             Ok(CiaDataSet {
@@ -307,7 +308,7 @@ impl PyCollisionInducedAbsorption {
             .map(|band| band.iter().map(set).collect())
             .collect::<PyResult<Vec<Vec<CiaDataSet>>>>()?;
         let inner = py
-            .detach(|| CollisionInducedAbsorption::new(bands))
+            .detach(|| Ok(CollisionInducedAbsorption::new(bands)?.with_pair(pair)))
             .map_err(|e| to_pyerr(py, e))?;
         Ok(PyCollisionInducedAbsorption { inner })
     }

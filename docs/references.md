@@ -48,8 +48,8 @@
   software and database for the computation of atmospheric spectra," *J. Quant. Spectrosc. Radiat. Transfer*
   **95**, 469–481 (2005).
   [doi:10.1016/j.jqsrt.2004.11.011](https://doi.org/10.1016/j.jqsrt.2004.11.011)
-- pyLBL, a line-by-line model of NOAA's Geophysical Fluid Dynamics Laboratory, whose repository has the CO₂
-  coefficients of MT_CKD.
+- pyLBL, a line-by-line model of NOAA's Geophysical Fluid Dynamics Laboratory, whose repository has the CO₂,
+  N₂ and O₂ coefficients of MT_CKD.
   [https://github.com/GRIPS-code/pyLBL](https://github.com/GRIPS-code/pyLBL)
 - C. Richard et al., "New section of the HITRAN database: Collision-induced absorption (CIA),"
   *J. Quant. Spectrosc. Radiat. Transfer* **113**, 1276–1285 (2012).

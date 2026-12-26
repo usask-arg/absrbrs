@@ -38,6 +38,11 @@ HITRAN tabulates it. The cross sections are per molecule of A, for a VMR of the 
         + o2_o2.cross_section(partner_vmr=0.2095, **where).values
         + o2_n2.cross_section(partner_vmr=0.7808, **where).values
     )
+
+MT_CKD has its own for N2 and O2, from the same file as its continuum of CO2::
+
+    o2_air = absrbrs.CollisionInducedAbsorption.from_mt_ckd("mt-ckd.nc", "O2-air")
+    total = lines.values + o2_air.cross_section(partner_vmr=1.0, **where).values
 """
 
 from __future__ import annotations
@@ -494,8 +499,8 @@ class CollisionInducedAbsorption:
     k is linear between the tabulated wavenumbers and between the temperatures of the tables, and
     constant beyond the lowest and the highest of these. Outside the bands it is zero.
 
-    Build one with :meth:`from_hitran` or :meth:`from_arrays`; the constructor is not public. An
-    instance is immutable.
+    Build one with :meth:`from_hitran`, :meth:`from_mt_ckd` or :meth:`from_arrays`; the constructor
+    is not public. An instance is immutable.
     """
 
     __slots__ = ("_inner",)
@@ -503,7 +508,8 @@ class CollisionInducedAbsorption:
 
     def __init__(self) -> None:
         raise TypeError(
-            "use CollisionInducedAbsorption.from_hitran or CollisionInducedAbsorption.from_arrays"
+            "use CollisionInducedAbsorption.from_hitran, CollisionInducedAbsorption.from_mt_ckd "
+            "or CollisionInducedAbsorption.from_arrays"
         )
 
     @classmethod
@@ -544,6 +550,64 @@ class CollisionInducedAbsorption:
             If the file cannot be read.
         """
         return cls._wrap(_absrbrs.CollisionInducedAbsorption.from_hitran(path))
+
+    @classmethod
+    def from_mt_ckd(cls, path: str | os.PathLike[str], pair: str) -> CollisionInducedAbsorption:
+        """The absorption by N2 or O2 in MT_CKD 4.3, from the file ``mt-ckd.nc`` of pyLBL.
+
+        The file and its terms are those of :meth:`CarbonDioxideContinuum.from_mt_ckd`: AER does not
+        publish these coefficients as a data file, and its model is for scientific and research
+        purposes only. absrbrs does not contain them, and absrbrs's licence does not cover them.
+        The results are those of AER's LBLRTM 12.17, to 2e-4 in the median and 6e-3 of a band's peak
+        at most.
+
+        They stand in for HITRAN's files: use one or the other for all pairs of a molecule, not
+        both. For moist air, add the absorption with ``"N2-air"``, for the VMR of the dry air, and
+        that with ``"N2-H2O"``, for the VMR of H2O; likewise for O2.
+
+        The bands are those of N2 below 350 cm^-1, at 4.3 um and at 2.16 um, and those of O2 at 6.4,
+        1.27 and 0.76 um and from 0.34 to 0.66 um (O2-O2 only). **MT_CKD's band of O2 near 1.06 um
+        (9100 to 11000 cm^-1) is not in the file**: take HITRAN's there. MT_CKD goes with lines
+        that are computed as LBLRTM does; see :doc:`/theory/lblrtm`.
+
+        MT_CKD's coefficients are smooth functions of the wavenumber and the temperature. Here they
+        are tabulated finely (every 2 K from 100 to 400 K, :attr:`bands`), which changes them by
+        less than 4e-4 of a band's peak.
+
+        Needs netCDF4 (``pip install 'absrbrs[netcdf]'``).
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            The file.
+        pair : str
+            ``"N2-N2"``, ``"N2-O2"``, ``"N2-H2O"``, ``"N2-air"``, ``"O2-O2"``, ``"O2-N2"``,
+            ``"O2-H2O"`` or ``"O2-air"``: the absorber and its partner. Air is dry: 79 % N2, with
+            argon counted as N2, and 21 % O2.
+
+        Raises
+        ------
+        ImportError
+            If netCDF4 is not installed.
+        TypeError
+            If ``pair`` is not a str.
+        InvalidInputError
+            If ``pair`` is none of the above.
+        ParseError
+            If the file is not a netCDF file, or does not have the coefficients, or they are
+            invalid.
+        OSError
+            If the file cannot be read.
+        """
+        if not isinstance(pair, str):
+            raise TypeError(f"pair must be a str, not {type(pair).__name__}")
+        if pair not in _mt_ckd.PAIRS:
+            raise invalid_input(f"pair must be one of {', '.join(_mt_ckd.PAIRS)}, not {pair!r}")
+        bands = [
+            [(float(t), wavenumber, row) for t, row in zip(temperatures, k, strict=True)]
+            for temperatures, wavenumber, k in _mt_ckd.read_pair(path, pair)
+        ]
+        return cls._wrap(_absrbrs.CollisionInducedAbsorption.from_bands(bands, pair))
 
     @classmethod
     def from_arrays(
@@ -587,11 +651,11 @@ class CollisionInducedAbsorption:
                 temperature = real(f"the temperature of {where}", temperature)
                 sets.append((temperature, wavenumber, coefficient))
             checked.append(sets)
-        return cls._wrap(_absrbrs.CollisionInducedAbsorption.from_bands(checked))
+        return cls._wrap(_absrbrs.CollisionInducedAbsorption.from_bands(checked, ""))
 
     @property
     def pair(self) -> str:
-        """The pair that the file names, A before B, such as "O2-N2" ("" without a file)."""
+        """The pair of the file, A before B, such as "O2-N2" ("" without a file)."""
         return self._inner.pair()
 
     @property

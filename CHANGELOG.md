@@ -140,6 +140,9 @@ All notable changes to absrbrs are recorded here. The format follows
 - Pressure broadening of the tabulated cross sections above the highest pressure that was measured at a temperature (phase 2, part 7), in the values, the
   derivatives and the adjoint: by γ_air = 0.08 cm⁻¹/atm at 296 K with n_air = 0.75, unless `CrossSectionTable::with_broadening`
   (`CrossSectionTable.with_broadening` in Python) gives other values, or 0 for none.
+- The absorption by N₂ and O₂ of MT_CKD, which LBLRTM uses (phase 2, part 8): `CollisionInducedAbsorption.from_mt_ckd` in Python, for
+  N₂ and O₂ with N₂, O₂, H₂O or dry air, from the file of `CarbonDioxideContinuum.from_mt_ckd` and on the same terms. It agrees
+  with LBLRTM to a median of 2 × 10⁻⁴ or better. In Rust, `CollisionInducedAbsorption::with_pair` names the pair of given data.
 - `absrbrs::Error::Format`, for a data file that is not in the expected format (`ParseError` in Python, with
   `line_number` `None`).
 

@@ -200,11 +200,11 @@ sample output in your own checkout of <https://github.com/AER-RC/MT_CKD_H2O>:
 ABSRBRS_MT_CKD_DIR=/path/to/MT_CKD_H2O cargo test -p absrbrs --lib sample_output -- --nocapture
 ```
 
-The same terms apply to the coefficients of its CO₂ continuum. The opt-in test reads your own copy of the file
+The same terms apply to the coefficients of its CO₂, N₂ and O₂ continua. The opt-in tests read your own copy of the file
 that has them, `pyLBL/mt_ckd/mt-ckd.nc` of <https://github.com/GRIPS-code/pyLBL>:
 
 ```bash
-ABSRBRS_MT_CKD_CO2_FILE=/path/to/mt-ckd.nc uv run pytest tests/test_carbon_dioxide.py
+ABSRBRS_MT_CKD_CO2_FILE=/path/to/mt-ckd.nc uv run pytest tests/test_carbon_dioxide.py tests/test_collision.py
 ```
 
 HITRAN states no licence for its collision-induced absorption files either. Their opt-in test reads the

@@ -1,6 +1,9 @@
 """Collision-induced absorption and its file reader through the Python API (made-up coefficients:
 HITRAN's files are never committed)."""
 
+import os
+import sys
+
 import numpy as np
 import pytest
 
@@ -236,3 +239,186 @@ def test_files_that_are_not_hitran(tmp_path):
         CollisionInducedAbsorption.from_hitran(text)
     with pytest.raises(FileNotFoundError):
         CollisionInducedAbsorption.from_hitran(tmp_path / "missing.cia")
+
+
+# MT_CKD's variables in pyLBL's file, with their first wavenumber, step and number of values.
+MT_CKD = {
+    "ct_296": (-10.0, 5.0, 73),
+    "ct_220": (-10.0, 5.0, 73),
+    "sf_296": (-10.0, 5.0, 73),
+    "sf_220": (-10.0, 5.0, 73),
+    "xn2_272": (2000.0, 4.0, 30),
+    "xn2_228": (2000.0, 4.0, 30),
+    "a_h2o": (2000.0, 4.0, 30),
+    "xn2": (4340.0, 3.0, 25),
+    "o2_f": (1340.0, 5.0, 21),
+    "o2_t": (1340.0, 5.0, 21),
+    "o2_inf1": (7536.0, 2.0, 31),
+    "o2_inf3": (12961.5, 1.0, 41),
+    "o2_invis": (15140.0, 10.0, 51),
+}
+
+
+def mt_ckd_contents():
+    rng = np.random.default_rng(11)
+    contents = {name: rng.uniform(0.5, 1.5, n) for name, (_, _, n) in MT_CKD.items()}
+    contents["o2_t"] = rng.uniform(-200.0, 500.0, 21)
+    for name in ("xn2_272", "xn2_228"):
+        contents[name][0] = 0.0
+    return contents
+
+
+def write_mt_ckd(path, contents, *, leave_out=(), **first):
+    """A file with the names and attributes of pyLBL's."""
+    netcdf = pytest.importorskip("netCDF4")
+    with netcdf.Dataset(path, "w") as f:
+        for name in contents.keys() - set(leave_out):
+            start, step, n = MT_CKD[name]
+            start = first.get(name, start)
+            f.createDimension(f"n_{name}", n)
+            variable = f.createVariable(name, "f8", (f"n_{name}",))
+            variable[:] = contents[name]
+            variable.wavenumber_lower_bound = start
+            variable.wavenumber_upper_bound = start + (n - 1) * step
+            variable.wavenumber_resolution = step
+    return path
+
+
+def mt_ckd_coefficients(c, pair, temperature):
+    """k (cm^-1 amagat^-2) at the nodes of each band, written independently of the reader."""
+    absorber, partner = pair.split("-")
+    x = {"N2": 0.79, "O2": 0.21} if partner == "air" else {partner: 1.0}
+    n2, o2, h2o = (x.get(name, 0.0) for name in ("N2", "O2", "H2O"))
+
+    def nodes(name):
+        first, step, n = MT_CKD[name]
+        return first + step * np.arange(n)
+
+    def thermal(nu):
+        return np.tanh(1.438776877 * nu / (2 * temperature))
+
+    if absorber == "N2":
+        cold = (296 - temperature) / 76
+        nu = nodes("ct_296")
+        n2_n2 = nu * c["ct_296"] ** (1 - cold) * c["ct_220"] ** cold
+        air = c["sf_296"] ** (1 - cold) * c["sf_220"] ** cold
+        yield nu, n2_n2 * (n2 + h2o + o2 * (air * 0.79 - 0.79) / 0.21) * thermal(nu)
+        nu = nodes("xn2_272")
+        cold = (1 / temperature - 1 / 272) / (1 / 228 - 1 / 272)
+        n2_n2 = np.append(0.0, c["xn2_272"][1:] ** (1 - cold) * c["xn2_228"][1:] ** cold)
+        sum_ = n2 + o2 * (1.294 - 0.4545 * temperature / 296) + h2o * c["a_h2o"] * 9 / 7
+        yield nu, n2_n2 * sum_ * thermal(nu)
+        yield nodes("xn2"), c["xn2"] * (n2 + o2 + h2o)
+    else:
+        nu = nodes("o2_f")
+        k = c["o2_f"] * np.exp(c["o2_t"] / 296 - c["o2_t"] / temperature)
+        yield nu, k * (n2 + o2 + h2o) * thermal(nu)
+        yield nodes("o2_inf1"), c["o2_inf1"] * (o2 / 0.446 + n2 * 0.3 / 0.446 + h2o)
+        yield nodes("o2_inf3"), c["o2_inf3"] * (n2 + o2 + h2o)
+        if o2:
+            yield nodes("o2_invis"), c["o2_invis"] * o2 * 4.342199e-6
+
+
+@pytest.mark.parametrize("absorber", ["N2", "O2"])
+@pytest.mark.parametrize("partner", ["N2", "O2", "H2O", "air"])
+def test_from_mt_ckd(tmp_path, absorber, partner):
+    contents = mt_ckd_contents()
+    path = write_mt_ckd(tmp_path / "mt-ckd.nc", contents)
+    pair = f"{absorber}-{partner}"
+    cia = CollisionInducedAbsorption.from_mt_ckd(path, pair)
+    assert cia.pair == pair
+    temperature, pressure = np.array([100.0, 208.0, 296.0, 400.0]), 7e4
+    for t in temperature:
+        for nu, k in mt_ckd_coefficients(contents, pair, t):
+            nu, k = nu[nu > 0], k[nu > 0]
+            values = cia.cross_section(
+                wavenumber=nu, temperature=t, pressure=pressure, partner_vmr=0.6
+            ).values
+            density = 0.6 * (273.0 / t) * (pressure / 101300.0)
+            expected = 1e-4 * k * density / 2.68675e19
+            np.testing.assert_allclose(values, expected, rtol=1e-6, atol=1e-13 * expected.max())
+    outside = [351.0, 1300.0, 1990.0, 4300.0, 7500.0, 12900.0, 15000.0, 30000.0]
+    beyond = cia.cross_section(wavenumber=outside, temperature=250.0, pressure=1e5, partner_vmr=1)
+    assert (beyond.values == 0).all()
+
+
+def test_mt_ckd_is_smooth_between_its_nodes_and_temperatures(tmp_path):
+    contents = mt_ckd_contents()
+    x = np.arange(21) / 20
+    contents["o2_f"] = 1 + x - 2 * x**2  # which the cubic keeps, but for the first and last step
+    contents["o2_t"][:] = 400.0
+    path = write_mt_ckd(tmp_path / "mt-ckd.nc", contents)
+    cia = CollisionInducedAbsorption.from_mt_ckd(path, "O2-air")
+    nu, temperature = np.linspace(1345.0, 1435.0, 901), np.array([[181.0], [247.3], [333.0]])
+    x = (nu - 1340.0) / 100
+    result = cia.cross_section(
+        wavenumber=nu,
+        temperature=temperature[:, 0],
+        pressure=101300.0,
+        partner_vmr=1.0,
+        derivatives="temperature",
+    )
+
+    def expected(t):
+        k = (1 + x - 2 * x**2) * np.exp(400 / 296 - 400 / t) * np.tanh(1.438776877 * nu / (2 * t))
+        return 1e-4 * k * 273 / t / 2.68675e19
+
+    np.testing.assert_allclose(result.values, expected(temperature), rtol=2e-4)
+    slope = (expected(temperature + 0.01) - expected(temperature - 0.01)) / 0.02
+    np.testing.assert_allclose(result.d("temperature"), slope, atol=0.02 * np.abs(slope).max())
+
+
+def test_mt_ckd_files_and_pairs_that_do_not_fit(tmp_path, monkeypatch):
+    contents = mt_ckd_contents()
+    path = tmp_path / "mt-ckd.nc"
+
+    def message(pair, **kw):
+        with pytest.raises(absrbrs.ParseError) as info:
+            CollisionInducedAbsorption.from_mt_ckd(write_mt_ckd(path, contents, **kw), pair)
+        assert info.value.path == str(path)
+        return str(info.value)
+
+    assert "no variable 'xn2'" in message("N2-N2", leave_out=["xn2"])
+    assert "no variable 'o2_t'" in message("O2-air", leave_out=["o2_t"])
+    assert "'sf_220' is not at the wavenumbers of 'ct_296'" in message("N2-air", sf_220=-5.0)
+    contents["o2_inf1"][3] = -1.0
+    assert "'o2_inf1' has values that are not finite and non-negative" in message("O2-N2")
+    contents["o2_t"][3] = np.nan
+    assert "'o2_t' has values that are not finite" in message("O2-N2")
+    # A file needs the variables of the absorber only, and those in the visible for O2-O2 only.
+    CollisionInducedAbsorption.from_mt_ckd(path, "N2-air")
+    for pair in ("O2", "N2-Ar", "n2-n2", ""):
+        with pytest.raises(absrbrs.InvalidInputError, match="pair must be one of N2-N2, N2-O2"):
+            CollisionInducedAbsorption.from_mt_ckd(path, pair)
+    with pytest.raises(TypeError, match="pair must be a str, not NoneType"):
+        CollisionInducedAbsorption.from_mt_ckd(path, None)
+    with pytest.raises(FileNotFoundError):
+        CollisionInducedAbsorption.from_mt_ckd(tmp_path / "missing.nc", "N2-N2")
+    path.write_text("not a netCDF file")
+    with pytest.raises(absrbrs.ParseError, match="not pyLBL's file"):
+        CollisionInducedAbsorption.from_mt_ckd(path, "N2-N2")
+    monkeypatch.setitem(sys.modules, "netCDF4", None)
+    with pytest.raises(ImportError, match=r"CollisionInducedAbsorption.*absrbrs\[netcdf\]"):
+        CollisionInducedAbsorption.from_mt_ckd(path, "N2-N2")
+
+
+def test_the_real_mt_ckd_file():
+    """Opt-in: the user's own copy of pyLBL's ``mt-ckd.nc``."""
+    path = os.environ.get("ABSRBRS_MT_CKD_CO2_FILE")
+    if path is None:
+        pytest.skip("set ABSRBRS_MT_CKD_CO2_FILE to pyLBL's mt-ckd.nc")
+    bands = {
+        "N2": [(0.0, 350.0), (1997.784896, 2901.576661), (4340.0, 4910.0)],
+        "O2": [(1340.0, 1850.0), (7536.0, 8500.0), (12961.5, 13221.5), (15140.0, 29870.0)],
+    }
+    # Where each band is strongest, at the temperatures of the atmosphere.
+    peaks = {"N2": [(90, 112), (2320, 2360), (4600, 4700)]}
+    peaks["O2"] = [(1540, 1600), (7850, 7920), (13100, 13200), (17200, 17400)]
+    for absorber, ranges in bands.items():
+        cia = CollisionInducedAbsorption.from_mt_ckd(path, f"{absorber}-air")
+        found = [(band[0][1][0], band[0][1][-1]) for band in cia.bands]
+        np.testing.assert_allclose(found, ranges, rtol=0, atol=1e-5)
+        for band, (first, last) in zip(cia.bands, peaks[absorber], strict=True):
+            for temperature, nu, k in band:
+                if 200 <= temperature <= 300:
+                    assert first < nu[k.argmax()] < last
