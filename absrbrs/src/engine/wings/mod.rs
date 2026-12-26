@@ -196,7 +196,7 @@ impl<'a> Seeker<'a> {
             centre,
             at: self.centre.seek(self.grid, centre),
             radius: core_radius(p, tier),
-            smooth: p.is_smooth(tier).then(|| p.y / p.inv_width),
+            smooth: p.is_smooth(tier).then_some(p.y / p.inv_width),
         }
     }
 }

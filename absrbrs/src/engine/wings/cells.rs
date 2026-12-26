@@ -159,25 +159,41 @@ fn add_moments<const P: usize, const LANES: usize>(
     t: &[f64; LANES],
     moments: &mut [f64; P],
 ) {
-    // gᵢ tᵢʲ, or gᵢ T_j(tᵢ) by the recurrence of T_j.
-    let mut a = *g;
-    let mut b: [f64; LANES] = std::array::from_fn(|i| g[i] * t[i]);
-    for m in moments.iter_mut() {
+    // Σᵢ aᵢ in four interleaved partial sums, so that the loop vectorises.
+    let sum = |a: &[f64; LANES]| {
         let mut quarters = [0.0; 4];
         for a in a.chunks_exact(4) {
             for i in 0..4 {
                 quarters[i] += a[i];
             }
         }
-        *m += (quarters[0] + quarters[1]) + (quarters[2] + quarters[3]);
-        for i in 0..LANES {
-            if P <= POWERS {
-                a[i] *= t[i];
-            } else {
-                let next = fma(2.0 * t[i], b[i], -a[i]);
-                a[i] = b[i];
-                b[i] = next;
+        (quarters[0] + quarters[1]) + (quarters[2] + quarters[3])
+    };
+    if P <= POWERS {
+        // gᵢ tᵢʲ, in an array for each j: with one array that is multiplied in place, LLVM unrolls
+        // the loop into scalars on aarch64.
+        let mut powers = [[0.0; LANES]; P];
+        powers[0] = *g;
+        moments[0] += sum(g);
+        for j in 1..P {
+            let (below, above) = powers.split_at_mut(j);
+            let (below, above) = (&below[j - 1], &mut above[0]);
+            for i in 0..LANES {
+                above[i] = below[i] * t[i];
             }
+            moments[j] += sum(above);
+        }
+        return;
+    }
+    // gᵢ T_j(tᵢ), by the recurrence of T_j.
+    let mut a = *g;
+    let mut b: [f64; LANES] = std::array::from_fn(|i| g[i] * t[i]);
+    for m in moments.iter_mut() {
+        *m += sum(&a);
+        for i in 0..LANES {
+            let next = fma(2.0 * t[i], b[i], -a[i]);
+            a[i] = b[i];
+            b[i] = next;
         }
     }
 }
