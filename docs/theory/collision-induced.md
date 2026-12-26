@@ -3,8 +3,8 @@
 Two molecules in a collision absorb where neither does alone: the collision induces a dipole moment in
 the pair. For O₂ and N₂, whose own lines are weak, this is a large part of the absorption in some bands.
 HITRAN tabulates it, in one file per pair of molecules, and absrbrs evaluates those tables with their
-derivatives (`absrbrs/src/continuum/collision.rs`). The files do not come with absrbrs: see
-{doc}`/line-data`.
+derivatives (`absrbrs/src/continuum/collision.rs`). It reads the N₂ and O₂ of MT_CKD as well, which are those of
+LBLRTM ([below](mt-ckd-n2-o2)). The files do not come with absrbrs: see {doc}`/line-data`.
 
 | Band of O₂, cm⁻¹ | 296 K, 1 atm | 250 K, 500 hPa | 220 K, 100 hPa |
 |---|---|---|---|
@@ -65,10 +65,70 @@ Some of HITRAN's files contain others. For dry or moist air:
   too, so do not add `O2-N2` to `N2-air` either.
 - **`N2-H2O` is not in the water continuum.** MT_CKD's H₂O coefficients leave it out
   ({doc}`continuum`), so the two can be added.
-- **Below 650 cm⁻¹ HITRAN has no data for N₂–O₂ collisions.** With `N2-N2` alone, the part due to O₂ is missing.
+- **Below 650 cm⁻¹ HITRAN has no data for N₂–O₂ collisions.** With `N2-N2` alone, the part due to O₂ is missing. In
+  MT_CKD, which has it, it is 28 % of N₂'s absorption in dry air there.
 - **In the A band the tables depend on the lines used with them.** They are what was left of measured spectra
   after subtracting lines with a particular shape and line mixing. HITRAN's description of the files
   (`CIA_Readme_2024.pdf`, on its website) says which.
+
+(mt-ckd-n2-o2)=
+## MT_CKD's N₂ and O₂
+
+LBLRTM takes the collision-induced absorption by N₂ and O₂ from MT_CKD, not from HITRAN. To compute what LBLRTM does
+({doc}`lblrtm`), read it from the file with MT_CKD's CO₂ continuum, `mt-ckd.nc` of pyLBL ({doc}`carbon-dioxide`):
+
+```python
+n2_air = absrbrs.CollisionInducedAbsorption.from_mt_ckd("mt-ckd.nc", "N2-air")
+n2_h2o = absrbrs.CollisionInducedAbsorption.from_mt_ckd("mt-ckd.nc", "N2-H2O")
+h2o = 0.01
+sigma = (
+    n2_air.cross_section(partner_vmr=1 - h2o, **where).values
+    + n2_h2o.cross_section(partner_vmr=h2o, **where).values
+)
+```
+
+This needs netCDF4 (`pip install 'absrbrs[netcdf]'`), and **AER's terms allow research use only**, see {doc}`/line-data`.
+
+The pairs are N₂ and O₂, each with N₂, O₂, H₂O and `air`. MT_CKD counts argon as N₂, so its dry air is 79 % N₂ and 21 % O₂,
+and the partner's VMR is that of the dry air. `N2-air` is the sum of `N2-N2` and `N2-O2` in these proportions, so
+add it to `N2-H2O` only. LBLRTM counts argon as N₂ in the absorber's column too, so it multiplies these cross sections of N₂ by the number of all molecules
+but H₂O and O₂. {doc}`lblrtm` has a complete example.
+
+| Absorber | Band, cm⁻¹ | Partners | Dependence of k on T |
+|---|---|---|---|
+| N₂ | 0–350 | N₂, O₂, H₂O | yes |
+| | 1998–2902 (4.3 µm) | N₂, O₂, H₂O | yes |
+| | 4340–4910 (2.16 µm) | N₂, O₂, H₂O | none |
+| O₂ | 1340–1850 (6.4 µm) | N₂, O₂, H₂O | yes |
+| | 7536–8500 (1.27 µm) | N₂, O₂, H₂O | none |
+| | 12 962–13 222 (A band) | N₂, O₂, H₂O | none |
+| | 15 140–29 870 (visible, near ultraviolet) | O₂ | none |
+
+**Use HITRAN's files or MT_CKD for a molecule, not both.** One more overlap: HITRAN's `O2-N2` contains the absorption by N₂ near
+4.3 µm, so do not add it to MT_CKD's N₂ either.
+
+**MT_CKD's band of O₂–O₂ from 9100 to 11 000 cm⁻¹ is not in the file.** LBLRTM has it. HITRAN's `O2-O2` has bands there, whose
+integral is 16 % larger, and they can be taken alone:
+
+```python
+o2_o2 = absrbrs.CollisionInducedAbsorption.from_hitran("O2-O2_2024.cia")
+near_infrared = absrbrs.CollisionInducedAbsorption.from_arrays(
+    [band for band in o2_o2.bands if 9000 < band[0][1][0] < 11000]
+)
+```
+
+**How they differ.** {doc}`lblrtm` compares the integrals. Between the bands above, MT_CKD has nothing, where HITRAN has another
+band of O₂–O₂ (14 206–14 898 cm⁻¹). For N₂–N₂ below 350 cm⁻¹ the two agree within 7 % in the integral from 150 to
+320 K. Above that they diverge, to 25 % at 400 K: MT_CKD extrapolates there from its coefficients at 220 and 296 K, and HITRAN has data. On a vertical path
+through the atmosphere, each molecule's collision-induced absorption alone, the transmittances differ by less than 1 % but for two
+bands: N₂ below 350 cm⁻¹, up to 12 %, for the N₂–O₂ that HITRAN lacks, and the A band, up to 2.5 %.
+
+**How the coefficients are read.** The file has the coefficients, but not how they combine: the efficiencies of the
+partners, the dependence on T, the radiation term tanh(hcν/2k_BT) and the units. We found these from the optical depths that
+LBLRTM 12.17 computes for one layer with a single continuum, varying the composition, the pressure and the temperature. MT_CKD interpolates
+its coefficients with cubics in ν and exponentials in T or 1/T. absrbrs evaluates that every 2 K from
+100 to 400 K and at a tenth of the file's spacing, and uses the result as it uses HITRAN's tables, linearly in between. That
+changes k by at most 4 × 10⁻⁴ of a band's peak, and its derivative with respect to T by 1 to 2 % of that derivative's largest value.
 
 ## The formula
 
@@ -119,5 +179,20 @@ sets.
   HITRAN's own table lists. At eight temperatures from 60 to 900 K, the cross sections agree with a
   separate implementation in NumPy to 4 × 10⁻¹³ for O₂ and N₂. This needs your own copies of the files, so it is not
   part of CI (`CONTRIBUTING.md` has the test that reads them).
+- **LBLRTM 12.17**, for MT_CKD's N₂ and O₂, in five layers that were not used to find how the coefficients combine: 208 to 303 K,
+  150 to 1013 hPa, up to 4.5 % H₂O. The relative differences in the worst of the five:
+
+  | | Band, cm⁻¹ | Median | 95 % | Integral | Largest, of the peak |
+  |---|---|---|---|---|---|
+  | N₂ | 1–350 | 4 × 10⁻⁵ | 1.2 × 10⁻⁴ | 1.3 × 10⁻⁵ | 1.5 × 10⁻³ |
+  | | 2000–2900 | 3 × 10⁻⁵ | 8 × 10⁻⁵ | 2.6 × 10⁻⁵ | 1.5 × 10⁻⁴ |
+  | | 4340–4910 | 4 × 10⁻⁶ | 8 × 10⁻⁵ | 4 × 10⁻⁶ | 2.5 × 10⁻⁴ |
+  | O₂ | 1340–1850 | 3 × 10⁻⁵ | 1.1 × 10⁻⁴ | 3.6 × 10⁻⁵ | 1.6 × 10⁻⁴ |
+  | | 7540–8495 | 1.1 × 10⁻⁴ | 1.4 × 10⁻³ | 7 × 10⁻⁸ | 8 × 10⁻⁴ |
+  | | 12 965–13 220 | 1.6 × 10⁻⁴ | 3.4 × 10⁻³ | 2.5 × 10⁻⁵ | 5.6 × 10⁻³ |
+  | | 15 140–29 870, in three windows | 1.1 × 10⁻⁵ | 3.0 × 10⁻⁴ | 7 × 10⁻⁷ | 7 × 10⁻⁵ |
+
+  Most of the difference comes from LBLRTM, which first interpolates its continua to whole wavenumbers. AER's file and LBLRTM's
+  results are not in the repository, so this is not part of CI.
 - With made-up coefficients: an independent evaluation of the formula, finite differences for the derivatives, bitwise
-  identical results for any thread count, and files with each of the cases above.
+  identical results for any thread count, files with each of the cases above, and MT_CKD's pairs from a made-up `mt-ckd.nc`.

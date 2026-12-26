@@ -189,7 +189,7 @@ files to add are in `docs/theory/collision-induced.md`.
 
 ### Later
 
-- **Other models.** MT_CKD has its own continua of O₂ and N₂, which differ from HITRAN's tables; not compared.
+- **Other models.** MT_CKD has its own continua of O₂ and N₂, which differ from HITRAN's tables: part 8.
 - **N₂–O₂ below 650 cm⁻¹** is missing in HITRAN, so N₂'s absorption in air comes out too small there.
 - **HITRAN's alternate files** (theoretical O₂ bands, the A band for a given line list) can be read; which one is
   better for a purpose is for the user to decide.
@@ -248,7 +248,7 @@ with LBLRTM are in `docs/theory/carbon-dioxide.md`; the taper is in `docs/theory
 - **A warning for a CO₂ continuum added to lines that are not tapered** would need an object that holds both.
 - **The Python reader** takes one file, of one project. If AER publishes CO₂'s coefficients as it does those of water vapour, read
   that instead.
-- **MT_CKD's O₃, O₂ and N₂ continua** are in the same file. O₂ and N₂ are covered by HITRAN's tables (part 3); not compared.
+- **MT_CKD's O₃, O₂ and N₂ continua** are in the same file. O₂ and N₂: part 8.
 
 ## Part 5: the lines of LBLRTM
 
@@ -302,8 +302,7 @@ molecule needs, how close the results are to LBLRTM's and what is missing, in `d
 ### Later, for parity with LBLRTM
 
 - **Tabulated cross sections** (`.xsc`) for the CFCs and other heavy molecules: part 6.
-- **MT_CKD's O₃, O₂ and N₂ continua.** HITRAN's tables cover the bands of O₂ and N₂ with other values (compared in
-  `docs/theory/lblrtm.md`); O₃'s, and O₂'s above 36 000 cm⁻¹, are not in absrbrs in any form.
+- **MT_CKD's O₃, O₂ and N₂ continua.** O₂ and N₂: part 8. O₃'s, and O₂'s above 36 000 cm⁻¹, are not in absrbrs in any form.
 - **Species-specific broadening**, for example by H₂O, and **non-LTE** populations, if wanted.
 
 ## Part 6: tabulated cross sections
@@ -352,7 +351,7 @@ LBLRTM are in `docs/theory/tabulated.md`.
 - **The adjoint for the continua and collision-induced absorption** (decision 7).
 - **For sasktran2**, which will use absrbrs: its reader takes the two nearest temperatures from all the bands of a gas together, so it is wrong
   for the 21 of LBLRTM's gases that have several bands, and it compares torr with Pa. Both go away with this one.
-- **Species-specific broadening, MT_CKD's O₃, O₂ and N₂ continua, and non-LTE**: as in part 5. Non-LTE stays in sasktran2.
+- **Species-specific broadening, MT_CKD's O₃ continuum, and non-LTE**: as in part 5. (Its O₂ and N₂: part 8.) Non-LTE stays in sasktran2.
 
 ## Part 7: tabulated cross sections above their pressures
 
@@ -390,9 +389,60 @@ pressure".
   two tables.
 - **The mean width of molecules that are only in tables**, from the literature or from a fit to a series' own pressures.
 
+## Part 8: MT_CKD's N₂ and O₂
+
+Follows `docs/plans/2026-12-25-phase-2-part8-nitrogen-oxygen.md`. The use, the bands and the comparison are in `docs/theory/collision-induced.md`, "MT_CKD's N₂ and O₂".
+
+### Spec changes
+
+- **New**: `CollisionInducedAbsorption.from_mt_ckd` in Python, and `CollisionInducedAbsorption::with_pair` in Rust, public so that the binding can name the pair.
+
+### Decisions
+
+1. **No new kind of continuum.** Both are absorption by pairs, k(ν, T) ρ_A ρ_B, so the class of part 3 evaluates them, with its derivatives.
+2. **Tabulated at 151 temperatures and a tenth of the file's spacing**, for the class is linear between its data. An exact evaluation would need cubics and exponentials in the core for at most
+   4 × 10⁻⁴ of a peak, which is less than what LBLRTM's own interpolation does.
+3. **A pair per call, or `air`.** H₂O is separate, because its VMR varies.
+4. **Constants from LBLRTM's results, without attribution to papers.** Several look like published ones (the efficiency of O₂ at 4.3 µm, 1.294 − 0.4545 T/296, for example), but we could not
+   confirm from which paper.
+5. **O₂–O₂ from 9100 to 11 000 cm⁻¹ is left to HITRAN.** It is not in the file, and values read off LBLRTM's results would be AER's data.
+6. **Only in Python**, like the CO₂ reader, whose file it is.
+
+### Measured
+
+- **Against LBLRTM 12.17**: the table in `docs/theory/collision-induced.md`.
+- **Speed**: 18 to 82 ms to read a pair; 4 to 11 ms for 200 001 points at two conditions (an Intel i9-7920X, busy with other work).
+- **HITRAN's collision-induced absorption and the water-vapour continuum are bitwise unchanged.**
+
+### Later
+
+- **The whole atmosphere against LBLRTM**, with all gases and continua together: part 9.
+- **MT_CKD's O₃ continuum and O₂'s in the ultraviolet** are in the same file, and are not planned: sasktran2 has tables for them.
+
+## Part 9: a whole atmosphere against LBLRTM
+
+Follows `docs/plans/2026-12-25-phase-2-part9-whole-atmosphere.md`. The results are in `docs/theory/lblrtm.md`, "A whole atmosphere". No code changed.
+
+### Found
+
+- **Nothing is missing in the infrared.** From 10 to 3250 cm⁻¹ the fluxes at the top and at the surface agree with LBLRTM's to 0.004 W m⁻², and the brightness temperatures at
+  the top to 0.013 to 0.026 K rms.
+- **The largest differences, up to 1.1 K at 667 cm⁻¹, are LBLRTM's reduction of the line mixing at low pressure.** absrbrs keeps the first-order formula. This is a decision to look at again if results must
+  match those of LBLRTM there.
+- **LBLRTM counts argon as N₂** in the column of its N₂ continuum. Documented; it needs no code.
+- **Atomic oxygen has no partition function** in TIPS-2021. Documented with a table that the user can pass.
+- **HITRAN's tables for N₂ and O₂** are as good as MT_CKD's for the fluxes (0.05 W m⁻²), but not below 250 cm⁻¹ at the top (0.8 K).
+- **Species-specific broadening is worth 0.003 K rms** in the most humid of the atmospheres, so it is not needed for parity.
+
+### Later
+
+- **MT_CKD's O₃ continuum** begins at 9000 cm⁻¹ and is what is missing in the near infrared. It is in the file that absrbrs reads MT_CKD's CO₂, N₂ and O₂ from.
+- **A partition function for atomic oxygen** could be built in, for the thermosphere.
+- **The comparison is not in the repository.** It needs LBLRTM, LNFL and AER's line file, and an hour or two of computing.
+
 ## Part 10: interpolated wings
 
-Follows `docs/plans/2026-12-25-phase-2-part10-interpolated-wings.md`. (Parts 8 and 9 are on their own branches.) The method and its errors are in
+Follows `docs/plans/2026-12-25-phase-2-part10-interpolated-wings.md`. The method and its errors are in
 `docs/theory/cross-sections.md`, "Interpolated wings"; the Fast tier's new forms are in `docs/theory/faddeeva.md`.
 
 ### Spec changes

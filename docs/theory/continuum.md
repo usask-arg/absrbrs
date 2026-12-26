@@ -112,6 +112,6 @@ into agreement with surface radiance measurements, presumably because it include
 
 - **Other line treatments.** AER fits MT_CKD with its own line-by-line model, LBLRTM, so the continuum is for lines computed as LBLRTM
   does: with the options above. {doc}`lblrtm` has those for the other molecules.
-- **Other molecules.** The continuum of CO₂ is a separate one ({doc}`carbon-dioxide`). MT_CKD has continua of O₃, O₂ and
-  N₂ too, which absrbrs does not. For O₂ and N₂ it has HITRAN's {doc}`collision-induced`. Absorption by N₂ in
-  collisions with H₂O belongs there, not to this continuum.
+- **Other molecules.** The continuum of CO₂ is a separate one ({doc}`carbon-dioxide`). Those of O₂ and N₂ are
+  {doc}`collision-induced`, from MT_CKD or HITRAN. Absorption by N₂ in collisions with H₂O belongs there, not to this continuum. MT_CKD
+  has a continuum of O₃ too, which absrbrs does not.
