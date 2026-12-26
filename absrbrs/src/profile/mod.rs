@@ -203,12 +203,12 @@ cpu_fn! {
     }
 }
 
-/// The ranges of `grid` (a line's window, in order) over which the region of `T`'s composite does
-/// not change, in grid order ([`region_ranges`]). All of it is one range where the points are in the
-/// line's wings ([`LineProfile::in_wings`]) or near its centre ([`LineProfile::near`]).
+/// The one region of all of `grid` (a line's window, in order) in `T`'s composite, where the points
+/// are known to be in the line's wings ([`LineProfile::in_wings`]) or near its centre
+/// ([`LineProfile::near`]).
 #[inline(always)]
-fn ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
-    let one = match (p.points, grid) {
+fn one_region<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Option<Region> {
+    match (p.points, grid) {
         (Points::Wings(x), _) => {
             Some(composite::band::<T>(x, y)).filter(|band| composite::has_band::<T>(*band))
         }
@@ -217,8 +217,14 @@ fn ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
             composite::one_form::<T>(farthest, y)
         }
         _ => None,
-    };
-    match one {
+    }
+}
+
+/// The ranges of `grid` (a line's window, in order) over which the region of `T`'s composite does
+/// not change, in grid order: one range ([`one_region`]), or those of [`region_ranges`].
+#[inline(always)]
+fn ranges<T: Composite>(grid: &[f64], p: &LineProfile, y: f64) -> Ranges {
+    match one_region::<T>(grid, p, y) {
         Some(region) => {
             let mut ranges = Ranges::new();
             ranges.push(region, grid.len());
@@ -527,39 +533,79 @@ pub(crate) fn add_values(grid: &[f64], p: &LineProfile, tier: Tier, out: &mut [f
 }
 
 cpu_fn! {
-    /// [`add_values`] on the tier of `T`. Never inlined, so that each tier's loops are compiled in a
-    /// function of their own: with both tiers' in one, the Fast tier's CO₂ values took about 3%
-    /// longer on the baseline x86-64 target.
+    /// [`add_values`] on the tier of `T`.
     fn add_values_on<C>[T: Composite][T](grid: &[f64], p: &LineProfile, out: &mut [f64]) {
-        add_values_with::<T::With<C>>(grid, p, out);
+        let y = p.y + 0.0;
+        if let Some(region) = one_region::<T::With<C>>(grid, p, y) {
+            add_values_in_region::<T>(region, y, grid, p, out);
+            return;
+        }
+        let ranges = region_ranges_on::<T>(grid, p, y);
+        for i in 0..ranges.len {
+            let (region, range, y) = ranges.get(i, y);
+            add_values_in_region::<T>(region, y, &grid[range.clone()], p, &mut out[range]);
+        }
     }
 }
 
-/// [`add_values`] for the composite `T`.
+cpu_fn! {
+    /// [`add_values`] on the tier of `T`, for points that are all in `region` at y. A function by
+    /// itself, and so are those of the other tier and of the search for the regions: the loops are
+    /// slower when compiled together with either.
+    fn add_values_in_region<C>[T: Composite][T](
+        region: Region,
+        y: f64,
+        grid: &[f64],
+        p: &LineProfile,
+        out: &mut [f64],
+    ) {
+        add_values_in_region_with::<T::With<C>>(region, y, grid, p, out);
+    }
+}
+
+/// [`add_values_in_region`] for the composite `T`.
 #[inline(always)]
-fn add_values_with<T: Composite>(grid: &[f64], p: &LineProfile, out: &mut [f64]) {
-    let y = p.y + 0.0;
-    let ranges = ranges::<T>(grid, p, y);
-    for i in 0..ranges.len {
-        let (region, range, y) = ranges.get(i, y);
-        let (grid, out) = (&grid[range.clone()], &mut out[range]);
-        with_rational!(
-            T,
-            region,
-            y,
-            |r| rational_values(&r.with_factor(p.factor()), p, grid, out, PhantomData::<T>),
-            with_form!(T, region, y, |form| {
-                for (grid, out) in grid.chunks(LANES).zip(out.chunks_mut(LANES)) {
-                    let k = form_values::<_, T::Cpu>(&form, &p.lanes::<T>(grid));
-                    // `black_box` keeps K in memory. Without it LLVM unrolls both loops and has no
-                    // use for the array, and on aarch64 it then computes the eight K one by one.
-                    for (o, k) in out.iter_mut().zip(black_box(&k)) {
-                        *o = p.add_k(*k, *o);
+fn add_values_in_region_with<T: Composite>(
+    region: Region,
+    y: f64,
+    grid: &[f64],
+    p: &LineProfile,
+    out: &mut [f64],
+) {
+    with_rational!(
+        T,
+        region,
+        y,
+        |r| rational_values(&r.with_factor(p.factor()), p, grid, out, PhantomData::<T>),
+        with_form!(T, region, y, |form| {
+            let n = grid.len();
+            let mut i = 0;
+            while i < n {
+                // The last block starts early enough to be a whole one, if there are enough points:
+                // it evaluates some of them again, which is faster than to fill up a part of one.
+                let start = if n < LANES { 0 } else { i.min(n - LANES) };
+                let end = n.min(start + LANES);
+                let k = form_values::<_, T::Cpu>(&form, &p.lanes::<T>(&grid[start..end]));
+                // `black_box` keeps K in memory. Without it LLVM unrolls both loops and has no use
+                // for the array, and on aarch64 it then computes the eight K one by one. The copy
+                // is one that the compiler knows `out` not to overlap.
+                let k = *black_box(&k);
+                match <&mut [f64; LANES]>::try_from(&mut out[i..end]) {
+                    Ok(out) => {
+                        for i in 0..LANES {
+                            out[i] = p.add_k(k[i], out[i]);
+                        }
+                    }
+                    Err(_) => {
+                        for (o, k) in out[i..end].iter_mut().zip(&k[i - start..]) {
+                            *o = p.add_k(*k, *o);
+                        }
                     }
                 }
-            })
-        );
-    }
+                i = end;
+            }
+        })
+    );
 }
 
 /// The coefficients of one line's derivative with respect to one direction θ (spec §6.4; the

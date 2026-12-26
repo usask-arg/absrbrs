@@ -150,12 +150,17 @@ What phase 1d learned about keeping them vectorised:
   local copies, and gets the part of a line parameter's values that it writes by value
   (`LineTerms::part`). Whether it needs them depends on where it is inlined.
 - **Keep range finding out of line.** `profile::region_ranges_on` is a function of its own, never
-  inlined; otherwise its searches and branches end up in the functions of the loops around it.
+  inlined; otherwise its searches and branches end up in the functions of the loops around it. For
+  the values, the loops of one range are a function too, `profile::add_values_in_region`.
 - **Keep the results of a short loop in memory.** LLVM unrolls a loop over the 8 points of a block
   (`LANES`) completely, and then has to find the eight equal computations again. It starts from the
   array that they are written to. If it can do without the array, as when the next loop is unrolled
-  too, the points are computed one at a time (on aarch64). `add_values_with` passes the array
-  through `std::hint::black_box`.
+  too, the points are computed one at a time (on aarch64). `add_values_in_region_with` passes the
+  array through `std::hint::black_box`.
+- **Fill a block with whole vectors.** Points that are written one at a time and then read as a
+  vector make the CPU wait until all of them are in the cache. So the last block of a range of
+  values reaches back over points that are done, and only its new ones are added: 3 % of the time
+  for CO₂ on a coarse grid, where the windows near the lines' centres are short.
 - **Keep one loop per region.** Each region range gets its own loop with its form fixed
   (`with_rational!`, `with_form!`); a loop that picks the region or the form per point does not
   vectorise.

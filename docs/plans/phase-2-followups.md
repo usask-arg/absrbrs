@@ -529,6 +529,8 @@ One thread of an Intel i9-7920X, the Fast tier, σ for 39 layers with all of LBL
 - **The x86-64-v3 build is as fast as before**, and so is a plain build on a CPU without AVX2 (`--cfg absrbrs_target_only`).
 - **On aarch64**, where nothing was to change, the loop for the values near a line's centre stopped vectorising when its closures became loops. `tools/check_vectorised.py` found it, and now also finds a form's loop
   that is missing altogether. Not timed on aarch64: its loops have the same number of packed divisions as before.
+- **The values of an x86-64-v3 build on a coarse grid** (sasktran2's comparison, `benchmarks/sasktran2_speed.py`) had become up to 7 % slower, with the loops of all ranges in one function. The loops of one range are now a
+  function by itself, and the last block of a range is a whole one. The times are again those of before.
 - **Bits**: the kernel, σ, the state Jacobian, the line block and the adjoint, on both tiers, with and without interpolated wings, are those of main for the baseline and for x86-64-v3.
 
 ### Later

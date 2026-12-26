@@ -139,29 +139,30 @@ absrbrs's default (Fast) tier:
 
 | Band (cm⁻¹) | Threads | Outputs | absrbrs, wheel | absrbrs, default build | sasktran2 |
 |---|---|---|---|---|---|
-| O₂ 12950–13170 | 1 | σ | 0.040 | 0.069 | 0.108 |
-| O₂ 12950–13170 | 1 | σ, ∂T, ∂p | 0.095 | 0.161 | 0.310 |
-| O₂ 12950–13170 | 1 | σ, ∂T, ∂p, ∂VMR | 0.111 | 0.186 | — |
-| O₂ 12950–13170 | 8 | σ | 0.013 | 0.020 | 0.028 |
-| O₂ 12950–13170 | 8 | σ, ∂T, ∂p | 0.035 | 0.048 | 0.072 |
-| O₂ 12950–13170 | 8 | σ, ∂T, ∂p, ∂VMR | 0.046 | 0.056 | — |
-| CO₂ 6170–6400 | 1 | σ | 0.63 | 1.25 | 1.67 |
-| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p | 1.28 | 2.35 | 5.59 |
-| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p, ∂VMR | 1.43 | 2.53 | — |
-| CO₂ 6170–6400 | 8 | σ | 0.110 | 0.198 | 0.328 |
-| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p | 0.222 | 0.385 | 0.879 |
-| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p, ∂VMR | 0.241 | 0.416 | — |
+| O₂ 12950–13170 | 1 | σ | 0.040 | 0.042 | 0.114 |
+| O₂ 12950–13170 | 1 | σ, ∂T, ∂p | 0.092 | 0.094 | 0.293 |
+| O₂ 12950–13170 | 1 | σ, ∂T, ∂p, ∂VMR | 0.109 | 0.111 | — |
+| O₂ 12950–13170 | 8 | σ | 0.012 | 0.014 | 0.028 |
+| O₂ 12950–13170 | 8 | σ, ∂T, ∂p | 0.034 | 0.036 | 0.071 |
+| O₂ 12950–13170 | 8 | σ, ∂T, ∂p, ∂VMR | 0.042 | 0.040 | — |
+| CO₂ 6170–6400 | 1 | σ | 0.65 | 0.67 | 1.68 |
+| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p | 1.24 | 1.25 | 5.58 |
+| CO₂ 6170–6400 | 1 | σ, ∂T, ∂p, ∂VMR | 1.36 | 1.39 | — |
+| CO₂ 6170–6400 | 8 | σ | 0.111 | 0.117 | 0.325 |
+| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p | 0.214 | 0.215 | 0.885 |
+| CO₂ 6170–6400 | 8 | σ, ∂T, ∂p, ∂VMR | 0.237 | 0.233 | — |
 
-- **Wheel** is a build for x86-64-v3 (AVX2 and FMA), as the wheels will be. It is 2.1 to 4.4 times
+- **Wheel** is a build for x86-64-v3 (AVX2 and FMA), as the wheels will be. It is 2.1 to 4.5 times
   as fast as sasktran2.
 - **Default build** is what `pip install` makes from the source without options (see
-  {doc}`/installation`). It is 1.4 to 2.4 times as fast as sasktran2.
+  {doc}`/installation`). It finds AVX2 and FMA at run time, and is 2.0 to 4.5 times as fast as
+  sasktran2 on a CPU that has them. Without them one thread takes 1.6 to 1.9 times as long.
 - sasktran2 has no ∂σ/∂VMR to time.
 - This grid is coarse (0.011 cm⁻¹), so the interpolated wings save little here compared with a grid that resolves the lines at
   low pressure, as LBLRTM's below.
 
-The times are from an Intel i9-7920X (12 cores) on 2026-12-25, with sasktran2's wheel from PyPI.
-Each is the faster of two processes, which each time two calls after a warm-up call, run while
+The times are from an Intel i9-7920X (12 cores) on 2026-12-26, with sasktran2's wheel from PyPI.
+Each is the faster of two processes (of four for sasktran2), which each time two calls after a warm-up call, run while
 other programs used fewer than two cores.
 
 ### LBLRTM
